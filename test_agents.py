@@ -20,7 +20,7 @@ class AssessmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "candles.sqlite"
             now = int(time.time()) // 60 * 60
-            rows = [[now - (len(FIXTURE)-i)*60, l, h, o, c, 1]
+            rows = [[now - (len(FIXTURE)-i)*86400, l, h, o, c, 1]
                     for i, (o, h, l, c) in enumerate(FIXTURE)]
             db = sqlite3.connect(db_path)
             try:

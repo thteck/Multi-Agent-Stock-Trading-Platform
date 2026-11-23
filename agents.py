@@ -30,8 +30,12 @@ def analyse(ledger, question):
     raise ValueError("Unsupported analysis request")
 
 
-def run(rows, question):
+def run(rows, question, start_at=None):
     annotated, evidence = scan(rows)
+    if start_at is not None:
+        # Earlier bars supply indicator history only; they cannot open positions.
+        annotated = [row for row in annotated if row["time"] >= start_at]
+        evidence = [signal for signal in evidence if signal["time"] >= start_at]
     ledger = replay(annotated)
     return dict(strategy="flush-reclaim-v1", signal_evidence=evidence, ledger=ledger,
                 explanation=analyse(ledger, question))

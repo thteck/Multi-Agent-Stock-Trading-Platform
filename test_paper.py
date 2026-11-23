@@ -13,7 +13,9 @@ class PaperReplayTests(unittest.TestCase):
     def test_signal_to_exit(self):
         self.assertIsNotNone(replay(self.rows[:1])["pending"])
         self.assertEqual(replay(self.rows[:2])["open_count"], 1)
+        self.assertEqual(replay(self.rows[:-1])["open_count"], 1)
         result = replay(self.rows)
+        self.assertEqual(result["history"][0]["sessions_held"], 3)
         self.assertEqual(result["history"][0]["realised_r"], 2)
         self.assertEqual(result["equity"], 102000)
         self.assertEqual(result["win_rate_pct"], 100)

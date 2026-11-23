@@ -29,7 +29,7 @@ def stock_bars(payload, symbol):
 def collect(db, symbol, candles, now):
     records = []
     for stamp, low, high, opening, close, volume in candles:
-        if stamp + 60 > now:
+        if stamp // 86400 >= now // 86400:
             continue
         if not all(math.isfinite(x) for x in (low, high, opening, close, volume)):
             raise ValueError("Nonfinite candle")
@@ -37,15 +37,15 @@ def collect(db, symbol, candles, now):
             raise ValueError("Invalid candle range")
         records.append((symbol, stamp, opening, high, low, close, volume))
     with db:
-        db.execute("""CREATE TABLE IF NOT EXISTS candles
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_candles
             (symbol TEXT, time INTEGER, open REAL, high REAL, low REAL, close REAL,
              volume REAL, PRIMARY KEY(symbol, time))""")
-        db.executemany("INSERT OR IGNORE INTO candles VALUES (?,?,?,?,?,?,?)", records)
+        db.executemany("INSERT OR IGNORE INTO daily_candles VALUES (?,?,?,?,?,?,?)", records)
     latest = max(records, key=lambda record: record[1], default=None)
     if latest is None:
         return {"status": "stale", "symbol": symbol}
-    return {"status": "live" if now - (latest[1] + 60) < 120 else "stale",
-            "symbol": symbol, "closed_at": datetime.fromtimestamp(latest[1] + 60, timezone.utc).isoformat(),
+    return {"status": "completed",
+            "symbol": symbol, "session_stamp": datetime.fromtimestamp(latest[1], timezone.utc).isoformat(),
             "close": latest[5]}
 
 
@@ -64,7 +64,7 @@ def main():
         while True:
             try:
                 end = int(time.time()) // 60 * 60
-                window = urlencode(dict(period1=end-5*86400, period2=end, interval="1m", includePrePost="false"))
+                window = urlencode(dict(period1=end-180*86400, period2=end, interval="1d", includePrePost="false"))
                 request = Request(f"{url}?{window}", headers={"User-Agent": "Mozilla/5.0"})
                 with urlopen(request, timeout=15) as response:
                     candles = stock_bars(json.load(response), args.symbol)
@@ -73,8 +73,8 @@ def main():
                 status = {"symbol": args.symbol, "status": "unavailable", "error": str(exc)}
             print(json.dumps(status), flush=True)
             if args.once:
-                return int(status["status"] != "live")
-            time.sleep(60)
+                return int(status["status"] != "completed")
+            time.sleep(900)
     finally:
         db.close()
 

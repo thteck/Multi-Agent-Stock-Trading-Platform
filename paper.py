@@ -2,11 +2,23 @@
 import argparse
 import csv
 import json
+import os
 from datetime import datetime
 from decimal import Decimal
 
 
-def replay(rows):
+def minimum_sessions():
+    value = int(os.environ.get("DR1_MIN_HOLD_SESSIONS", "3"))
+    if value < 1:
+        raise ValueError("DR1_MIN_HOLD_SESSIONS must be positive")
+    return value
+
+
+def replay(rows, min_hold=None):
+    min_hold = minimum_sessions() if min_hold is None else min_hold
+    if min_hold < 0:
+        raise ValueError("Negative holding period")
+    session = 0
     capital = Decimal("100000")
     pending = position = previous = last_bar = None
     history, blocked = [], []
@@ -26,6 +38,8 @@ def replay(rows):
             continue
         if previous is not None and when <= previous:
             raise ValueError("Conflicting or out-of-order bar")
+        if previous is None or when.date() != previous.date():
+            session += 1
         previous, last_bar = when, bar
         if pending:
             protection, signal_time = pending
@@ -36,9 +50,12 @@ def replay(rows):
             if qty > 0:
                 position = dict(signal=signal_time, entry_time=row["time"], entry=opening,
                                 stop=protection, target=opening + 2 * distance, qty=qty)
+                entry_session = session
             else:
                 blocked.append(dict(signal=signal_time, reason="Invalid entry distance or insufficient cash"))
         if position:
+            position["sessions_held"] = session - entry_session
+        if position and position["sessions_held"] >= min_hold:
             p = position
             exit_price = reason = None
             if opening <= p["stop"] or opening >= p["target"]:

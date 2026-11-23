@@ -8,15 +8,20 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlencode
 from agents import run
+from paper import minimum_sessions
+from benchmark import benchmark_chart
 from planner import choose_report
 from monitor import WATCHLIST
+from signal_chart import price, session_date, signal_detail
+from market_scan import ELIGIBLE, screen_params
 
 DB = Path(__file__).with_name("market.sqlite3")
-FIXTURE = [(100,102,99,101)] * 5 + [(100,102,98,101),(100,102,99,101),(101,105,100,104)]
+FIXTURE = [(100,102,99,101)] * 5 + [(100,102,98,101),(100,102,99,101),(101,105,99,102),(102,103,99,101),(101,105,100,104)]
 
 
-def portfolio_panel(ledger):
+def portfolio_panel(ledger, symbol=None, include_history=True):
     position = ledger["position"]
     history = ledger["history"]
     rate = ledger["win_rate_pct"]
@@ -30,35 +35,43 @@ def portfolio_panel(ledger):
                 f'Stop ${position["stop"]:,.2f} · Target ${position["target"]:,.2f}'
                 if position else "No open position.")
     pending = " A confirmed signal awaits the next bar." if ledger["pending"] else ""
+    heading = "Holdings" if symbol is None else f"{symbol} holdings"
+    holdings = f"<dl>{cards}</dl><article id='holdings'><h2>{heading}</h2>{exposure}{pending}</article>"
+    return holdings + (trade_history(history) if include_history else "")
+
+
+def trade_history(history, title="Trade history"):
     trades = "".join(
-        f'<tr><td>{t["exit_time"][11:16]}</td><td>{t["qty"]}</td><td>{t["entry"]:,.2f}</td>'
+        f'<tr><td>{t["entry_time"][:10]}</td><td>{t["exit_time"][:10]}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td><td>{t["entry"]:,.2f}</td>'
         f'<td>{t["exit"]:,.2f}</td><td>{t["reason"]}</td><td>{t["pnl"]:+,.2f}</td>'
         f'<td>{t["realised_r"]:+.2f}R</td></tr>' for t in reversed(history))
     table = (f"<table><caption>Latest exits first · prices and P&L in USD</caption>"
-             "<tr><th>Exit UTC</th><th>Shares</th><th>Entry</th><th>Exit</th>"
+             "<tr><th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
              f"<th>Reason</th><th>P&L</th><th>Realised R</th></tr>{trades}</table>"
              if history else "<p>No trades have closed in this replay.</p>")
-    return f"<dl>{cards}</dl><article><h2>Position</h2>{exposure}{pending}<h2>Trade history</h2>{table}</article>"
+    return f"<article id='activity'><h2>{title}</h2>{table}</article>"
 
 
 def candles(source, symbol="AAPL"):
     if symbol not in WATCHLIST:
         raise ValueError("Unknown US equity")
     if source == "demo":
-        return "Synthetic walkthrough", [(i*60, *bar) for i, bar in enumerate(FIXTURE)]
+        return "Synthetic walkthrough", [((4+i+i//5*2)*86400, *bar) for i, bar in enumerate(FIXTURE)]
     if source != "live":
         raise ValueError("Unknown dataset")
     with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
-        records = db.execute("SELECT time,open,high,low,close FROM candles WHERE symbol=? ORDER BY time DESC LIMIT 300", (symbol,)).fetchall()[::-1]
+        records = db.execute("SELECT time,open,high,low,close FROM daily_candles WHERE symbol=? ORDER BY time DESC LIMIT 300", (symbol,)).fetchall()[::-1]
     if not records:
         raise ValueError("No stock candles. Start the collector for this symbol.")
-    # US regular trading hours fall within one UTC calendar date.
-    records = [bar for bar in records if bar[0] // 86400 == records[-1][0] // 86400]
-    if any(b[0]-a[0] != 60 for a,b in zip(records, records[1:])):
-        raise ValueError("Missing candle in replay window. Simulation paused.")
-    fresh = time.time()-records[-1][0]-60 < 120
-    mode = "Current session replay" if fresh else "Historical session replay · feed outside freshness window"
-    return f"{symbol} · {mode}", records
+    return f"{symbol} · daily swing replay · minimum {minimum_sessions()} sessions", records
+
+
+def account_start():
+    with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_account'").fetchone():
+            row = db.execute("SELECT start_at FROM paper_account WHERE id=1").fetchone()
+            return row[0] if row else None
+    return None
 
 
 def page(source, question, symbol="AAPL"):
@@ -68,7 +81,7 @@ def page(source, question, symbol="AAPL"):
     route = "explicit report selection"
     if question not in ("performance", "exposure"):
         question, route = choose_report(question)
-    result = run(rows, question)
+    result = run(rows, question, account_start() if source == "live" else None)
     result["routing"] = route
     evidence = html.escape(json.dumps(result, indent=2, default=str))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -111,38 +124,100 @@ def refresh_script(report):
     </script>""".replace("REPORT", json.dumps(report))
 
 
-def scanner_page():
+def account_overview(history_only=False):
+    try:
+        label, bars = candles("live", "AAPL")
+    except (sqlite3.Error, ValueError) as exc:
+        reason = "Candle store unavailable." if isinstance(exc, sqlite3.Error) else html.escape(str(exc))
+        if history_only:
+            return f"<article><h2>Paper trade history</h2><p>{reason}</p></article>"
+        return f"<section><h2>Paper account</h2><p>{reason}</p>{benchmark_chart()}</section>"
+    rows = [dict(time=datetime.fromtimestamp(t, timezone.utc).isoformat(), open=str(o),
+                 high=str(h), low=str(l), close=str(c)) for t,o,h,l,c in bars]
+    ledger = run(rows, "performance", account_start())["ledger"]
+    if history_only:
+        history = ledger["history"]
+        pnl = sum(t["pnl"] for t in history)
+        rate = ledger["win_rate_pct"]
+        win = "—" if rate is None else f"{rate:.1f}%"
+        return (f"<dl><div><dt>Closed trades</dt><dd>{len(history)}</dd></div>"
+                f"<div><dt>Realised P&amp;L</dt><dd>${pnl:,.2f}</dd></div>"
+                f"<div><dt>Win rate</dt><dd>{win}</dd></div></dl>"
+                + trade_history(history, "Paper trade history"))
+    change = ledger["equity"]-100000
+    cls = "positive" if change >= 0 else "negative"
+    account_date = rows[-1]["time"][:10]
+    summary = f"""<h2>Paper account value</h2><strong class="value">${ledger['equity']:,.2f}</strong>
+    <p class="{cls}">{change:+,.2f} USD ({change/1000:+.2f}%) over this replay</p>
+    <p>{label} · {account_date}</p>"""
+    position = ledger["position"]
+    if position:
+        exposure = (f'<table><tr><th>Symbol</th><th>Entry date</th><th>Shares</th><th>Entry</th>'
+                    f'<th>Stop loss</th><th>Target</th><th>Sessions held</th><th>Open P&amp;L</th></tr>'
+                    f'<tr><td>AAPL</td><td>{position["entry_time"][:10]}</td><td>{position["qty"]}</td>'
+                    f'<td>{price(position["entry"])}</td><td>{price(position["stop"])}</td>'
+                    f'<td>{price(position["target"])}</td><td>{position["sessions_held"]}</td>'
+                    f'<td>{ledger["unrealised"]:+,.2f}</td></tr></table>')
+    else:
+        exposure = "<p>No open paper trades.</p>"
+    pending = "<p>A confirmed AAPL signal awaits the next session’s open.</p>" if ledger["pending"] else ""
+    return (f"<article><h2>Open positions · {ledger['open_count']}</h2>{exposure}{pending}</article>"
+            f"<div class='grid'><section>{summary}</section><section>{benchmark_chart()}</section></div>")
+
+
+def layout(title, body):
+    styles = Path(__file__).with_name("portfolio.css").read_text(encoding="utf-8")
+    nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
+                  + f'>{name}</a>' for name,url in (("Market signals","/"),("Existing trades","/trades"),("Historical trades","/history")))
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="60">
+    <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
+    header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
+    <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
+    <main><div class="page-heading"><h1>{title}</h1><span>U.S. equities &nbsp; / &nbsp; Paper account</span></div>{body}</main></html>"""
+
+
+def scanner_page(selected=None):
     now = int(time.time())
+    params = screen_params(now)
+    cap_floor, price_floor, _ = params
     counts = {}
     matches = []
     if DB.exists():
         with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='market_scan'").fetchone():
+            if "screened_at" in {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}:
                 db.execute("BEGIN")
-                counts = dict(db.execute("SELECT state,count(*) FROM market_scan GROUP BY state"))
-                matches = db.execute("SELECT symbol,bar,evidence FROM market_scan WHERE state='match' ORDER BY bar DESC,symbol").fetchall()
+                counts = dict(db.execute(f"SELECT state,count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY state", params))
+                matches = db.execute(f"""SELECT symbol,bar,evidence,market_cap FROM daily_market_scan
+                    WHERE {ELIGIBLE} AND state='match' AND CAST(json_extract(evidence,'$.close') AS REAL) >= ?
+                    ORDER BY bar DESC,symbol""", (*params, price_floor)).fetchall()
     total = sum(counts.values())
-    fresh = sum(now-bar-60 < 120 for _,bar,_ in matches)
-    rows = []
-    for symbol, bar, payload in matches:
-        evidence = json.loads(payload)
-        status = "Fresh" if now-bar-60 < 120 else "Historical"
-        stamp = datetime.fromtimestamp(bar+60, timezone.utc).strftime("%b %d %H:%M")
-        rows.append(f"<tr><td>{html.escape(symbol)}</td><td>{status}</td><td>{stamp}</td>"
-                    f"<td>{float(evidence['close']):.2f}</td><td>{float(evidence['support']):.2f}</td>"
-                    f"<td>{float(evidence['stop']):.2f}</td></tr>")
+    fresh = sum(now-bar < 4*86400 for _,bar,_,_ in matches)
+    by_symbol = {s: (t,json.loads(data),cap) for s,t,data,cap in matches}
+    if selected is None and matches:
+        selected = matches[0][0]
+    items = []
+    for symbol, (bar, evidence, cap) in by_symbol.items():
+        active = ' aria-current="true"' if symbol == selected else ''
+        url = html.escape(urlencode({"signal":symbol}), quote=True)
+        items.append(f'<a class="signal-row" href="/?{url}#setup"{active}><strong>{html.escape(symbol)}</strong>'
+                     f'<b>${price(float(evidence["close"]))}</b><small>{session_date(bar)}</small>'
+                     f'<small>${cap/1e9:,.2f}B cap</small></a>')
+    if selected in by_symbol:
+        stamp, evidence, _ = by_symbol[selected]
+        detail = signal_detail(selected, stamp, evidence)
+    elif selected:
+        detail = '<section><h2>Signal unavailable</h2><p>This symbol is outside the current match list. Select another signal.</p></section>'
+    else:
+        detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
     assessed = counts.get("match",0)+counts.get("clear",0)
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="60">
-    <meta name="viewport" content="width=device-width"><title>U.S. market scanner</title>
-    <style>body{{font:17px system-ui;color:#19342e;background:#f1f5f4;max-width:960px;margin:5vh auto;padding:18px}}
-    section{{background:white;padding:20px;border-radius:12px;overflow:auto}}td,th{{padding:8px;text-align:left}}a{{color:#075e51}}</style>
-    <h1>U.S. market scanner</h1><p>{total:,} eligible listings · {assessed:,} evaluated on their latest check ·
-    {counts.get('queued',0):,} awaiting first check · {counts.get('unavailable',0):,} unavailable ·
-    {counts.get('insufficient',0):,} insufficient bars</p>
-    <section><h2>{fresh} fresh setup matches</h2><p>Latest completed candle per stock. A bullish close reclaims the prior five-minute low after trading below it. Sorted by candle time.</p>
-    {'<table><tr><th>Stock</th><th>Status</th><th>Close UTC</th><th>Price</th><th>Prior low</th><th>Signal low</th></tr>'+''.join(rows)+'</table>' if rows else '<p>No matching setups in the available scan results.</p>'}</section>
-    <p>Coverage rotates through the listing directory. A result becomes historical two minutes after its candle closes.
-    This page refreshes every minute.</p><a href="/?source=demo">Open the paper-trade walkthrough</a></html>"""
+    checked = total-counts.get("queued",0)
+    return layout("Market signals", f"""<p>Market cap ≥ US${cap_floor/1e9:g}B · Share price ≥ US${price_floor:,.2f}</p><div class="signal-workspace">
+    <section class="signal-list"><h2>Daily swing setups <span>{len(items)}</span></h2>
+    <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
+    <div id="setup">{detail}</div></div>
+    <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
+    <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
+    {fresh} matches within four calendar days. Setup detection uses the experimental five-session flush and reclaim.</p></details>""")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -151,13 +226,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path != "/":
+        if url.path not in ("/", "/trades", "/history"):
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            content = (scanner_page() if "source" not in query else
-                       page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", ["AAPL"])[0]))
+            if url.path == "/trades":
+                content = layout("Existing trades", account_overview())
+            elif url.path == "/history":
+                content = layout("Historical trades", account_overview(history_only=True))
+            elif "source" in query:
+                content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", ["AAPL"])[0])
+            else:
+                content = scanner_page(query.get("signal",[None])[0])
         except sqlite3.Error:
             self.send_error(503, "Candle store unavailable")
             return
