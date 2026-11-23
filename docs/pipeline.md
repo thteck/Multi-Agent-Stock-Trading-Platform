@@ -1,0 +1,9 @@
+# MLSecOps and LLMSecOps delivery design
+
+**Implemented CI.** GitHub Actions runs standard-library unit tests on push and pull request. Tests cover ambiguous exits, gap handling, duplicate bars, freshness, intent restrictions, model response validation and the demo rendering path. Run the same suite locally with python -m unittest -v. The local model response is mocked in tests.
+
+**Proposed release gates.** Protect main, require reviewed pull requests and a passing suite. Add dependency and image scans with Trivy, generate an SBOM, build a container tagged by commit SHA, and sign it before promotion. Deploy that exact image to staging. Smoke-test collector health, UI status, stale-data rejection and a labeled signal fixture. Require manual approval before deployment and retain the prior image for rollback. The repository currently implements the test stage only.
+
+**Model and prompt lifecycle.** Pin a locally evaluated model digest and record it alongside code SHA, prompt hash, strategy version, input window, cost policy and dataset hash in a release manifest. Evaluate report selection and injection resistance on held-out paraphrases. Reject any release capable of invoking an unapproved action. Compare routing accuracy against the previous release before promotion. Revert the manifest or disable optional inference on regression.
+
+**Operations.** The collector emits JSON status and the dashboard logs HTTP status. In a hosted deployment collect these logs centrally, record inference timeouts and fallback counts, and alert after two missed candles or repeated failures. Operators should inspect last completed candle time, upstream errors and disk capacity before restarting ingestion. Preserve the database before recovery. A durable ledger, missing-data repair, deployment automation and alert delivery are planned.
