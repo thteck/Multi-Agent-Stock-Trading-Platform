@@ -3,8 +3,8 @@ import argparse
 import csv
 import json
 import os
-from datetime import datetime
 from decimal import Decimal
+from dr1 import Candle, STRATEGY, scan
 
 
 def minimum_sessions():
@@ -14,56 +14,112 @@ def minimum_sessions():
     return value
 
 
+def order_from_row(row, bar):
+    values = [row.get(key) for key in ("confirmed_stop", "confirmed_entry", "confirmed_target")]
+    stop, entry, target = [Decimal(str(v)) if v not in (None, "") else None for v in values]
+    if stop is None and entry is None and target is None:
+        return None
+    if stop is None or not stop.is_finite() or not 0 < stop < bar.close:
+        raise ValueError("A confirmed long signal needs a positive stop below close")
+    entry_type = row.get("confirmed_entry_type") or ("breakout" if entry is not None else None)
+    floor = row.get("confirmed_entry_floor")
+    floor = Decimal(str(floor)) if floor not in (None, "") else None
+    if entry_type is not None or entry is not None or target is not None or floor is not None:
+        if (entry_type not in ("breakout", "pullback") or entry is None or not entry.is_finite()
+                or target is None or not target.is_finite() or not stop < entry < target):
+            raise ValueError("A bracket needs an entry type and ordered stop, entry and target prices")
+        if floor is not None and (not floor.is_finite() or not stop < floor <= entry):
+            raise ValueError("Entry floor must be above the stop and at or below entry")
+        if entry_type == "pullback" and floor is None:
+            raise ValueError("A pullback needs the lower bound of its entry range")
+    return dict(signal=bar.time, stop=stop, entry=entry, target=target,
+                entry_type=entry_type, entry_floor=floor)
+
+
+def entry_on_bar(order, bar):
+    """Return fill, cancellation reason, or (None, None) to keep waiting."""
+    if order["entry"] is None:  # Original stop-only CSV contract.
+        return bar.open, None
+    if bar.open <= order["stop"]:
+        return None, "Opened at or below stop before entry"
+    if order.get("entry_type") == "pullback":
+        if bar.open < order["entry_floor"]:
+            return None, "Opened below entry range"
+        if bar.open >= order["target"]:
+            return None, "Target reached before entry"
+        if bar.low <= order["entry"]:
+            return min(bar.open, order["entry"]), None
+        if bar.high >= order["target"]:
+            return None, "Target reached before entry"
+        return None, None
+    if bar.open > order["entry"]:
+        return None, "Gap above entry range"
+    if bar.high >= order["entry"]:
+        return order["entry"], None
+    if bar.low <= order["stop"]:
+        return None, "Stop reached before entry"
+    return None, None
+
+
+def exit_on_bar(position, bar):
+    stop, target = position["stop"], position["target"]
+    if bar.open <= stop:
+        return bar.open, "gap stop"
+    if bar.open >= target:
+        return bar.open, "gap target"
+    if bar.low <= stop:  # The stop wins when daily OHLC cannot order both touches.
+        return stop, "stop"
+    # On a downward intraday fill the day's high may predate the buy. Only
+    # a close back at/above target proves a later touch on that daily bar.
+    intraday_pullback = (position.get("entry_type") == "pullback"
+                         and bar.time == position["entry_time"] and bar.open > position["entry"])
+    if (bar.close if intraday_pullback else bar.high) >= target:
+        return target, "target"
+    return None, None
+
+
 def replay(rows, min_hold=None):
-    min_hold = minimum_sessions() if min_hold is None else min_hold
-    if min_hold < 0:
+    if min_hold is not None and min_hold < 0:
         raise ValueError("Negative holding period")
-    session = 0
+    session = pending_session = 0
     capital = Decimal("100000")
     pending = position = previous = last_bar = None
     history, blocked = [], []
     for row in rows:
-        when = datetime.fromisoformat(row["time"])
-        prices = tuple(Decimal(row[key]) for key in ("open", "high", "low", "close"))
-        if any(not price.is_finite() or price <= 0 for price in prices):
-            raise ValueError("Prices must be finite and positive")
-        opening, high, low, close = prices
-        if not low <= min(opening, close) <= max(opening, close) <= high:
-            raise ValueError("Invalid OHLC range")
-        stop = Decimal(row["confirmed_stop"]) if row["confirmed_stop"] else None
-        if stop is not None and (not stop.is_finite() or not 0 < stop < close):
-            raise ValueError("A confirmed long signal needs a positive stop below close")
-        bar = (when, prices, stop)
-        if bar == last_bar:
+        bar = Candle.from_row(row)
+        when = bar.timestamp
+        order = order_from_row(row, bar)
+        if (bar, order) == last_bar:
             continue
         if previous is not None and when <= previous:
             raise ValueError("Conflicting or out-of-order bar")
         if previous is None or when.date() != previous.date():
             session += 1
-        previous, last_bar = when, bar
-        if pending:
-            protection, signal_time = pending
-            pending = None
-            distance = opening - protection
-            qty = min(int(capital * Decimal(".01") / distance),
-                      int(capital / opening)) if distance > 0 else 0
-            if qty > 0:
-                position = dict(signal=signal_time, entry_time=row["time"], entry=opening,
-                                stop=protection, target=opening + 2 * distance, qty=qty)
-                entry_session = session
-            else:
-                blocked.append(dict(signal=signal_time, reason="Invalid entry distance or insufficient cash"))
+        previous, last_bar = when, (bar, order)
+        if pending and (pending["entry_type"] is None or session > pending_session):
+            fill, cancellation = entry_on_bar(pending, bar)
+            if fill is not None:
+                distance = fill - pending["stop"]
+                qty = min(int(capital * Decimal(".01") / distance),
+                          int(capital / fill)) if distance > 0 else 0
+                if qty > 0:
+                    position = dict(signal=pending["signal"], entry_time=bar.time, entry=fill,
+                                    entry_type=pending["entry_type"], planned_entry=pending["entry"],
+                                    stop=pending["stop"], target=pending["target"] or fill + 2 * distance, qty=qty)
+                    entry_session, exit_delay = session, 0
+                    if pending["entry"] is None:
+                        exit_delay = minimum_sessions() if min_hold is None else min_hold
+                else:
+                    cancellation = "Invalid entry distance or insufficient cash"
+            if cancellation:
+                blocked.append(dict(signal=pending["signal"], time=bar.time, reason=cancellation))
+            if fill is not None or cancellation:
+                pending = None
         if position:
             position["sessions_held"] = session - entry_session
-        if position and position["sessions_held"] >= min_hold:
+        if position and position["sessions_held"] >= exit_delay:
             p = position
-            exit_price = reason = None
-            if opening <= p["stop"] or opening >= p["target"]:
-                exit_price, reason = opening, "gap stop" if opening <= p["stop"] else "gap target"
-            elif low <= p["stop"]:
-                exit_price, reason = p["stop"], "stop"
-            elif high >= p["target"]:
-                exit_price, reason = p["target"], "target"
+            exit_price, reason = exit_on_bar(p, bar)
             if exit_price is not None:
                 change = exit_price - p["entry"]
                 pnl = change * p["qty"]
@@ -71,15 +127,29 @@ def replay(rows, min_hold=None):
                 history.append(dict(**p, exit_time=row["time"], exit=exit_price, reason=reason,
                                     pnl=pnl, realised_r=change / (p["entry"] - p["stop"])))
                 position = None
-        if stop is not None:
-            if position:
-                blocked.append(dict(signal=row["time"], reason="Position already open"))
+        if order:
+            if position or pending:
+                reason = "Position already open" if position else "Earlier entry still pending"
+                blocked.append(dict(signal=bar.time, reason=reason))
             else:
-                pending = (stop, row["time"])
-    unrealised = (close - position["entry"]) * position["qty"] if position else 0
+                pending = order
+                pending_session = session
+    if pending and pending["entry"] is None:
+        pending = (pending["stop"], pending["signal"])
+    unrealised = (bar.close - position["entry"]) * position["qty"] if position else 0
     return dict(equity=capital + unrealised, unrealised=unrealised, open_count=int(bool(position)),
                 position=position, pending=pending, history=history, blocked=blocked,
                 win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
+
+
+def replay_csv(source):
+    reader = csv.DictReader(source)
+    if not {"time", "open", "high", "low", "close"}.issubset(reader.fieldnames or ()):
+        raise ValueError("CSV needs time, open, high, low and close columns")
+    if "confirmed_stop" in reader.fieldnames:
+        return replay(reader)
+    annotated, signals = scan(reader)
+    return dict(**replay(annotated), strategy=STRATEGY, signal_evidence=signals)
 
 
 if __name__ == "__main__":
@@ -87,4 +157,4 @@ if __name__ == "__main__":
     parser.add_argument("csv_file")
     args = parser.parse_args()
     with open(args.csv_file, newline="", encoding="utf-8-sig") as source:
-        print(json.dumps(replay(csv.DictReader(source)), indent=2, default=str))
+        print(json.dumps(replay_csv(source), indent=2, default=str))

@@ -1,4 +1,4 @@
-"""Monitor regular-session minute bars for the US stock assessment watchlist."""
+"""Collect completed daily US equity bars for screening and paper replay."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -64,7 +64,7 @@ def main():
         while True:
             try:
                 end = int(time.time()) // 60 * 60
-                window = urlencode(dict(period1=end-180*86400, period2=end, interval="1d", includePrePost="false"))
+                window = urlencode(dict(period1=end-365*86400, period2=end, interval="1d", includePrePost="false"))
                 request = Request(f"{url}?{window}", headers={"User-Agent": "Mozilla/5.0"})
                 with urlopen(request, timeout=15) as response:
                     candles = stock_bars(json.load(response), args.symbol)

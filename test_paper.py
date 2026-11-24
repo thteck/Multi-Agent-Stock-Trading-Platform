@@ -1,8 +1,12 @@
 import csv
 import unittest
+from io import StringIO
 from pathlib import Path
 
-from paper import replay
+from paper import replay, replay_csv
+from dashboard import FIXTURE
+from dr1 import scan
+from decimal import Decimal
 
 
 class PaperReplayTests(unittest.TestCase):
@@ -35,3 +39,41 @@ class PaperReplayTests(unittest.TestCase):
         self.rows[1]["time"] = self.rows[0]["time"]
         with self.assertRaises(ValueError):
             replay(self.rows)
+
+    def test_csv_selects_raw_dr1_or_original_annotated_contract(self):
+        raw = StringIO("time,open,high,low,close\n" + "\n".join(
+            f"2026-01-{i+1:02},{o},{h},{l},{c}" for i,(o,h,l,c) in enumerate(FIXTURE)))
+        result = replay_csv(raw)
+        self.assertEqual(result["signal_evidence"][0]["entry"], "103.33")
+        self.assertEqual(result["history"][0]["exit"], 110)
+        with Path(__file__).with_name("sample.csv").open() as source:
+            self.assertEqual(replay_csv(source), replay(self.rows))
+
+    def test_annotated_csv_preserves_entry_type_and_earlier_breakout_format(self):
+        raw = [dict(time=f"2026-01-{i+1:02}", open=o, high=h, low=l, close=c)
+               for i,(o,h,l,c) in enumerate(FIXTURE)]
+        annotated, _ = scan(raw)
+        out = StringIO()
+        writer = csv.DictWriter(out, fieldnames=annotated[0])
+        writer.writeheader()
+        writer.writerows(annotated)
+        out.seek(0)
+        self.assertEqual(replay_csv(out), replay(annotated))
+        older = [dict(r) for r in annotated]
+        for row in older:
+            del row["confirmed_entry_type"], row["confirmed_entry_floor"]
+        older[5].update(confirmed_entry="105.00", confirmed_target="115.00")
+        trade, = replay(older)["history"]
+        self.assertEqual((trade["entry_type"], trade["entry"], trade["exit"]), ("breakout", 105, 115))
+
+    def test_preannotated_order_waits_until_next_session_and_requires_a_valid_floor(self):
+        order = dict(time="2026-01-05T12:00", open=104, high=105, low=100.01, close=104,
+                     confirmed_stop=100, confirmed_entry=103.33, confirmed_target=110,
+                     confirmed_entry_floor=102.50, confirmed_entry_type="pullback")
+        same_session = dict(time="2026-01-05T16:00", open=103, high=110, low=102, close=109)
+        self.assertIsNotNone(replay([order, same_session])["pending"])
+        trade, = replay([order, same_session, dict(same_session, time="2026-01-06T09:30")])["history"]
+        self.assertEqual((trade["entry"], trade["exit"], trade["planned_entry"]), (103, 110, Decimal("103.33")))
+        for floor in ("", "NaN", 99, 104):
+            with self.subTest(floor=floor), self.assertRaises(ValueError):
+                replay([dict(order, confirmed_entry_floor=floor)])

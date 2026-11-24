@@ -1,64 +1,99 @@
-"""Render a signal's recorded daily OHLC bars and pre-entry price levels."""
+"""Render a confirmed plan and the observed daily paper fills associated with it."""
 from datetime import datetime, timezone
 from decimal import Decimal
 from html import escape
+from dr1 import REWARD_R, STRATEGY
+from market_scan import primary_event
 
 
 def session_date(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).strftime("%d %b %Y")
 
 
-def left_precedence(bars):
-    """Most recent confirmed pivot low first swept and reclaimed on the signal day.
-
-    The notes describe an unbroken swing. One higher low on each side is our
-    explicit daily pivot convention. The right neighbour must precede the signal.
-    """
-    signal_low, signal_close = bars[-1][1], bars[-1][4]
-    for i in range(len(bars)-3, 0, -1):
-        low = bars[i][1]
-        if (bars[i-1][1] > low < bars[i+1][1] and signal_low < low < signal_close
-                and all(b[1] >= low for b in bars[i+1:-1])):
-            return i
-    return None
-
-
 def price(value):
     return f"{value:,.4f}" if abs(value) < 1 else f"{value:,.2f}"
 
 
+def event_label(event):
+    if event["kind"] == "setup":
+        return "Setup confirmed"
+    if event["kind"] == "buy":
+        return "Buy filled"
+    return f"Sell · {escape(event['reason'])}"
+
+
+def entry_label(entry_type):
+    return "Pullback buy limit" if entry_type == "pullback" else "Buy trigger"
+
+
 def signal_detail(symbol, stamp, evidence):
     symbol = escape(symbol)
-    close, stop = (Decimal(evidence[k]) for k in ("close", "stop"))
-    target = close + 2 * (close - stop)
+    if evidence.get("strategy") != STRATEGY:
+        return f"<section><h2>{symbol}</h2><p>Awaiting evaluation under the current DR1 rules.</p></section>"
+    close, lp, entry, stop, target = (Decimal(evidence[k]) for k in ("close", "support", "entry", "stop", "target"))
     bars = evidence.get("candles", [])
-    # Legacy records have price levels but no OHLC snapshot.
-    pivot = left_precedence(bars) if bars and bars[-1][0] == stamp else None
-    lp = Decimal(str(bars[pivot][1])) if pivot is not None else None
-    levels = [("Target · 2R", target, "#087451"), ("Stop loss", stop, "#b33746")]
-    if lp is not None:
-        levels.append(("LP", lp, "#7352aa"))
-    if bars and bars[-1][0] == stamp:
-        plot = candlesticks(bars, levels, pivot)
+    pivot = next((i for i, b in enumerate(bars) if b[0] == evidence["lp_time"]), None)
+    buy_label = entry_label(evidence["entry_type"])
+    levels = [("Sell target", target, "#087451"), (buy_label, entry, "#175d85"),
+              ("Sell stop", stop, "#b33746"), ("LP", lp, "#7352aa")]
+    event = primary_event(evidence["events"])
+    fills = []
+    if event["kind"] == "sell":
+        fills = [("Buy", event["entry_time"], Decimal(event["entry"])),
+                 ("Sell", stamp, Decimal(event["price"]))]
+    elif event["kind"] == "buy":
+        fills = [("Buy", stamp, Decimal(event["price"]))]
+    if pivot is not None and bars[-1][0] == evidence["time"]:
+        plot = candlesticks(bars + evidence["following_candles"], levels, pivot, len(bars)-1, fills)
     else:
         plot = '<p class="chart-empty">Waiting for this signal’s daily candle snapshot.</p>'
-    lp_text = f"${price(lp)}" if lp is not None else "Unconfirmed"
+    activity = []
+    for event in evidence["events"]:
+        amount = price(Decimal(event["price"]))
+        if event["kind"] == "setup":
+            detail = (f"{entry_label(event['entry_type'])} ${amount}, stop ${price(Decimal(event['stop']))}, "
+                      f"target ${price(Decimal(event['target']))}")
+            if event.get("blocked"):
+                detail += f" · paper order blocked ({escape(event['blocked'])})"
+        elif event["kind"] == "sell":
+            detail = f"${amount}, following a ${price(Decimal(event['entry']))} buy on {session_date(event['entry_time'])}"
+        else:
+            detail = f"${amount}"
+        activity.append(f"<li><strong>{event_label(event)}</strong> · {detail}"
+                        f" · setup {session_date(event['signal_time'])}</li>")
+    floor, ceiling = (price(Decimal(evidence[k])) for k in ("entry_floor", "entry_ceiling"))
+    if evidence["entry_type"] == "pullback":
+        terms = (f"The breakout leaves less than {REWARD_R}R to the prior high. The pullback limit is the highest "
+                 f"cent in the entry range that leaves at least {REWARD_R}R to that high. A qualifying lower "
+                 f"open can improve the fill. An open below ${floor} cancels the order.")
+    else:
+        terms = (f"The buy triggers one cent above the formation high. An open above the trigger cancels "
+                 f"the order. The sell target is {REWARD_R} times the initial risk above entry.")
     return f"""<section class="chart-card"><div class="chart-head"><div><h2>{symbol}</h2>
-    <p>Daily candles · {session_date(stamp)}</p></div><div class="quote"><b>${price(close)}</b><small>Signal close</small></div></div>
-    <div class="plot-scroll">{plot}</div><dl class="level-cards"><div class="lp"><dt>Left Precedence</dt><dd>{lp_text}</dd></div>
-    <div class="sl"><dt>Stop loss</dt><dd>${price(stop)}</dd></div>
-    <div class="tp"><dt>Projected target · 2R</dt><dd>${price(target)}</dd></div></dl>
-    <details><summary>How these levels were identified</summary>
-    <p>LP is the latest previously unbroken swing low swept and reclaimed on the signal day.
-    The daily chart requires a higher low on either side of that pivot before the signal.
-    An unconfirmed LP means this chart did not establish one.</p>
-    <p>The stop uses the signal-day low. The projected target uses the signal close plus twice its distance to the stop.
-    A paper fill uses the next session’s open and recalculates the target.</p>
-    <p>Course reference: Level 1, <cite>Big Players Demand Supply Manipulation</cite>, pages 3–4.</p></details></section>"""
+    <p>Paper signals for {session_date(stamp)}</p></div>
+    <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
+    <ul class="signal-events">{''.join(activity)}</ul>
+    <p>{escape(evidence['confirmation'])} confirmed {session_date(evidence['time'])} · chart through {session_date(stamp)}</p>
+    <div class="plot-scroll">{plot}</div><dl class="level-cards">
+    <div class="buy"><dt>{buy_label}</dt><dd>${price(entry)}</dd></div>
+    <div class="sl"><dt>Sell stop</dt><dd>${price(stop)}</dd></div>
+    <div class="tp"><dt>Sell target</dt><dd>${price(target)}</dd></div></dl>
+    <p>Entry is eligible from the next session. {terms} Both exits activate on the buy fill.</p>
+    <details><summary>Why this setup qualified</summary>
+    <p>The swing low of ${price(lp)} on {session_date(evidence['lp_time'])} held until the sweep on
+    {session_date(evidence['sweep_time'])}. The final decline began at
+    ${price(Decimal(evidence['flush_start']))}, above the ${price(Decimal(evidence['midpoint']))} midpoint
+    between the swing low and the ${price(Decimal(evidence['peak']))} high.
+    Confirmation came on bar {int(evidence['confirmation_bar'])}, counting the sweep as bar one.</p>
+    <p>The execution formation spans ${price(Decimal(evidence['formation_low']))} to
+    ${price(Decimal(evidence['formation_high']))}. Its entry range is ${floor} to ${ceiling}.
+    The sell stop is one cent below the setup low of ${price(Decimal(evidence['swing_low']))}.</p></details></section>"""
 
 
-def candlesticks(bars, levels, pivot):
-    left, right, top, bottom = 54, 543, 22, 250
+def candlesticks(bars, levels, pivot, confirmation=None, fills=()):
+    if confirmation is None:
+        confirmation = len(bars)-1
+    left, right, top, bottom = 54, 520, 22, 250
     low = min(min(b[1] for b in bars), *(float(v) for _,v,_ in levels))
     high = max(max(b[2] for b in bars), *(float(v) for _,v,_ in levels))
     pad = max((high-low)*0.09, high*0.0001)
@@ -76,7 +111,7 @@ def candlesticks(bars, levels, pivot):
     for i, (stamp, candle_low, candle_high, opening, close) in enumerate(bars):
         x = left+(i+0.5)*dx
         color = "#087d72" if close >= opening else "#b55b53"
-        if i == len(bars)-1:
+        if i == confirmation:
             chart.append(f'<rect x="{x-dx/2:.2f}" y="{top}" width="{dx:.2f}" height="{bottom-top}" fill="#153b5c" opacity=".065"/>')
         chart.append(f'<g><title>{session_date(stamp)} · O {price(opening)} · H {price(candle_high)} · L {price(candle_low)} · C {price(close)}</title>'
                      f'<path d="M{x:.2f} {y(candle_high):.2f}V{y(candle_low):.2f}" stroke="{color}"/>'
@@ -86,12 +121,19 @@ def candlesticks(bars, levels, pivot):
         h = y(val)
         label = max(h,last_label+19)
         last_label = label
-        start = left+(pivot+0.5)*dx if name == "LP" else left+(len(bars)-0.5)*dx
-        if name != "LP":
-            chart.append(f'<path d="M{left} {h:.2f}H{start:.2f}" stroke="{color}" opacity=".45" stroke-dasharray="4 4"/>')
+        start = left+((pivot if name == "LP" else confirmation)+0.5)*dx
         chart.append(f'<circle cx="{start:.2f}" cy="{h:.2f}" r="3" fill="{color}"/>'
                      f'<path d="M{start:.2f} {h:.2f}H{right+3}L{right+12} {label:.2f}h5" fill="none" stroke="{color}" stroke-dasharray="3 2"/>'
                      f'<text x="{right+20}" y="{label+4:.2f}" style="fill:{color};font-weight:650">{name} {price(val)}</text>')
+    indices = {b[0]: i for i, b in enumerate(bars)}
+    for side, stamp, value in fills:
+        x, h = left+(indices[stamp]+0.5)*dx, y(value)
+        offset, color = (9, "#175d85") if side == "Buy" else (-9, "#93324a")
+        label_y = h+offset+(11 if side == "Buy" else -3)
+        chart.append(f'<g><title>{side} fill {session_date(stamp)} at ${price(value)}</title>'
+                     f'<path d="M{x:.2f} {h:.2f} l-5 {offset} h10 z" fill="{color}" stroke="white"/>'
+                     f'<text x="{x:.2f}" y="{label_y:.2f}" text-anchor="middle" '
+                     f'style="fill:{color};font-weight:bold">{side}</text></g>')
     for i, anchor in ((0,"start"),(len(bars)-1,"end")):
         chart.append(f'<text x="{left if i==0 else right}" y="280" text-anchor="{anchor}">{session_date(bars[i][0])}</text>')
     return "".join(chart) + "</svg>"

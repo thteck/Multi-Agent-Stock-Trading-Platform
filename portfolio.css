@@ -18,6 +18,8 @@ header nav a:hover{background:#223b52}
 .chart-head p{font-size:14px;margin:4px 0 12px}.quote{text-align:right}.quote b,.quote small{display:block}.quote b{font-size:24px}
 .candles{width:100%;height:auto;display:block;margin:10px 0}.candles text{font:11px "Segoe UI",sans-serif;fill:#465c6a}
 .plot-scroll{overflow-x:auto}
+.signal-events{list-style:none;padding:0;margin:8px 0 16px}.signal-events li{padding:9px 12px;border-left:3px solid #175d85;background:#f2f7fb;margin:4px 0}
+.level-cards div.buy{border-top-color:#175d85;background:#f2f7fb}
 .level-cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.level-cards div{border-top:3px solid #7352aa;background:#faf9fc}
 .level-cards .sl{border-top-color:#b33746;background:#fcf8f8}.level-cards .tp{border-top-color:#087451;background:#f5faf7}
 .level-cards dd{font-size:clamp(16px,2vw,23px)}details summary{cursor:pointer;color:#354e60;font-size:14px;font-weight:600}

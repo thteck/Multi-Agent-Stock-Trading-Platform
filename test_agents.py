@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 from dashboard import page
 from agents import analyse
+from dr1 import STRATEGY
 from planner import choose_report
 from io import BytesIO
 import sqlite3
@@ -31,7 +32,7 @@ class AssessmentTests(unittest.TestCase):
                 worker = threading.Thread(target=server.handle_request)
                 worker.start()
                 with urlopen(f"http://127.0.0.1:{server.server_port}/?source=live", timeout=3) as response:
-                    self.assertIn(b"102000", response.read())
+                    self.assertIn(b"102001", response.read())
                 worker.join()
 
     @patch.dict("os.environ", DR1_LOCAL_MODEL="test")
@@ -44,11 +45,11 @@ class AssessmentTests(unittest.TestCase):
 
     def test_demo_from_ui_to_explanation(self):
         result = page("demo", "performance")
-        self.assertIn("1 closed trades. Win rate 100.0%", result)
-        self.assertIn("102000", result)
-        self.assertIn("flush-reclaim-v1", result)
+        self.assertIn("1 closed trade. Win rate 100.0%", result)
+        self.assertIn("102001", result)
+        self.assertIn(STRATEGY, result)
         self.assertIn("+2.00R</td>", result)
-        self.assertIn("$102,000.00", result)
+        self.assertIn("$102,001.00", result)
         self.assertNotIn("setTimeout(update", result)
 
     def test_injected_intent_is_rejected(self):

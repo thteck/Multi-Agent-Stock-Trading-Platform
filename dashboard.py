@@ -10,15 +10,28 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.parse import urlencode
 from agents import run
-from paper import minimum_sessions
+from dr1 import STRATEGY
 from benchmark import benchmark_chart
 from planner import choose_report
 from monitor import WATCHLIST
-from signal_chart import price, session_date, signal_detail
-from market_scan import ELIGIBLE, screen_params
+from signal_chart import entry_label, event_label, price, session_date, signal_detail
+from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
 
 DB = Path(__file__).with_name("market.sqlite3")
-FIXTURE = [(100,102,99,101)] * 5 + [(100,102,98,101),(100,102,99,101),(101,105,99,102),(102,103,99,101),(101,105,100,104)]
+FIXTURE = [
+    (104,107,102,104), (103,106,101,103), (104,108,102,106),
+    (106,110,104,107), (106,108,103,104), (104,104.99,100.01,103.75),
+    (104,104.75,102,103.50), (104,106,103,105), (106,110,104,109), (109,115,105,114),
+]
+
+
+def pending_text(ledger):
+    order = ledger["pending"]
+    if not order:
+        return ""
+    label = entry_label(order.get("entry_type")).lower()
+    return (f' Pending {label} at ${price(order["entry"])}. '
+            f'Sell stop ${price(order["stop"])} · Sell target ${price(order["target"])}.')
 
 
 def portfolio_panel(ledger, symbol=None, include_history=True):
@@ -34,7 +47,7 @@ def portfolio_panel(ledger, symbol=None, include_history=True):
     exposure = (f'{position["qty"]} shares at ${position["entry"]:,.2f} · '
                 f'Stop ${position["stop"]:,.2f} · Target ${position["target"]:,.2f}'
                 if position else "No open position.")
-    pending = " A confirmed signal awaits the next bar." if ledger["pending"] else ""
+    pending = pending_text(ledger)
     heading = "Holdings" if symbol is None else f"{symbol} holdings"
     holdings = f"<dl>{cards}</dl><article id='holdings'><h2>{heading}</h2>{exposure}{pending}</article>"
     return holdings + (trade_history(history) if include_history else "")
@@ -61,9 +74,10 @@ def candles(source, symbol="AAPL"):
         raise ValueError("Unknown dataset")
     with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
         records = db.execute("SELECT time,open,high,low,close FROM daily_candles WHERE symbol=? ORDER BY time DESC LIMIT 300", (symbol,)).fetchall()[::-1]
+    records = continuous_tail(records)
     if not records:
         raise ValueError("No stock candles. Start the collector for this symbol.")
-    return f"{symbol} · daily swing replay · minimum {minimum_sessions()} sessions", records
+    return f"{symbol} · daily DR1 swing replay", records
 
 
 def account_start():
@@ -160,7 +174,7 @@ def account_overview(history_only=False):
                     f'<td>{ledger["unrealised"]:+,.2f}</td></tr></table>')
     else:
         exposure = "<p>No open paper trades.</p>"
-    pending = "<p>A confirmed AAPL signal awaits the next session’s open.</p>" if ledger["pending"] else ""
+    pending = f"<p>{pending_text(ledger)}</p>" if ledger["pending"] else ""
     return (f"<article><h2>Open positions · {ledger['open_count']}</h2>{exposure}{pending}</article>"
             f"<div class='grid'><section>{summary}</section><section>{benchmark_chart()}</section></div>")
 
@@ -184,12 +198,16 @@ def scanner_page(selected=None):
     matches = []
     if DB.exists():
         with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
-            if "screened_at" in {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}:
-                db.execute("BEGIN")
-                counts = dict(db.execute(f"SELECT state,count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY state", params))
+            db.execute("BEGIN")
+            columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
+            if "strategy" in columns:
+                counts = dict(db.execute(f"""SELECT CASE WHEN strategy=? THEN state ELSE 'queued' END AS status,
+                    count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY status""", (STRATEGY, *params)))
                 matches = db.execute(f"""SELECT symbol,bar,evidence,market_cap FROM daily_market_scan
-                    WHERE {ELIGIBLE} AND state='match' AND CAST(json_extract(evidence,'$.close') AS REAL) >= ?
-                    ORDER BY bar DESC,symbol""", (*params, price_floor)).fetchall()
+                    WHERE {ELIGIBLE} AND strategy=? AND state='match' AND CAST(json_extract(evidence,'$.close') AS REAL) >= ?
+                    ORDER BY bar DESC,symbol""", (*params, STRATEGY, price_floor)).fetchall()
+            elif "screened_at" in columns:
+                counts["queued"] = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", params).fetchone()[0]
     total = sum(counts.values())
     fresh = sum(now-bar < 4*86400 for _,bar,_,_ in matches)
     by_symbol = {s: (t,json.loads(data),cap) for s,t,data,cap in matches}
@@ -199,8 +217,9 @@ def scanner_page(selected=None):
     for symbol, (bar, evidence, cap) in by_symbol.items():
         active = ' aria-current="true"' if symbol == selected else ''
         url = html.escape(urlencode({"signal":symbol}), quote=True)
+        event = primary_event(evidence["events"])
         items.append(f'<a class="signal-row" href="/?{url}#setup"{active}><strong>{html.escape(symbol)}</strong>'
-                     f'<b>${price(float(evidence["close"]))}</b><small>{session_date(bar)}</small>'
+                     f'<b>${price(float(event["price"]))}</b><small>{event_label(event)} · {session_date(bar)}</small>'
                      f'<small>${cap/1e9:,.2f}B cap</small></a>')
     if selected in by_symbol:
         stamp, evidence, _ = by_symbol[selected]
@@ -212,12 +231,13 @@ def scanner_page(selected=None):
     assessed = counts.get("match",0)+counts.get("clear",0)
     checked = total-counts.get("queued",0)
     return layout("Market signals", f"""<p>Market cap ≥ US${cap_floor/1e9:g}B · Share price ≥ US${price_floor:,.2f}</p><div class="signal-workspace">
-    <section class="signal-list"><h2>Daily swing setups <span>{len(items)}</span></h2>
+    <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
     <div id="setup">{detail}</div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
     <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
-    {fresh} matches within four calendar days. Setup detection uses the experimental five-session flush and reclaim.</p></details>""")
+    {fresh} symbols with activity within four calendar days. Each setup requires a sideways base, a majority flush
+    through an unbroken swing low and a bullish execution candle.</p></details>""")
 
 
 class Handler(BaseHTTPRequestHandler):

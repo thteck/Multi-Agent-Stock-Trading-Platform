@@ -7,10 +7,13 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import closing
+from decimal import Decimal
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from agents import scan
+from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, STRATEGY, scan
+from paper import replay
 
 
 def positive_amount(raw):
@@ -54,7 +57,8 @@ def stock_fundamentals():
 def migrate_screen(db):
     columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
     with db:
-        for name, kind in (("market_cap","REAL"), ("last_price","REAL"), ("screened_at","INTEGER")):
+        for name, kind in (("market_cap","REAL"), ("last_price","REAL"), ("screened_at","INTEGER"),
+                           ("strategy", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE daily_market_scan ADD COLUMN {name} {kind}")
 
@@ -92,33 +96,93 @@ def universe():
     return symbols
 
 
-def evaluate(bars, now):
-    bars = sorted(b for b in bars if b[0] // 86400 < now // 86400)
+def continuous_tail(bars):
+    """Do not carry setups or orders across an ambiguous day or a long feed gap."""
+    for i in range(len(bars)-1, 0, -1):
+        older, newer = bars[i-1][0], bars[i][0]
+        if older // 86400 == newer // 86400:
+            return bars[i+1:]
+        if newer - older > 7 * 86400:
+            return bars[i:]
+    return bars
+
+
+def session_events(ledger, signals, latest):
+    """Report the filled orders and new setup observable on this completed session."""
+    events = []
+    last_exit = ledger["history"][-1] if ledger["history"] else None
+    closed_today = last_exit is not None and last_exit["exit_time"] == latest
+    trade = last_exit if closed_today else ledger["position"]
+    if trade and trade["entry_time"] == latest:
+        events.append(dict(kind="buy", price=str(trade["entry"]), signal_time=trade["signal"]))
+    if closed_today:
+        events.append(dict(kind="sell", price=str(trade["exit"]), reason=trade["reason"],
+                           entry_time=trade["entry_time"], entry=str(trade["entry"]), signal_time=trade["signal"]))
+    if signals[-1]["time"] == latest:
+        signal = signals[-1]
+        blocked = next((b["reason"] for b in reversed(ledger["blocked"]) if b["signal"] == latest), None)
+        events.append(dict(kind="setup", price=signal["entry"], entry_type=signal["entry_type"],
+                           stop=signal["stop"], target=signal["target"], signal_time=latest, blocked=blocked))
+    return events
+
+
+def primary_event(events):
+    """Show the executed trade when a different setup confirms at the same close."""
+    return next((e for e in reversed(events) if e["kind"] != "setup"), events[-1])
+
+
+def evaluate(bars, now, price_floor=None):
+    bars = sorted((b for b in bars if b[0] // 86400 < now // 86400), key=lambda b: b[0])
     if not bars:
         return "insufficient", None, None
     latest = bars[-1][0]
-    window = bars[-6:]
-    if (len(window) < 6 or len({b[0] // 86400 for b in window}) != 6
-            or any(b[0]-a[0] > 7*86400 for a,b in zip(window,window[1:]))):
+    window = continuous_tail(bars[-(LOOKBACK + CONFIRM_BARS + 1):])
+    if len(window) < BASE_BARS + 1:
         return "insufficient", latest, None
     rows = []
     for stamp, low, high, opening, close, volume in window:
         if not all(math.isfinite(v) for v in (low, high, opening, close, volume)) or not (
                 0 < low <= min(opening, close) <= max(opening, close) <= high and volume >= 0):
             raise ValueError("Invalid OHLCV")
-        rows.append(dict(time=stamp, low=str(low), open=str(opening), close=str(close)))
-    _, matches = scan(rows)
+        rows.append(dict(time=stamp, low=str(low), high=str(high), open=str(opening), close=str(close)))
+    annotated, matches = scan(rows)
+    quiet_state = "clear"
+    if price_floor is not None:
+        floor = Decimal(str(price_floor))
+        if matches and matches[-1]["time"] == latest and Decimal(matches[-1]["close"]) < floor:
+            quiet_state = "below_price"
+        matches = [s for s in matches if Decimal(s["close"]) >= floor]
+        for row in annotated:
+            if row["confirmed_entry"] and Decimal(row["close"]) < floor:
+                row.update(confirmed_entry="", confirmed_stop="", confirmed_target="",
+                           confirmed_entry_type="", confirmed_entry_floor="")
     if not matches:
-        return "clear", latest, None
-    evidence = matches[-1]
-    # Snapshot the setup-day chart. Future prices must never change the signal display.
-    evidence["candles"] = [b[:5] for b in bars[-30:]]
+        return quiet_state, latest, None
+    events = session_events(replay(annotated), matches, latest)
+    if not events:
+        return quiet_state, latest, None
+    signal_time = primary_event(events)["signal_time"]
+    evidence = dict(next(s for s in reversed(matches) if s["time"] == signal_time), events=events)
+    # Keep the original confirmation snapshot even when today's event is a later exit.
+    pivot = next(i for i, b in enumerate(window) if b[0] == evidence["lp_time"])
+    end = next(i for i, b in enumerate(window) if b[0] == signal_time) + 1
+    chart_start = max(0, min(pivot-1, end-30))
+    chart_bars = [
+        [r["time"], *(float(r[k]) for k in ("low", "high", "open", "close"))]
+        for r in annotated[chart_start:]
+    ]
+    evidence["candles"] = chart_bars[:end-chart_start]
+    evidence["following_candles"] = chart_bars[end-chart_start:]
     return "match", latest, json.dumps(evidence)
 
 
 def run_market(db_path, once=False):
+    with closing(sqlite3.connect(db_path)) as db:
+        return scan_market(db, once)
+
+
+def scan_market(db, once):
     from monitor import stock_bars
-    db = sqlite3.connect(db_path)
     db.execute("""CREATE TABLE IF NOT EXISTS daily_market_scan
         (symbol TEXT PRIMARY KEY, checked INTEGER DEFAULT 0, state TEXT DEFAULT 'queued',
         bar INTEGER, evidence TEXT)""")
@@ -142,30 +206,27 @@ def run_market(db_path, once=False):
                     time.sleep(60)
                     continue
                 refreshed = now-86400+600
-        # Upgrade legacy matches first so their charts are available after deployment.
-        row = db.execute(f"""SELECT symbol,checked FROM daily_market_scan WHERE {ELIGIBLE}
-            ORDER BY CASE WHEN state='match' AND json_type(evidence,'$.candles') IS NULL
-                          THEN 0 ELSE 1 END, checked,symbol LIMIT 1""", screen_params(now)).fetchone()
+        row = db.execute(f"""SELECT symbol,checked,strategy FROM daily_market_scan WHERE {ELIGIBLE}
+            ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT 1""",
+                         (*screen_params(now), STRATEGY)).fetchone()
         if row is None:
             if once:
                 return 0 if refreshed == now else 1
             time.sleep(60)
             continue
-        symbol, checked = row
-        if once and checked >= started:
+        symbol, checked, version = row
+        if once and version == STRATEGY and checked >= started:
             return 0
         delay = 1
         try:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1mo&includePrePost=false"
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1y&includePrePost=false"
             bars = stock_bars(json.loads(read_url(url)), symbol)
-            state, bar, evidence = evaluate(bars, time.time())
-            if state == "match" and float(json.loads(evidence)["close"]) < screen_limits()[1]:
-                state, evidence = "below_price", None
+            state, bar, evidence = evaluate(bars, time.time(), screen_limits()[1])
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             state, bar, evidence = "unavailable", None, None
             if isinstance(exc, HTTPError) and exc.code == 429:
                 delay = 60
         with db:
-            db.execute("UPDATE daily_market_scan SET checked=?,state=?,bar=?,evidence=? WHERE symbol=?",
-                       (int(time.time()),state,bar,evidence,symbol))
+            db.execute("UPDATE daily_market_scan SET checked=?,state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
+                       (int(time.time()),state,bar,evidence,STRATEGY,symbol))
         time.sleep(delay)
