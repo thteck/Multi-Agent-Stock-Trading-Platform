@@ -70,7 +70,7 @@ def signal_detail(symbol, stamp, evidence):
         terms = (f"The buy triggers one cent above the formation high. An open above the trigger cancels "
                  f"the order. The sell target is {REWARD_R} times the initial risk above entry.")
     return f"""<section class="chart-card"><div class="chart-head"><div><h2>{symbol}</h2>
-    <p>Paper signals for {session_date(stamp)}</p></div>
+    <p>Single-stock strategy replay for {session_date(stamp)}</p></div>
     <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
     <ul class="signal-events">{''.join(activity)}</ul>
     <p>{escape(evidence['confirmation'])} confirmed {session_date(evidence['time'])} · chart through {session_date(stamp)}</p>
@@ -84,7 +84,9 @@ def signal_detail(symbol, stamp, evidence):
     {session_date(evidence['sweep_time'])}. The final decline began at
     ${price(Decimal(evidence['flush_start']))}, above the ${price(Decimal(evidence['midpoint']))} midpoint
     between the swing low and the ${price(Decimal(evidence['peak']))} high.
-    Confirmation came on bar {int(evidence['confirmation_bar'])}, counting the sweep as bar one.</p>
+    The setup-low candle on {session_date(evidence['swing_low_time'])} closed at
+    ${price(Decimal(evidence['swing_low_close']))}, below the ${price(lp)} LP.
+    The bullish formation reclaimed the LP on bar {int(evidence['confirmation_bar'])}, counting the sweep as bar one.</p>
     <p>The execution formation spans ${price(Decimal(evidence['formation_low']))} to
     ${price(Decimal(evidence['formation_high']))}. Its entry range is ${floor} to ${ceiling}.
     The sell stop is one cent below the setup low of ${price(Decimal(evidence['swing_low']))}.</p></details></section>"""

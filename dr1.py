@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from statistics import median
 
 
-STRATEGY = "dr1-daily-v3"
+STRATEGY = "dr1-daily-v4"
 LOOKBACK = 252
 BASE_BARS = 5
 CONFIRM_BARS = 4  # The DR1 worksheet leaves this blank. Count the sweep as bar one.
@@ -152,9 +152,8 @@ def long_plan(formation, swing_low, peak):
                 entry=str(entry), stop=str(stop), target=str(target))
 
 
-def confirm(bars, setup, name, formation):
-    low = min(b.low for b in bars[setup.index:])
-    plan = long_plan(formation, low, setup.peak)
+def confirm(bars, setup, low_bar, name, formation):
+    plan = long_plan(formation, low_bar.low, setup.peak)
     if plan is None:
         return None
     bar, lp, sweep = bars[-1], bars[setup.pivot], bars[setup.index]
@@ -167,7 +166,8 @@ def confirm(bars, setup, name, formation):
                 support=str(lp.low), lp_time=lp.time, peak=str(setup.peak),
                 peak_time=setup.peak_time, midpoint=str(setup.midpoint),
                 flush_start=str(setup.origin), flush_start_time=setup.origin_time,
-                sweep_time=sweep.time, sweep_low=str(sweep.low), swing_low=str(low),
+                sweep_time=sweep.time, sweep_low=str(sweep.low), swing_low=str(low_bar.low),
+                swing_low_time=low_bar.time, swing_low_close=str(low_bar.close),
                 confirmation=name, confirmation_bar=len(bars)-setup.index,
                 formation_start=formation.time, formation_low=str(formation.low),
                 formation_high=str(formation.high), **plan)
@@ -210,7 +210,15 @@ def scan(rows):
                              confirmed_entry_type="", confirmed_entry_floor="")
         # Most recent sweep, then most recent reclaimed LP. One order per reversal.
         for setup in reversed(pending.copy()):
-            if current.close < bars[setup.pivot].low:
+            lp = bars[setup.pivot].low
+            if current.close < lp:
+                continue
+            # A close below LP must come from a candle at the actual setup low.
+            # If that price is tested twice, either candle can supply the close.
+            window = bars[setup.index:]
+            low = min(b.low for b in window)
+            low_bar = next((b for b in window if b.low == low and b.close < lp), None)
+            if low_bar is None:
                 continue
             exe = execution(bars, setup.index)
             if exe is None:
@@ -218,7 +226,7 @@ def scan(rows):
             # The first qualifying EXE fixes this LP's prices, even if the
             # worksheet leaves no executable entry. Check other reclaimed LPs.
             pending.remove(setup)
-            signal = confirm(bars, setup, *exe)
+            signal = confirm(bars, setup, low_bar, *exe)
             if signal:
                 signals.append(signal)
                 annotated_bar.update(confirmed_entry=signal["entry"], confirmed_stop=signal["stop"],

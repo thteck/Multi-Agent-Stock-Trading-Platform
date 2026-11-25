@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, STRATEGY, scan
 from paper import replay
+from portfolio import initialise_account, record_sessions, reset_time
 
 
 def positive_amount(raw):
@@ -58,9 +59,10 @@ def migrate_screen(db):
     columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
     with db:
         for name, kind in (("market_cap","REAL"), ("last_price","REAL"), ("screened_at","INTEGER"),
-                           ("strategy", "TEXT")):
+                           ("strategy", "TEXT"), ("account_bar", "INTEGER")):
             if name not in columns:
                 db.execute(f"ALTER TABLE daily_market_scan ADD COLUMN {name} {kind}")
+    initialise_account(db)
 
 
 def refresh_screen(db, symbols, fundamentals, now):
@@ -72,7 +74,10 @@ def refresh_screen(db, symbols, fundamentals, now):
             market_cap=excluded.market_cap,last_price=excluded.last_price,screened_at=excluded.screened_at""",
             [(s, *fundamentals.get(s, (None,None)), now) for s in sorted(symbols)])
         removed = {r[0] for r in db.execute("SELECT symbol FROM daily_market_scan")} - symbols
-        db.executemany("DELETE FROM daily_market_scan WHERE symbol=?", [(s,) for s in removed])
+        db.executemany("""DELETE FROM daily_market_scan WHERE symbol=? AND NOT EXISTS
+            (SELECT 1 FROM paper_account_bars b WHERE b.symbol=daily_market_scan.symbol)""", [(s,) for s in removed])
+        db.executemany("UPDATE daily_market_scan SET market_cap=NULL,last_price=NULL,screened_at=NULL WHERE symbol=?",
+                       [(s,) for s in removed])
 
 
 def read_url(url):
@@ -131,14 +136,12 @@ def primary_event(events):
     return next((e for e in reversed(events) if e["kind"] != "setup"), events[-1])
 
 
-def evaluate(bars, now, price_floor=None):
+def scan_sessions(bars, now, price_floor=None):
     bars = sorted((b for b in bars if b[0] // 86400 < now // 86400), key=lambda b: b[0])
     if not bars:
-        return "insufficient", None, None
+        return "insufficient", None, [], []
     latest = bars[-1][0]
     window = continuous_tail(bars[-(LOOKBACK + CONFIRM_BARS + 1):])
-    if len(window) < BASE_BARS + 1:
-        return "insufficient", latest, None
     rows = []
     for stamp, low, high, opening, close, volume in window:
         if not all(math.isfinite(v) for v in (low, high, opening, close, volume)) or not (
@@ -146,7 +149,7 @@ def evaluate(bars, now, price_floor=None):
             raise ValueError("Invalid OHLCV")
         rows.append(dict(time=stamp, low=str(low), high=str(high), open=str(opening), close=str(close)))
     annotated, matches = scan(rows)
-    quiet_state = "clear"
+    quiet_state = "insufficient" if len(window) < BASE_BARS + 2 else "clear"
     if price_floor is not None:
         floor = Decimal(str(price_floor))
         if matches and matches[-1]["time"] == latest and Decimal(matches[-1]["close"]) < floor:
@@ -156,6 +159,10 @@ def evaluate(bars, now, price_floor=None):
             if row["confirmed_entry"] and Decimal(row["close"]) < floor:
                 row.update(confirmed_entry="", confirmed_stop="", confirmed_target="",
                            confirmed_entry_type="", confirmed_entry_floor="")
+    return quiet_state, latest, annotated, matches
+
+
+def latest_event(quiet_state, latest, annotated, matches):
     if not matches:
         return quiet_state, latest, None
     events = session_events(replay(annotated), matches, latest)
@@ -164,8 +171,8 @@ def evaluate(bars, now, price_floor=None):
     signal_time = primary_event(events)["signal_time"]
     evidence = dict(next(s for s in reversed(matches) if s["time"] == signal_time), events=events)
     # Keep the original confirmation snapshot even when today's event is a later exit.
-    pivot = next(i for i, b in enumerate(window) if b[0] == evidence["lp_time"])
-    end = next(i for i, b in enumerate(window) if b[0] == signal_time) + 1
+    pivot = next(i for i, b in enumerate(annotated) if b["time"] == evidence["lp_time"])
+    end = next(i for i, b in enumerate(annotated) if b["time"] == signal_time) + 1
     chart_start = max(0, min(pivot-1, end-30))
     chart_bars = [
         [r["time"], *(float(r[k]) for k in ("low", "high", "open", "close"))]
@@ -174,6 +181,10 @@ def evaluate(bars, now, price_floor=None):
     evidence["candles"] = chart_bars[:end-chart_start]
     evidence["following_candles"] = chart_bars[end-chart_start:]
     return "match", latest, json.dumps(evidence)
+
+
+def evaluate(bars, now, price_floor=None):
+    return latest_event(*scan_sessions(bars, now, price_floor))
 
 
 def run_market(db_path, once=False):
@@ -187,6 +198,8 @@ def scan_market(db, once):
         (symbol TEXT PRIMARY KEY, checked INTEGER DEFAULT 0, state TEXT DEFAULT 'queued',
         bar INTEGER, evidence TEXT)""")
     migrate_screen(db)
+    with db:
+        db.execute("INSERT OR IGNORE INTO daily_market_scan(symbol) SELECT DISTINCT symbol FROM paper_account_bars")
     refreshed = 0
     started = int(time.time())
     while True:
@@ -206,27 +219,52 @@ def scan_market(db, once):
                     time.sleep(60)
                     continue
                 refreshed = now-86400+600
-        row = db.execute(f"""SELECT symbol,checked,strategy FROM daily_market_scan WHERE {ELIGIBLE}
+        since = reset_time(db)
+        row = db.execute(f"""SELECT symbol,checked,strategy,eligible FROM
+            (SELECT symbol,checked,strategy,({ELIGIBLE}) AS eligible FROM daily_market_scan) AS q
+            WHERE eligible OR EXISTS (SELECT 1 FROM paper_account_bars b WHERE b.symbol=q.symbol AND b.day>=?)
             ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT 1""",
-                         (*screen_params(now), STRATEGY)).fetchone()
+                         (*screen_params(now), since // 86400, STRATEGY)).fetchone()
         if row is None:
             if once:
                 return 0 if refreshed == now else 1
             time.sleep(60)
             continue
-        symbol, checked, version = row
-        if once and version == STRATEGY and checked >= started:
+        symbol, checked, version, eligible = row
+        if once and version == STRATEGY and checked is not None and checked >= started:
             return 0
         delay = 1
+        observed = []
         try:
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1y&includePrePost=false"
             bars = stock_bars(json.loads(read_url(url)), symbol)
-            state, bar, evidence = evaluate(bars, time.time(), screen_limits()[1])
+            quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1])
+            state, bar, evidence = latest_event(quiet_state, bar, observed, matches if eligible else [])
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             state, bar, evidence = "unavailable", None, None
             if isinstance(exc, HTTPError) and exc.code == 429:
                 delay = 60
         with db:
-            db.execute("UPDATE daily_market_scan SET checked=?,state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
-                       (int(time.time()),state,bar,evidence,STRATEGY,symbol))
+            db.execute("BEGIN IMMEDIATE")
+            checked_at = int(time.time())
+            params = screen_params(checked_at)
+            previous = db.execute(f"SELECT account_bar,screened_at,({ELIGIBLE}) FROM daily_market_scan WHERE symbol=?",
+                                  (*params, symbol)).fetchone()
+            if previous is None:
+                continue  # Discovery removed the symbol while its request was in flight.
+            through, screened_at, still_eligible = previous
+            db.execute("UPDATE daily_market_scan SET checked=? WHERE symbol=?", (checked_at, symbol))
+            if bar is not None:
+                since = reset_time(db)
+                # Rebuild the post-reset window once. A new account without a reset
+                # starts with the latest completed session. Later polls catch up missed days.
+                orders_from = through + 1 if through is not None else (since or bar)
+                record_sessions(db, symbol, observed, since, allow_orders=bool(eligible and still_eligible), orders_from=orders_from)
+                if through is not None and bar < through:
+                    continue
+                db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (bar, symbol))
+            # An account-only poll during a screener outage cannot replace a published shortlist result.
+            if version != STRATEGY or screened_at is None or screened_at >= params[2]:
+                db.execute("UPDATE daily_market_scan SET state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
+                           (state,bar,evidence,STRATEGY,symbol))
         time.sleep(delay)

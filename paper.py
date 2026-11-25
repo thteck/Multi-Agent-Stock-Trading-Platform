@@ -6,6 +6,8 @@ import os
 from decimal import Decimal
 from dr1 import Candle, STRATEGY, scan
 
+STARTING_CASH = Decimal("100000")
+
 
 def minimum_sessions():
     value = int(os.environ.get("DR1_MIN_HOLD_SESSIONS", "3"))
@@ -78,11 +80,27 @@ def exit_on_bar(position, bar):
     return None, None
 
 
+def filled_position(order, bar, fill, equity, cash):
+    distance = fill - order["stop"]
+    qty = min(int(equity * Decimal(".01") / distance), int(cash / fill)) if distance > 0 else 0
+    if qty <= 0:
+        return None
+    return dict(signal=order["signal"], entry_time=bar.time, entry=fill,
+                entry_type=order["entry_type"], planned_entry=order["entry"],
+                stop=order["stop"], target=order["target"] or fill + 2 * distance, qty=qty)
+
+
+def closed_trade(position, bar, exit_price, reason):
+    change = exit_price - position["entry"]
+    return dict(**position, exit_time=bar.time, exit=exit_price, reason=reason,
+                pnl=change * position["qty"], realised_r=change / (position["entry"] - position["stop"]))
+
+
 def replay(rows, min_hold=None):
     if min_hold is not None and min_hold < 0:
         raise ValueError("Negative holding period")
     session = pending_session = 0
-    capital = Decimal("100000")
+    capital = STARTING_CASH
     pending = position = previous = last_bar = None
     history, blocked = [], []
     for row in rows:
@@ -99,13 +117,8 @@ def replay(rows, min_hold=None):
         if pending and (pending["entry_type"] is None or session > pending_session):
             fill, cancellation = entry_on_bar(pending, bar)
             if fill is not None:
-                distance = fill - pending["stop"]
-                qty = min(int(capital * Decimal(".01") / distance),
-                          int(capital / fill)) if distance > 0 else 0
-                if qty > 0:
-                    position = dict(signal=pending["signal"], entry_time=bar.time, entry=fill,
-                                    entry_type=pending["entry_type"], planned_entry=pending["entry"],
-                                    stop=pending["stop"], target=pending["target"] or fill + 2 * distance, qty=qty)
+                position = filled_position(pending, bar, fill, capital, capital)
+                if position:
                     entry_session, exit_delay = session, 0
                     if pending["entry"] is None:
                         exit_delay = minimum_sessions() if min_hold is None else min_hold
@@ -121,11 +134,9 @@ def replay(rows, min_hold=None):
             p = position
             exit_price, reason = exit_on_bar(p, bar)
             if exit_price is not None:
-                change = exit_price - p["entry"]
-                pnl = change * p["qty"]
-                capital += pnl
-                history.append(dict(**p, exit_time=row["time"], exit=exit_price, reason=reason,
-                                    pnl=pnl, realised_r=change / (p["entry"] - p["stop"])))
+                trade = closed_trade(p, bar, exit_price, reason)
+                capital += trade["pnl"]
+                history.append(trade)
                 position = None
         if order:
             if position or pending:

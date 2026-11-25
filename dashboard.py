@@ -9,18 +9,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.parse import urlencode
-from agents import run
+from agents import analyse, run
 from dr1 import STRATEGY
 from benchmark import benchmark_chart
 from planner import choose_report
 from monitor import WATCHLIST
+from paper import STARTING_CASH
+from portfolio import load_account
 from signal_chart import entry_label, event_label, price, session_date, signal_detail
 from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
 
 DB = Path(__file__).with_name("market.sqlite3")
 FIXTURE = [
     (104,107,102,104), (103,106,101,103), (104,108,102,106),
-    (106,110,104,107), (106,108,103,104), (104,104.99,100.01,103.75),
+    (106,110,104,107), (106,108,103,104),
+    (104,104.25,100.01,100.50),  # The setup low closes below the $101 LP.
+    (104,104.99,100.11,103.75),  # A later bullish pin reclaims the LP.
     (104,104.75,102,103.50), (104,106,103,105), (106,110,104,109), (109,115,105,114),
 ]
 
@@ -32,6 +36,24 @@ def pending_text(ledger):
     label = entry_label(order.get("entry_type")).lower()
     return (f' Pending {label} at ${price(order["entry"])}. '
             f'Sell stop ${price(order["stop"])} · Sell target ${price(order["target"])}.')
+
+
+def trade_date(stamp):
+    return datetime.fromtimestamp(stamp, timezone.utc).date().isoformat() if isinstance(stamp, int) else stamp[:10]
+
+
+def order_table(orders):
+    if not orders:
+        return "<article><h2>Pending orders</h2><p>No paper orders are awaiting a fill.</p></article>"
+    buy_types = {"pullback": "Pullback buy limit", "breakout": "Breakout buy stop"}
+    rows = "".join(
+        f'<tr><td>{html.escape(symbol)}</td><td>{trade_date(order["signal"])}</td>'
+        f'<td>{buy_types[order["entry_type"]]}</td><td>{price(order["entry"])}</td>'
+        f'<td>{price(order["target"])}</td><td>{price(order["stop"])}</td></tr>'
+        for symbol, order in orders)
+    return ('<article><h2>Pending orders</h2><table><caption>Prices in USD. Share quantity is set at fill using available account cash.</caption>'
+            '<tr><th>Symbol</th><th>Placed</th><th>Order type</th><th>Buy price</th>'
+            f'<th>Take profit (TP)</th><th>Stop loss (SL)</th></tr>{rows}</table></article>')
 
 
 def portfolio_panel(ledger, symbol=None, include_history=True):
@@ -53,31 +75,38 @@ def portfolio_panel(ledger, symbol=None, include_history=True):
     return holdings + (trade_history(history) if include_history else "")
 
 
-def trade_history(history, title="Trade history"):
-    trades = "".join(
-        f'<tr><td>{t["entry_time"][:10]}</td><td>{t["exit_time"][:10]}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td><td>{t["entry"]:,.2f}</td>'
-        f'<td>{t["exit"]:,.2f}</td><td>{t["reason"]}</td><td>{t["pnl"]:+,.2f}</td>'
-        f'<td>{t["realised_r"]:+.2f}R</td></tr>' for t in reversed(history))
+def trade_history(history, title="Trade history", *, show_symbol=False):
+    reasons = {"target": "Take profit (TP)", "stop": "Stop loss (SL)",
+               "gap target": "Take profit (gap)", "gap stop": "Stop loss (gap)"}
+    symbol_heading = "<th>Symbol</th>" if show_symbol else ""
+    rows = []
+    for t in reversed(history):
+        symbol_cell = f'<td>{html.escape(t["symbol"])}</td>' if show_symbol else ""
+        rows.append(f'<tr>{symbol_cell}<td>{trade_date(t["signal"])}</td><td>{trade_date(t["entry_time"])}</td>'
+                    f'<td>{trade_date(t["exit_time"])}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td>'
+                    f'<td>{t["entry"]:,.2f}</td><td>{t["exit"]:,.2f}</td><td>{reasons[t["reason"]]}</td>'
+                    f'<td>{t["pnl"]:+,.2f}</td><td>{t["realised_r"]:+.2f}R</td></tr>')
     table = (f"<table><caption>Latest exits first · prices and P&L in USD</caption>"
-             "<tr><th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
-             f"<th>Reason</th><th>P&L</th><th>Realised R</th></tr>{trades}</table>"
+             f"<tr>{symbol_heading}<th>Placed</th><th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
+             f"<th>Reason</th><th>P&L</th><th>Realised R</th></tr>{''.join(rows)}</table>"
              if history else "<p>No trades have closed in this replay.</p>")
     return f"<article id='activity'><h2>{title}</h2>{table}</article>"
 
 
-def candles(source, symbol="AAPL"):
-    if symbol not in WATCHLIST:
-        raise ValueError("Unknown US equity")
+def candles(source, symbol=None):
     if source == "demo":
         return "Synthetic walkthrough", [((4+i+i//5*2)*86400, *bar) for i, bar in enumerate(FIXTURE)]
     if source != "live":
         raise ValueError("Unknown dataset")
+    if symbol not in WATCHLIST:
+        raise ValueError("Unknown US equity")
+    query = "SELECT time,open,high,low,close FROM daily_candles WHERE symbol=? ORDER BY time DESC LIMIT 300"
     with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
-        records = db.execute("SELECT time,open,high,low,close FROM daily_candles WHERE symbol=? ORDER BY time DESC LIMIT 300", (symbol,)).fetchall()[::-1]
+        records = db.execute(query, (symbol,)).fetchall()[::-1]
     records = continuous_tail(records)
     if not records:
         raise ValueError("No stock candles. Start the collector for this symbol.")
-    return f"{symbol} · daily DR1 swing replay", records
+    return symbol, records
 
 
 def account_start():
@@ -88,7 +117,11 @@ def account_start():
     return None
 
 
-def page(source, question, symbol="AAPL"):
+def page(source, question, symbol=None):
+    if source == "live" and symbol is None:
+        return layout("Existing trades", account_overview("/trades", question))
+    if source == "demo":
+        symbol = "DEMO"
     label, records = candles(source, symbol)
     rows = [dict(time=datetime.fromtimestamp(t, timezone.utc).isoformat(),
                  open=str(o),high=str(h),low=str(l),close=str(c)) for t,o,h,l,c in records]
@@ -101,7 +134,7 @@ def page(source, question, symbol="AAPL"):
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
     <title>Paper portfolio</title><style>body{{font:18px system-ui;background:#f1f5f4;color:#19342e;max-width:960px;margin:5vh auto;padding:20px}}a{{color:#075e51}} nav,article{{padding:20px;background:white;border-radius:12px;margin:12px 0}}pre{{overflow:auto;font:14px monospace}}</style>
     <style>dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}dl div{{background:#163e36;color:white;padding:14px;border-radius:8px}}dt,caption{{font-size:14px}}dd{{margin:6px 0 0;font-size:22px}}article{{overflow:auto}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{padding:8px;text-align:left;border-bottom:1px solid #cedbd5}}caption{{text-align:left;margin-bottom:8px}}</style>
-    <h1>U.S. stock paper portfolio</h1><nav><a href="/?source=demo">Synthetic walkthrough</a> ·
+    <h1>Single-stock strategy replay</h1><nav><a href="/trades">Paper account</a> · <a href="/?source=demo">Synthetic walkthrough</a> ·
     {' · '.join(f'<a href="/?source=live&symbol={ticker}">{ticker}</a>' for ticker in WATCHLIST)}</nav>
     <section id="market"><h2>{label}</h2><p>Latest bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
     {portfolio_panel(result["ledger"])}</section><article>
@@ -138,52 +171,68 @@ def refresh_script(report):
     </script>""".replace("REPORT", json.dumps(report))
 
 
-def account_overview(history_only=False):
-    try:
-        label, bars = candles("live", "AAPL")
-    except (sqlite3.Error, ValueError) as exc:
-        reason = "Candle store unavailable." if isinstance(exc, sqlite3.Error) else html.escape(str(exc))
-        if history_only:
-            return f"<article><h2>Paper trade history</h2><p>{reason}</p></article>"
-        return f"<section><h2>Paper account</h2><p>{reason}</p>{benchmark_chart()}</section>"
-    rows = [dict(time=datetime.fromtimestamp(t, timezone.utc).isoformat(), open=str(o),
-                 high=str(h), low=str(l), close=str(c)) for t,o,h,l,c in bars]
-    ledger = run(rows, "performance", account_start())["ledger"]
-    if history_only:
+def account_overview(section="/trades", question=None):
+    source = DB.as_uri() + "?mode=ro" if DB.exists() else ":memory:"
+    with closing(sqlite3.connect(source, uri=True)) as db:
+        db.execute("BEGIN")
+        ledger = load_account(db)
+    if section == "/orders":
+        orders = sorted(ledger["pending"].items(), key=lambda item: (-item[1]["signal"], item[0]))
+        return order_table(orders)
+    if section == "/history":
         history = ledger["history"]
         pnl = sum(t["pnl"] for t in history)
-        rate = ledger["win_rate_pct"]
-        win = "—" if rate is None else f"{rate:.1f}%"
+        win = f'{ledger["win_rate_pct"]:.1f}%' if history else "-"
         return (f"<dl><div><dt>Closed trades</dt><dd>{len(history)}</dd></div>"
                 f"<div><dt>Realised P&amp;L</dt><dd>${pnl:,.2f}</dd></div>"
                 f"<div><dt>Win rate</dt><dd>{win}</dd></div></dl>"
-                + trade_history(history, "Paper trade history"))
-    change = ledger["equity"]-100000
+                + trade_history(history, "Paper trade history", show_symbol=True))
+    change = ledger["equity"] - STARTING_CASH
     cls = "positive" if change >= 0 else "negative"
-    account_date = rows[-1]["time"][:10]
     summary = f"""<h2>Paper account value</h2><strong class="value">${ledger['equity']:,.2f}</strong>
-    <p class="{cls}">{change:+,.2f} USD ({change/1000:+.2f}%) over this replay</p>
-    <p>{label} · {account_date}</p>"""
-    position = ledger["position"]
-    if position:
-        exposure = (f'<table><tr><th>Symbol</th><th>Entry date</th><th>Shares</th><th>Entry</th>'
-                    f'<th>Stop loss</th><th>Target</th><th>Sessions held</th><th>Open P&amp;L</th></tr>'
-                    f'<tr><td>AAPL</td><td>{position["entry_time"][:10]}</td><td>{position["qty"]}</td>'
-                    f'<td>{price(position["entry"])}</td><td>{price(position["stop"])}</td>'
-                    f'<td>{price(position["target"])}</td><td>{position["sessions_held"]}</td>'
-                    f'<td>{ledger["unrealised"]:+,.2f}</td></tr></table>')
+    <p class="{cls}">{change:+,.2f} USD ({100 * change / STARTING_CASH:+.2f}%)</p>
+    <p>Available cash ${ledger['cash']:,.2f}</p>"""
+    positions = ledger["positions"]
+    if positions:
+        rows = "".join(
+            f'<tr><td>{html.escape(symbol)}</td><td>{trade_date(p["signal"])}</td>'
+            f'<td>{trade_date(p["entry_time"])}</td><td>{p["qty"]}</td><td>{price(p["entry"])}</td>'
+            f'<td>{price(p["stop"])}</td><td>{price(p["target"])}</td><td>{p["sessions_held"]}</td>'
+            f'<td>{p["unrealised"]:+,.2f}</td></tr>' for symbol, p in sorted(positions.items()))
+        exposure = ('<table><tr><th>Symbol</th><th>Placed</th><th>Entry date</th><th>Shares</th><th>Entry</th>'
+                    '<th>Stop loss (SL)</th><th>Take profit (TP)</th><th>Sessions held</th><th>Open P&amp;L</th></tr>'
+                    f'{rows}</table>')
     else:
         exposure = "<p>No open paper trades.</p>"
-    pending = f"<p>{pending_text(ledger)}</p>" if ledger["pending"] else ""
-    return (f"<article><h2>Open positions · {ledger['open_count']}</h2>{exposure}{pending}</article>"
-            f"<div class='grid'><section>{summary}</section><section>{benchmark_chart()}</section></div>")
+    body = f"<article><h2>Open positions · {len(positions)}</h2>{exposure}</article>"
+    if question is None:
+        return body + f"<div class='grid'><section>{summary}</section><section>{benchmark_chart()}</section></div>"
+    body += f"<section>{summary}</section>"
+    if question is not None:
+        route = "explicit report selection"
+        if question not in ("performance", "exposure"):
+            question, route = choose_report(question)
+        evidence = html.escape(json.dumps(dict(routing=route, ledger=ledger), indent=2, default=str))
+        body += (f'<article><p id="report">{analyse(ledger, question)}</p>'
+                 '<a href="/?source=live&amp;q=exposure">Current exposure</a> · '
+                 '<a href="/?source=live&amp;q=performance">Trade performance</a>'
+                 '<form><input type="hidden" name="source" value="live">'
+                 '<label>Ask about this account <input name="q" maxlength="240"></label><button>Analyse</button></form>'
+                 f'<details><summary>Account ledger</summary><pre>{evidence}</pre></details></article>')
+    return body
+
+
+ACCOUNT_PAGES = {"/orders": "Orders", "/trades": "Existing trades", "/history": "Historical trades"}
 
 
 def layout(title, body):
     styles = Path(__file__).with_name("portfolio.css").read_text(encoding="utf-8")
+    refresh = '<meta http-equiv="refresh" content="60">'
+    if title == "Market signals":
+        refresh = f"<noscript>{refresh}</noscript>"
     nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{name}</a>' for name,url in (("Market signals","/"),("Existing trades","/trades"),("Historical trades","/history")))
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="60">
+                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *ACCOUNT_PAGES.items()))
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
     <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
@@ -193,13 +242,21 @@ def layout(title, body):
 def scanner_page(selected=None):
     now = int(time.time())
     params = screen_params(now)
-    cap_floor, price_floor, _ = params
+    cap_floor, price_floor, fresh_since = params
+    screen_note = ""
     counts = {}
     matches = []
     if DB.exists():
         with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
             columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
+            if "screened_at" in columns:
+                last_screen, = db.execute("SELECT max(screened_at) FROM daily_market_scan").fetchone()
+                if last_screen is not None and last_screen < fresh_since:
+                    # The list can display the last bulk screen while new orders require fresh data.
+                    params = (cap_floor, price_floor, last_screen)
+                    as_of = datetime.fromtimestamp(last_screen, timezone.utc).strftime("%d %b %Y at %H:%M UTC")
+                    screen_note = f"<p>Saved shortlist · market screen updated {as_of}</p>"
             if "strategy" in columns:
                 counts = dict(db.execute(f"""SELECT CASE WHEN strategy=? THEN state ELSE 'queued' END AS status,
                     count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY status""", (STRATEGY, *params)))
@@ -211,33 +268,38 @@ def scanner_page(selected=None):
     total = sum(counts.values())
     fresh = sum(now-bar < 4*86400 for _,bar,_,_ in matches)
     by_symbol = {s: (t,json.loads(data),cap) for s,t,data,cap in matches}
-    if selected is None and matches:
+    missing_selection = selected is not None and selected not in by_symbol
+    if selected not in by_symbol and matches:
         selected = matches[0][0]
     items = []
     for symbol, (bar, evidence, cap) in by_symbol.items():
         active = ' aria-current="true"' if symbol == selected else ''
         url = html.escape(urlencode({"signal":symbol}), quote=True)
         event = primary_event(evidence["events"])
-        items.append(f'<a class="signal-row" href="/?{url}#setup"{active}><strong>{html.escape(symbol)}</strong>'
+        items.append(f'<a class="signal-row" data-symbol="{html.escape(symbol, quote=True)}" href="/?{url}"{active}>'
+                     f'<strong>{html.escape(symbol)}</strong>'
                      f'<b>${price(float(event["price"]))}</b><small>{event_label(event)} · {session_date(bar)}</small>'
                      f'<small>${cap/1e9:,.2f}B cap</small></a>')
     if selected in by_symbol:
         stamp, evidence, _ = by_symbol[selected]
         detail = signal_detail(selected, stamp, evidence)
+        if missing_selection:
+            detail = f"<p role='status'>Signal unavailable. Showing {html.escape(selected)} from the shortlist.</p>" + detail
     elif selected:
         detail = '<section><h2>Signal unavailable</h2><p>This symbol is outside the current match list. Select another signal.</p></section>'
     else:
         detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
     assessed = counts.get("match",0)+counts.get("clear",0)
     checked = total-counts.get("queued",0)
-    return layout("Market signals", f"""<p>Market cap ≥ US${cap_floor/1e9:g}B · Share price ≥ US${price_floor:,.2f}</p><div class="signal-workspace">
+    return layout("Market signals", f"""{screen_note}<div class="signal-workspace">
     <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
-    <div id="setup">{detail}</div></div>
+    <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
     <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
-    {fresh} symbols with activity within four calendar days. Each setup requires a sideways base, a majority flush
-    through an unbroken swing low and a bullish execution candle.</p></details>""")
+    {fresh} symbols with activity within four calendar days. Each setup requires a sideways base and a majority flush.
+    The candle at the setup low must close below the LP. A later bullish formation must close back at or above the LP.</p></details>
+    <script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -246,17 +308,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path not in ("/", "/trades", "/history"):
+        if url.path != "/" and url.path not in ACCOUNT_PAGES:
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            if url.path == "/trades":
-                content = layout("Existing trades", account_overview())
-            elif url.path == "/history":
-                content = layout("Historical trades", account_overview(history_only=True))
+            if url.path in ACCOUNT_PAGES:
+                content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path))
             elif "source" in query:
-                content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", ["AAPL"])[0])
+                content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", [None])[0])
             else:
                 content = scanner_page(query.get("signal",[None])[0])
         except sqlite3.Error:

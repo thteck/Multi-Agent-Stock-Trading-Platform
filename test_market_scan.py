@@ -34,52 +34,52 @@ class ScanTests(unittest.TestCase):
             self.assertIsNone(positive_amount(value))
 
     def test_latest_completed_match(self):
-        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:7])]
-        state, stamp, evidence = evaluate(bars, 520000)
-        self.assertEqual((state, stamp), ("match", 432000))
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:8])]
+        state, stamp, evidence = evaluate(bars, 7*86400)
+        self.assertEqual((state, stamp), ("match", 6*86400))
         self.assertEqual(json.loads(evidence)["support"], "101.00")
         self.assertEqual(json.loads(evidence)["candles"][-1][0], stamp)
-        self.assertEqual(evaluate(bars[1:],520000)[0], "insufficient")
-        self.assertEqual(json.loads(evaluate(bars,605000)[2])["events"][0]["kind"], "buy")
+        self.assertEqual(evaluate(bars[1:], 7*86400)[0], "insufficient")
+        self.assertEqual(json.loads(evaluate(bars, 8*86400)[2])["events"][0]["kind"], "buy")
 
     def test_gap_and_duplicate_cannot_form_an_lp(self):
-        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:6])]
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:7])]
         self.assertEqual(evaluate(bars + [bars[-1]], 10**8)[0], "insufficient")
         bars[-1][0] += 9*86400
         self.assertEqual(evaluate(bars, 10**8)[0], "insufficient")
 
     def test_observed_buy_and_sell_keep_the_confirmation_snapshot(self):
         bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE)]
-        snapshot = json.loads(evaluate(bars[:6], 10**8)[2])["candles"]
-        for n, kind, value in [(7, "buy", "103.33"), (9, "sell", "110.00")]:
+        snapshot = json.loads(evaluate(bars[:7], 10**8)[2])["candles"]
+        for n, kind, value in [(8, "buy", "103.33"), (10, "sell", "110.00")]:
             state, stamp, data = evaluate(bars[:n], 10**8)
             self.assertEqual((state, stamp), ("match", bars[n-1][0]))
             evidence = json.loads(data)
             event, = evidence["events"]
-            self.assertEqual((event["kind"], event["price"], event["signal_time"]), (kind, value, bars[5][0]))
+            self.assertEqual((event["kind"], event["price"], event["signal_time"]), (kind, value, bars[6][0]))
             self.assertEqual(evidence["candles"], snapshot)
-            self.assertEqual([b[0] for b in evidence["following_candles"]], [b[0] for b in bars[6:n]])
-        self.assertEqual(evaluate(bars[:8], 10**8)[0], "clear")
+            self.assertEqual([b[0] for b in evidence["following_candles"]], [b[0] for b in bars[7:n]])
+        self.assertEqual(evaluate(bars[:9], 10**8)[0], "clear")
         self.assertEqual(evaluate(bars, 10**8)[0], "clear")
 
     def test_market_scan_records_both_sides_of_same_bar_round_trip(self):
-        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:6])]
-        bars.append([6*86400, 99, 116, 104, 106, 1])
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:7])]
+        bars.append([7*86400, 99, 116, 104, 106, 1])
         payload = json.loads(evaluate(bars, 10**8)[2])
         self.assertEqual([e["kind"] for e in payload["events"]], ["buy", "sell"])
         self.assertEqual(payload["events"][1]["reason"], "stop")
 
     def test_chart_marks_actual_gap_exit_and_retains_the_planned_stop(self):
-        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:7])]
-        bars.append([7*86400, 95, 99, 97, 98, 1])
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:8])]
+        bars.append([8*86400, 95, 99, 97, 98, 1])
         state, stamp, payload = evaluate(bars, 10**8)
         self.assertEqual(state, "match")
         chart = signal_detail("TEST", stamp, json.loads(payload))
         self.assertIn("Sell stop 100.00", chart)
-        self.assertIn("Sell fill 08 Jan 1970 at $97.00", chart)
+        self.assertIn("Sell fill 09 Jan 1970 at $97.00", chart)
 
     def test_new_setup_on_exit_date_keeps_the_chart_linked_to_the_sold_trade(self):
-        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:9])]
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:10])]
         rows = [dict(time=t, low=l, high=h, open=o, close=c) for t,l,h,o,c,_ in bars]
         annotated, matches = scan(rows)
         latest = rows[-1]["time"]
@@ -93,17 +93,17 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(evidence["time"], matches[0]["time"])
         self.assertEqual([e["kind"] for e in evidence["events"]], ["sell", "setup"])
         chart = signal_detail("TEST", latest, evidence)
-        self.assertIn("Sell fill 09 Jan 1970 at $110.00", chart)
+        self.assertIn("Sell fill 10 Jan 1970 at $110.00", chart)
         self.assertIn("Buy trigger $110.01", chart)
 
     def test_below_floor_confirmation_never_creates_later_buy_or_sell(self):
         bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE)]
-        self.assertEqual(evaluate(bars[:6], 10**8, price_floor=104)[0], "below_price")
-        self.assertEqual(evaluate(bars[:8], 10**8, price_floor=104)[0], "clear")
+        self.assertEqual(evaluate(bars[:7], 10**8, price_floor=104)[0], "below_price")
+        self.assertEqual(evaluate(bars[:9], 10**8, price_floor=104)[0], "clear")
         self.assertEqual(evaluate(bars, 10**8, price_floor=104)[0], "clear")
 
     def test_worker_rechecks_old_results_and_publishes_the_actual_exit(self):
-        bars = FIXTURE[:9]  # The last completed session is the new target fill.
+        bars = FIXTURE[:10]  # The last completed session is the new target fill.
         columns = list(zip(*bars))
         quotes = dict(zip(("open","high","low","close"), columns), volume=[100] * len(bars))
         chart = dict(meta=dict(symbol="AAPL", instrumentType="EQUITY", currency="USD"),
@@ -122,7 +122,7 @@ class ScanTests(unittest.TestCase):
                 page = scanner_page("AAPL")
             self.assertIn("Sell · target", page)
             self.assertIn("following a $103.33 buy", page)
-            self.assertIn("Buy fill 07 Jan 1970 at $103.33", page)
-            self.assertIn("Sell fill 09 Jan 1970 at $110.00", page)
+            self.assertIn("Buy fill 08 Jan 1970 at $103.33", page)
+            self.assertIn("Sell fill 10 Jan 1970 at $110.00", page)
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute("SELECT state,strategy FROM daily_market_scan").fetchone(), ("match", STRATEGY))

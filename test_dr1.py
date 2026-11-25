@@ -7,6 +7,8 @@ from dashboard import FIXTURE
 from dr1 import Candle, bullish_bar, execution, long_plan, scan
 
 
+BASE = FIXTURE[:5]
+SWEEP, PIN = FIXTURE[5:7]
 # With a higher pre-sweep peak, the same EXE has room for its breakout target.
 BREAKOUT = [*FIXTURE[:3], (106, 115, 104, 107), *FIXTURE[4:]]
 
@@ -25,16 +27,18 @@ class DR1Tests(unittest.TestCase):
         signal = signals[0]
         self.assertEqual((signal["lp_time"], signal["peak_time"], signal["sweep_time"]),
                          (rows[1]["time"], rows[3]["time"], rows[5]["time"]))
+        self.assertEqual((signal["swing_low_time"], signal["swing_low_close"], signal["time"]),
+                         (rows[5]["time"], "100.50", rows[6]["time"]))
         self.assertEqual((signal["midpoint"], signal["confirmation"], signal["entry_floor"], signal["entry_ceiling"],
                           signal["entry_type"], signal["entry"], signal["stop"], signal["target"]),
-                         ("105.50", "Bullish Pin", "102.50", "105.00", "pullback", "103.33", "100.00", "110.00"))
+                         ("105.50", "Bullish Pin", "102.55", "105.00", "pullback", "103.33", "100.00", "110.00"))
         for n in range(1, len(rows) + 1):
             self.assertEqual(scan(rows[:n]), (bars[:n], [s for s in signals if s["time"] <= rows[n-1]["time"]]))
         ledger = run(rows, "performance")["ledger"]
         trade, = ledger["history"]
         self.assertEqual((trade["entry_time"], trade["entry"], trade["exit_time"], trade["exit"]),
-                         (rows[6]["time"], Decimal("103.33"), rows[8]["time"], 110))
-        self.assertEqual(run(rows, "performance", rows[6]["time"])["ledger"]["history"], [])
+                         (rows[7]["time"], Decimal("103.33"), rows[9]["time"], 110))
+        self.assertEqual(run(rows, "performance", rows[7]["time"])["ledger"]["history"], [])
 
     def test_equal_lows_in_old_five_bar_proxy_do_not_establish_a_pivot(self):
         old_proxy_match = [(100, 102, 99, 101)] * 5 + [(100, 102, 98, 101)]
@@ -43,19 +47,50 @@ class DR1Tests(unittest.TestCase):
     def test_sideways_and_majority_are_separate_requirements(self):
         trend = [(105,107,102,102), (103,106,101,103), (104,108,102,104),
                  (106,110,104,106), (106,108,103,107)]
-        self.assertEqual(scan(daily_rows([*trend, FIXTURE[5]]))[1], [])
+        self.assertEqual(scan(daily_rows([*trend, SWEEP, PIN]))[1], [])
         for lower_high in (109, 110.5):
             # X=101, Y=120. The final bounce starts below or at their midpoint.
             base = [*FIXTURE[:2], (105,120,104,106), (106,115,104,107),
                     (106,108,102,103), (103,lower_high,103,104)]
-            self.assertEqual(scan(daily_rows([*base, FIXTURE[5]]))[1], [])
+            self.assertEqual(scan(daily_rows([*base, SWEEP, PIN]))[1], [])
+
+    def test_setup_low_must_close_strictly_below_lp_before_reclaim(self):
+        for close, qualifies in [(100.99, True), (100.99999, False), (101, False), (101.01, False)]:
+            with self.subTest(close=close):
+                sweep = (104, 104.25, 100.01, close)
+                rows = daily_rows([*BASE, sweep, PIN])
+                annotated, signals = scan(rows)
+                self.assertFalse(any(row["confirmed_entry"] for row in annotated[:-1]))
+                self.assertEqual(bool(annotated[-1]["confirmed_entry"]), qualifies)
+                self.assertEqual(len(signals), int(qualifies))
+                if qualifies:
+                    self.assertEqual(signals[0]["swing_low_close"], "100.99")
+
+    def test_lower_wick_on_reclaim_disqualifies_an_earlier_close_below_lp(self):
+        reclaim = (104, 104.99, 99.99, 103.75)
+        rows = daily_rows([*BASE, SWEEP, reclaim, *FIXTURE[7:]])
+        result = run(rows, "performance")
+        self.assertEqual(result["signal_evidence"], [])
+        self.assertEqual(result["ledger"]["history"], [])
+
+    def test_wick_then_close_below_must_reach_the_actual_setup_low(self):
+        wick = (104, 104.99, 100.01, 103.75)
+        reclaim = (101.4, 101.6, 100.3, 101.3)
+        for low, qualifies in [(99.99, True), (100.01, True), (100.02, False)]:
+            with self.subTest(low=low):
+                rows = daily_rows([*BASE, wick, (100.9, 101.1, low, 100.75), reclaim])
+                _, signals = scan(rows)
+                self.assertEqual(len(signals), int(qualifies))
+                if qualifies:
+                    self.assertEqual((signals[0]["swing_low_time"], signals[0]["time"]),
+                                     (rows[6]["time"], rows[7]["time"]))
 
     def test_late_reclaim_at_lp_uses_original_sweep_low_and_expires(self):
         sweep = (100, 100.75, 99, 100)
         pause = (100, 100.50, 99.75, 100)
         pin = (101.2, 101.4, 99.5, 101)
         for pauses, expected in [(0, 2), (2, 4), (3, None)]:
-            rows = daily_rows([*FIXTURE[:5], sweep, *([pause] * pauses), pin])
+            rows = daily_rows([*BASE, sweep, *([pause] * pauses), pin])
             signals = scan(rows)[1]
             if expected is None:
                 self.assertEqual(signals, [])
@@ -66,8 +101,8 @@ class DR1Tests(unittest.TestCase):
                 self.assertEqual(signal["close"], signal["support"])
 
     def test_generic_green_close_and_exact_lp_touch_are_insufficient(self):
-        for bar in ((102, 106, 99, 103), (104, 105, 101, 104)):
-            self.assertEqual(scan(daily_rows([*FIXTURE[:5], bar]))[1], [])
+        self.assertEqual(scan(daily_rows([*BASE, SWEEP, (102, 106, 100.5, 103)]))[1], [])
+        self.assertEqual(scan(daily_rows([*BASE, (104, 105, 101, 104)]))[1], [])
 
     def test_execution_shape_boundaries(self):
         cases = [((4,4,1,3), 3, "Bullish Pin"), ((1.5,4,1,3.5), 3, "Mark Up"),
@@ -109,7 +144,7 @@ class DR1Tests(unittest.TestCase):
                 self.assertEqual((plan["entry_type"], plan["entry"], plan["target"]), (kind, entry, target))
 
     def test_cent_boundaries_do_not_sacrifice_reward_or_buy_below_midpoint(self):
-        bar = Candle.from_row(daily_rows([FIXTURE[5]])[0], on_tick=True)
+        bar = Candle.from_row(daily_rows([(104,104.99,100.01,103.75)])[0], on_tick=True)
         def plan(peak):
             return long_plan(bar, bar.low, Decimal(peak))
         self.assertEqual(plan("115.00")["entry_type"], "breakout")
@@ -121,12 +156,12 @@ class DR1Tests(unittest.TestCase):
 
     def test_first_exe_without_room_consumes_the_setup(self):
         rows = daily_rows([*FIXTURE[:2], (104,107.3,102,106), (106,107.4,104,107),
-                           (106,107.2,103,104), FIXTURE[5], (101.9,102.2,99.90,102.10)])
+                           (106,107.2,103,104), SWEEP, PIN, (101.9,102.2,100.05,102.10)])
         self.assertEqual(scan(rows)[1], [])
 
     def test_a_reclaimed_pivot_with_no_room_does_not_hide_an_eligible_one(self):
-        rows = daily_rows([*FIXTURE[:5], (104,106,102.5,104), (104.5,107,103,106),
-                           (106,106.5,103.5,104), (104.5,106,103,104), FIXTURE[5]])
+        rows = daily_rows([*BASE, (104,106,102.5,104), (104.5,107,103,106),
+                           (106,106.5,103.5,104), (104.5,106,103,104), SWEEP, PIN])
         signal, = scan(rows)[1]
         self.assertEqual((signal["lp_time"], signal["entry"], signal["target"]),
                          (rows[1]["time"], "103.33", "110.00"))
@@ -135,14 +170,14 @@ class DR1Tests(unittest.TestCase):
         sweep = (100,111,99,100)  # This high could precede the sweep low.
         pin = (101.2,101.4,99.5,101)
         def signals(intervening_high):
-            return scan(daily_rows([*FIXTURE[:5], sweep, (100,intervening_high,100,100), pin]))[1]
+            return scan(daily_rows([*BASE, sweep, (100,intervening_high,100,100), pin]))[1]
         self.assertEqual(len(signals(100.75)), 1)
         self.assertEqual(signals(111), [])
 
     def test_inside_pin_only_cannot_confirm_a_reclaim(self):
         sweep = (104,105,99,100)
         pin = (101.2,101.4,99.5,101)
-        self.assertEqual(scan(daily_rows([*FIXTURE[:5], sweep, pin]))[1], [])
+        self.assertEqual(scan(daily_rows([*BASE, sweep, pin]))[1], [])
 
     def test_duplicate_inputs_are_idempotent_and_conflicts_are_rejected(self):
         rows = daily_rows(FIXTURE)
@@ -154,8 +189,9 @@ class DR1Tests(unittest.TestCase):
 
     def test_feed_float_noise_does_not_move_buy_or_sell_by_a_cent(self):
         bars = list(BREAKOUT)
-        bars[5] = (104, 104.990002, 100.009998, 103.75)
-        bars[7] = (104, 104.999999, 103, 104.5)
+        bars[5] = (104, 104.25, 100.009998, 100.50)
+        bars[6] = (104, 104.990002, 100.11, 103.75)
+        bars[8] = (104, 104.999999, 103, 104.5)
         bars[-1] = (109, 114.999998, 105, 114)
         trade, = run(daily_rows(bars), "performance")["ledger"]["history"]
         self.assertEqual((trade["entry"], trade["stop"], trade["exit"]), (105, 100, 115))
@@ -169,7 +205,7 @@ class DR1Tests(unittest.TestCase):
         ]
         for next_bar, expected in cases:
             with self.subTest(expected=expected):
-                ledger = run(daily_rows([*BREAKOUT[:6], next_bar]), "performance")["ledger"]
+                ledger = run(daily_rows([*BREAKOUT[:7], next_bar]), "performance")["ledger"]
                 if expected == "pending":
                     self.assertEqual(ledger["pending"]["entry"], 105)
                 elif expected in ("stop", "target"):
@@ -182,14 +218,14 @@ class DR1Tests(unittest.TestCase):
 
     def test_open_position_uses_actual_gap_price(self):
         for bar, reason in [((97,99,95,98), "gap stop"), ((117,120,116,119), "gap target")]:
-            trade, = run(daily_rows([*BREAKOUT[:8], bar]), "performance")["ledger"]["history"]
+            trade, = run(daily_rows([*BREAKOUT[:9], bar]), "performance")["ledger"]["history"]
             self.assertEqual((trade["reason"], trade["exit"]), (reason, bar[0]))
 
     def test_pullback_limits_opening_gaps_and_proven_post_fill_exits(self):
         cases = [
             # Better opening price within the range. Size and realised R use that fill.
-            ((102.50,110,102,108), "target", "102.50"),
-            ((102.49,110,102,107), "Opened below entry range", None),
+            ((102.55,110,102,108), "target", "102.55"),
+            ((102.54,110,102,107), "Opened below entry range", None),
             ((110,112,103,107), "Target reached before entry", None),
             ((105,110,104,106), "Target reached before entry", None),
             ((105,109.99,104,106), "pending", None),
@@ -200,7 +236,7 @@ class DR1Tests(unittest.TestCase):
         ]
         for next_bar, outcome, fill in cases:
             with self.subTest(next_bar=next_bar):
-                ledger = run(daily_rows([*FIXTURE[:6], next_bar]), "performance")["ledger"]
+                ledger = run(daily_rows([*BASE, SWEEP, PIN, next_bar]), "performance")["ledger"]
                 if outcome == "pending":
                     self.assertEqual(ledger["pending"]["entry_type"], "pullback")
                 elif outcome == "open":
@@ -214,5 +250,5 @@ class DR1Tests(unittest.TestCase):
                     trade, = ledger["history"]
                     self.assertEqual((trade["reason"], trade["entry"], trade["planned_entry"], trade["exit"]),
                                      (outcome, Decimal(fill), Decimal("103.33"), 110 if outcome == "target" else 100))
-                    if fill == "102.50":
-                        self.assertEqual((trade["qty"], trade["realised_r"]), (400, 3))
+                    if fill == "102.55":
+                        self.assertEqual((trade["qty"], trade["realised_r"]), (392, Decimal("7.45") / Decimal("2.55")))

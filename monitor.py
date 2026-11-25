@@ -9,6 +9,8 @@ import time
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
+from portfolio import collected_sessions, has_table, record_sessions, reset_time
+
 WATCHLIST = ("AAPL", "MSFT", "NVDA")
 
 
@@ -41,6 +43,11 @@ def collect(db, symbol, candles, now):
             (symbol TEXT, time INTEGER, open REAL, high REAL, low REAL, close REAL,
              volume REAL, PRIMARY KEY(symbol, time))""")
         db.executemany("INSERT OR IGNORE INTO daily_candles VALUES (?,?,?,?,?,?,?)", records)
+        if records and has_table(db, "paper_account_bars"):
+            # A dedicated symbol feed can update prices. When the market scanner is
+            # installed, it alone admits new plans under its market-wide screen.
+            record_sessions(db, symbol, collected_sessions(db, symbol), reset_time(db),
+                            allow_orders=not has_table(db, "daily_market_scan"))
     latest = max(records, key=lambda record: record[1], default=None)
     if latest is None:
         return {"status": "stale", "symbol": symbol}
@@ -51,7 +58,7 @@ def collect(db, symbol, candles, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--symbol", choices=WATCHLIST, help="Optional single-stock portfolio collector")
+    parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
     parser.add_argument("--db", default="market.sqlite3")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()

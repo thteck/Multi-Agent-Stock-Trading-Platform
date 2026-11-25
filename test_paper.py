@@ -62,7 +62,7 @@ class PaperReplayTests(unittest.TestCase):
         older = [dict(r) for r in annotated]
         for row in older:
             del row["confirmed_entry_type"], row["confirmed_entry_floor"]
-        older[5].update(confirmed_entry="105.00", confirmed_target="115.00")
+        older[6].update(confirmed_entry="105.00", confirmed_target="115.00")
         trade, = replay(older)["history"]
         self.assertEqual((trade["entry_type"], trade["entry"], trade["exit"]), ("breakout", 105, 115))
 
