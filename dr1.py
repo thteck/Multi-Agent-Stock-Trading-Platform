@@ -5,10 +5,10 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from statistics import median
 
 
-STRATEGY = "dr1-daily-v4"
+STRATEGY = "dr1-daily-v5"
 LOOKBACK = 252
 BASE_BARS = 5
-CONFIRM_BARS = 4  # The DR1 worksheet leaves this blank. Count the sweep as bar one.
+CONFIRM_BARS = 3  # Count the first sweep as session one.
 TICK = Decimal("0.01")
 REWARD_R = 2
 

@@ -89,7 +89,7 @@ class DR1Tests(unittest.TestCase):
         sweep = (100, 100.75, 99, 100)
         pause = (100, 100.50, 99.75, 100)
         pin = (101.2, 101.4, 99.5, 101)
-        for pauses, expected in [(0, 2), (2, 4), (3, None)]:
+        for pauses, expected in [(0, 2), (1, 3), (2, None), (3, None)]:
             rows = daily_rows([*BASE, sweep, *([pause] * pauses), pin])
             signals = scan(rows)[1]
             if expected is None:
