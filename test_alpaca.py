@@ -163,7 +163,7 @@ class AlpacaTests(unittest.TestCase):
     def test_http_route_uses_alpaca_without_contacting_ibkr(self):
         from dashboard import Handler
         connection = Mock()
-        connection.makefile.return_value = BytesIO(b'GET /alpaca HTTP/1.0\r\n\r\n')
+        connection.makefile.return_value = BytesIO(b'GET /trades HTTP/1.0\r\n\r\n')
         response = bytearray()
         connection.sendall.side_effect = response.extend
         with patch('dashboard.alpaca_overview', return_value='Alpaca snapshot'), \
@@ -172,5 +172,6 @@ class AlpacaTests(unittest.TestCase):
             Handler(connection, ('127.0.0.1',0), None)
         body = response.decode()
         self.assertIn('200 OK', body)
-        self.assertIn('href="/alpaca" aria-current="page"', body)
+        self.assertIn('href="/trades" aria-current="page"', body)
+        self.assertNotIn('href="/alpaca"', body)
         self.assertNotIn('href="/ibkr"', body)

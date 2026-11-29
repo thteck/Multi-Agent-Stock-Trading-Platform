@@ -237,7 +237,7 @@ def layout(title, body, *, simulation=False):
     refresh = '<meta http-equiv="refresh" content="60">'
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
-    broker_links = (("/alpaca", "Alpaca paper"),)
+    broker_links = ()
     if title == "IBKR paper":
         broker_links += (("/ibkr", "IBKR paper"),)
     account_links = SIMULATION_PAGES if simulation else ACCOUNT_PAGES
@@ -326,14 +326,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/alpaca":
+            self.send_response(302)
+            self.send_header("Location", "/trades")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if url.path not in ("/", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            if url.path == "/alpaca":
-                content = layout("Alpaca paper", alpaca_overview())
-            elif url.path == "/ibkr":
+            if url.path == "/ibkr":
                 content = layout("IBKR paper", ibkr_overview())
             elif url.path in ACCOUNT_PAGES:
                 content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path,

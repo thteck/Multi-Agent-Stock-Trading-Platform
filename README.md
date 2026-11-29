@@ -30,7 +30,7 @@ Run from the repository root with Python 3.11 or newer. The core uses the standa
 
 ## Alpaca paper account
 
-All account pages use Alpaca paper data: `/alpaca` provides an overview, `/trades` shows balances and positions, `/orders` shows open orders, and `/history` shows executions and closed orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally, then run `.\.venv\Scripts\python.exe alpaca.py` to verify access. Connection failures show an unavailable state rather than simulated balances. TWS is not needed. Automatic strategy order submission is not enabled.
+All account pages use Alpaca paper data: `/trades` shows balances and positions, `/orders` shows open orders, and `/history` shows executions and closed orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally, then run `.\.venv\Scripts\python.exe alpaca.py` to verify access. Connection failures show an unavailable state rather than simulated balances. TWS is not needed. Automatic strategy order submission is not enabled.
 
 ## Previous IBKR connection
 

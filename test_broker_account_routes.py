@@ -46,7 +46,7 @@ class BrokerAccountRoutesTests(unittest.TestCase):
     def test_account_routes_and_legacy_account_link_show_alpaca_values(self):
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
                 patch('alpaca_dashboard.load_history', return_value=self.history):
-            for path, expected in (('/alpaca', 'BROKER-POSITION'), ('/trades', 'BROKER-POSITION'),
+            for path, expected in (('/trades', 'BROKER-POSITION'),
                                    ('/orders', 'BROKER-ORDER'), ('/history', 'BROKER-FILL'),
                                    ('/?source=live', 'BROKER-POSITION')):
                 with self.subTest(path=path):
@@ -59,7 +59,7 @@ class BrokerAccountRoutesTests(unittest.TestCase):
     def test_broker_outage_never_falls_back_to_simulation(self):
         with patch('alpaca_dashboard.load_snapshot', side_effect=AlpacaError('broker unavailable')), \
                 patch('alpaca_dashboard.load_history', side_effect=AlpacaError('broker unavailable')):
-            for path in ('/alpaca', '/orders', '/trades', '/history', '/?source=live'):
+            for path in ('/orders', '/trades', '/history', '/?source=live'):
                 with self.subTest(path=path):
                     body = self.get(path)
                     self.assertIn('broker unavailable', body)
