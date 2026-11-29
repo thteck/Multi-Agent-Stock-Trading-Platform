@@ -17,6 +17,7 @@ from monitor import WATCHLIST
 from paper import STARTING_CASH
 from portfolio import load_account
 from ibkr_dashboard import ibkr_overview
+from alpaca_dashboard import alpaca_overview
 from signal_chart import entry_label, event_label, price, session_date, signal_detail
 from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
 
@@ -172,7 +173,11 @@ def refresh_script(report):
     </script>""".replace("REPORT", json.dumps(report))
 
 
-def account_overview(section="/trades", question=None):
+def account_overview(section="/trades", question=None, *, fill_token=None, order_token=None):
+    return alpaca_overview(section, fill_token=fill_token, order_token=order_token)
+
+
+def simulation_overview(section="/trades", question=None):
     source = DB.as_uri() + "?mode=ro" if DB.exists() else ":memory:"
     with closing(sqlite3.connect(source, uri=True)) as db:
         db.execute("BEGIN")
@@ -215,29 +220,40 @@ def account_overview(section="/trades", question=None):
             question, route = choose_report(question)
         evidence = html.escape(json.dumps(dict(routing=route, ledger=ledger), indent=2, default=str))
         body += (f'<article><p id="report">{analyse(ledger, question)}</p>'
-                 '<a href="/?source=live&amp;q=exposure">Current exposure</a> · '
-                 '<a href="/?source=live&amp;q=performance">Trade performance</a>'
-                 '<form><input type="hidden" name="source" value="live">'
+                 '<a href="/simulation/trades?q=exposure">Current exposure</a> · '
+                 '<a href="/simulation/trades?q=performance">Trade performance</a>'
+                 '<form action="/simulation/trades">'
                  '<label>Ask about this account <input name="q" maxlength="240"></label><button>Analyse</button></form>'
                  f'<details><summary>Account ledger</summary><pre>{evidence}</pre></details></article>')
     return body
 
 
 ACCOUNT_PAGES = {"/orders": "Orders", "/trades": "Existing trades", "/history": "Historical trades"}
+SIMULATION_PAGES = {"/simulation" + path: title for path, title in ACCOUNT_PAGES.items()}
 
 
-def layout(title, body):
+def layout(title, body, *, simulation=False):
     styles = Path(__file__).with_name("portfolio.css").read_text(encoding="utf-8")
     refresh = '<meta http-equiv="refresh" content="60">'
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
+    broker_links = (("/alpaca", "Alpaca paper"),)
+    if title == "IBKR paper":
+        broker_links += (("/ibkr", "IBKR paper"),)
+    account_links = SIMULATION_PAGES if simulation else ACCOUNT_PAGES
     nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *ACCOUNT_PAGES.items(), ("/ibkr", "IBKR paper")))
+                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *account_links.items(), *broker_links))
+    label = "Local simulation" if simulation else "Alpaca paper account"
+    if title == "Market signals":
+        label = "Market data · Strategy replay"
+    elif title == "IBKR paper":
+        label = "IBKR paper account"
+    heading = f"Local simulation · {title}" if simulation else title
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
     <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
-    <main><div class="page-heading"><h1>{title}</h1><span>U.S. equities &nbsp; / &nbsp; Paper account</span></div>{body}</main></html>"""
+    <main><div class="page-heading"><h1>{heading}</h1><span>{label}</span></div>{body}</main></html>"""
 
 
 def scanner_page(selected=None):
@@ -292,7 +308,8 @@ def scanner_page(selected=None):
         detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
     assessed = counts.get("match",0)+counts.get("clear",0)
     checked = total-counts.get("queued",0)
-    return layout("Market signals", f"""{screen_note}<div class="signal-workspace">
+    return layout("Market signals", f"""{screen_note}<p>Chart buy and sell markers are strategy simulations.
+    <a href="/trades">Account positions</a> and <a href="/history">executions</a> come from Alpaca.</p><div class="signal-workspace">
     <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
@@ -309,15 +326,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path not in ("/", "/ibkr") and url.path not in ACCOUNT_PAGES:
+        if url.path not in ("/", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            if url.path == "/ibkr":
+            if url.path == "/alpaca":
+                content = layout("Alpaca paper", alpaca_overview())
+            elif url.path == "/ibkr":
                 content = layout("IBKR paper", ibkr_overview())
             elif url.path in ACCOUNT_PAGES:
-                content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path))
+                content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path,
+                    fill_token=query.get("fill_token", [None])[0], order_token=query.get("order_token", [None])[0]))
+            elif url.path in SIMULATION_PAGES:
+                content = layout(SIMULATION_PAGES[url.path], simulation_overview(
+                    url.path.removeprefix("/simulation"), query.get("q", [None])[0]), simulation=True)
             elif "source" in query:
                 content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", [None])[0])
             else:

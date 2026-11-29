@@ -28,11 +28,12 @@ class AssessmentTests(unittest.TestCase):
                 collect(db, "AAPL", rows, now)
             finally:
                 db.close()
-            with patch("dashboard.DB", db_path), ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            with patch("dashboard.DB", db_path), patch("dashboard.benchmark_chart", return_value=""), \
+                    ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 worker = threading.Thread(target=server.handle_request)
                 worker.start()
-                with urlopen(f"http://127.0.0.1:{server.server_port}/?source=live", timeout=3) as response:
-                    self.assertIn(b"102001", response.read())
+                with urlopen(f"http://127.0.0.1:{server.server_port}/simulation/trades", timeout=3) as response:
+                    self.assertIn(b"102,001", response.read())
                 worker.join()
 
     @patch.dict("os.environ", DR1_LOCAL_MODEL="test")

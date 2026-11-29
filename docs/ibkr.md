@@ -1,6 +1,6 @@
 # IBKR paper account connection
 
-The optional **IBKR paper** page at `/ibkr` reads balances, positions and open orders from Trader Workstation (TWS) on this PC. It displays a timestamped broker snapshot and refreshes every minute. The scanner and the `/orders`, `/trades` and `/history` pages continue to use the local DR1 simulator. This integration does not submit, modify or cancel orders, or replace the scanner's market data feed.
+The optional **IBKR paper** page at `/ibkr` reads balances, positions and open orders from Trader Workstation (TWS) on this PC. It displays a timestamped broker snapshot and refreshes every minute. The main `/orders`, `/trades` and `/history` pages use [Alpaca paper data](alpaca.md). Local DR1 account replay is explicitly separated under `/simulation/`. This IBKR integration does not submit, modify or cancel orders, or replace the scanner's market data feed.
 
 ## Set up TWS
 

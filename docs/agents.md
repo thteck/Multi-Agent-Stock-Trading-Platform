@@ -8,7 +8,7 @@
 
 The orchestrator runs one scan, one simulation and one report per request. The scanner and simulator autonomously advance state on market observations. These roles use explicit rules. The optional model has one decision and no execution tool. The system prompt asks for exactly one report name. The user question is a separate message, truncated to 240 characters. A five-second timeout, invalid response or unavailable model selects the default performance report. The UI records which route was taken.
 
-Communication is synchronous. A list of time/price dictionaries becomes annotated rows and signal evidence, then a portfolio dictionary, then a textual report with its underlying ledger. Symbol and candle time link each order to its fills. SQLite retains the shared account's plans and observed prices. Each request reconstructs pending orders, holdings and closed trades across symbols. No conversational memory or recursive planning is required for these two intents.
+Communication for strategy replay is synchronous. A list of time/price dictionaries becomes annotated rows and signal evidence, then a portfolio dictionary, then a textual report with its underlying ledger. Symbol and candle time link each simulated order to its fills. SQLite retains local replay plans and observed prices. Explicit simulation requests reconstruct pending orders, holdings and closed trades across symbols. The main account pages instead retrieve Alpaca balances, positions, orders and execution history directly; they do not use the replay ledger or its performance reports. No conversational memory or recursive planning is required for the two replay intents.
 
 ## Daily DR1 rules
 
