@@ -16,6 +16,7 @@ from planner import choose_report
 from monitor import WATCHLIST
 from paper import STARTING_CASH
 from portfolio import load_account
+from ibkr_dashboard import ibkr_overview
 from signal_chart import entry_label, event_label, price, session_date, signal_detail
 from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
 
@@ -231,7 +232,7 @@ def layout(title, body):
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
     nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *ACCOUNT_PAGES.items()))
+                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *ACCOUNT_PAGES.items(), ("/ibkr", "IBKR paper")))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
@@ -308,12 +309,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path != "/" and url.path not in ACCOUNT_PAGES:
+        if url.path not in ("/", "/ibkr") and url.path not in ACCOUNT_PAGES:
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            if url.path in ACCOUNT_PAGES:
+            if url.path == "/ibkr":
+                content = layout("IBKR paper", ibkr_overview())
+            elif url.path in ACCOUNT_PAGES:
                 content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path))
             elif "source" in query:
                 content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", [None])[0])

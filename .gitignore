@@ -1,2 +1,4 @@
 __pycache__/
 market.sqlite3*
+.venv/
+ibkr.local.json
