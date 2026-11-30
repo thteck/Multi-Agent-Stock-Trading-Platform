@@ -101,11 +101,11 @@ class SignalSelection:
         return self.apply(*scan(rows), symbol)
 
 
-RULES = SignalSelection(STRATEGY, "Unfiltered DR1 rules.")
+RULES = SignalSelection(STRATEGY, "DR1 rules active. Reinforcement learning is disabled.")
 
 
 def configured_selection():
-    mode = os.environ.get("DR1_SIGNAL_MODE", "rl").lower()
+    mode = os.environ.get("DR1_SIGNAL_MODE", "rules").lower()
     if mode == "rules":
         return RULES
     if mode != "rl":

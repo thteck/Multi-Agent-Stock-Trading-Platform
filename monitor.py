@@ -117,10 +117,16 @@ def main():
     parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
     parser.add_argument("--db", default="market.sqlite3")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--submit-paper", action="store_true", help="Submit qualifying DR1 signals to Alpaca paper trading")
     args = parser.parse_args()
     if args.symbol is None:
         from market_scan import run_market
-        return run_market(args.db, args.once)
+        try:
+            return run_market(args.db, args.once, submit_paper=args.submit_paper)
+        except RuntimeError as exc:
+            parser.exit(1, f"{exc}\n")
+    if args.submit_paper:
+        parser.error("--submit-paper requires the market-wide scanner (omit --symbol)")
     db = sqlite3.connect(args.db)
     try:
         while True:

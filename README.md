@@ -14,7 +14,7 @@ In the synthetic walkthrough, the LP is $101.00. The setup-low candle trades dow
 
 ## Reinforcement learning and validation
 
-The default scanner uses an offline contextual bandit to take or skip each confirmed DR1 plan. It estimates the average after-cost reward for submitting that plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
+The scanner now defaults to DR1 rules; reinforcement learning is disabled. The optional offline contextual bandit can still be selected with `DR1_SIGNAL_MODE=rl`. It estimates the average after-cost reward for submitting a plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
 
 To train and test against prices fetched directly from Yahoo, choose a fixed list or sample the latest saved stock screen.
 
@@ -29,7 +29,7 @@ The first 60% of shared market sessions train the policy. The final 40% test the
 
 Policy export requires at least 200 held-out sessions, 50 closed policy trades, and exits in eight distinct 20-session blocks. A paired 20-session block bootstrap keeps stocks on the same dates together. Both the one-sided 95% lower bound on net R per fill and the lower bound on extra net R per candidate versus unfiltered DR1 must be positive. A failed export returns exit code 1 and preserves any existing file. Repeatedly tuning against this holdout would invalidate the confidence estimates.
 
-The scanner reads `dr1_policy.json` or the path in `DR1_RL_MODEL`. A validated policy can emit plans only for its evaluated symbols after the validation period. Without a passing policy, the default mode pauses new signals and continues tracking previously recorded paper orders. To run the unfiltered strategy explicitly, set `DR1_SIGNAL_MODE=rules` for the worker and dashboard. The synthetic walkthrough always uses the unfiltered rules.
+In optional RL mode, the scanner reads `dr1_policy.json` or the path in `DR1_RL_MODEL`. A validated policy can emit plans only for its evaluated symbols after the validation period. Without a passing policy, RL mode pauses new signals and continues tracking previously recorded paper orders. Rules mode needs no policy file. The synthetic walkthrough always uses the rules.
 
 **Observed on 30 November 2026.** The 64-stock sample from the 23 November stock screen produced 319 settled training setups and 368 held-out candidates from 24 February 2016 through 27 November 2026. The policy closed 18 trades with +0.086R per fill after costs. Its one-sided 95% lower bound was −0.515R. Unfiltered DR1 closed 226 trades and had two marked open positions, averaging +0.078R per fill. Applying the filter reduced total net R by 0.044R per candidate. The policy failed validation. This retrospective sample uses the constituents of a later screen and split-adjusted prices, so its results are conditional on that universe and price history.
 
@@ -39,9 +39,11 @@ The scanner and local simulator use completed daily bars and exclude the current
 
 The default signal universe requires a market capitalisation of at least US$2 billion and a share price of at least US$10. The worker joins exchange listings with Nasdaq's bulk stock-screener snapshot daily. Both the screener price and the signal-day close must meet the price floor. New orders require complete fundamentals retrieved within the past 48 hours. If the market screen expires, Market signals displays its last saved shortlist and chart with the screen date. Set `DR1_MIN_MARKET_CAP_USD` and `DR1_MIN_SHARE_PRICE_USD` for both the monitor and dashboard processes to change the cutoffs.
 
+If Nasdaq fundamentals are unavailable, the worker requests Yahoo quotes for every supported exchange listing in batches of 200. The public quote service uses an anonymous session held in memory; no personal Yahoo login is needed. The full set is refreshed atomically only after every batch succeeds. Missing or unsupported equity fundamentals still exclude a stock. Market coverage shows the number of exchange listings screened, complete fundamentals and eligible stocks checked. Provider details remain in the worker log and database.
+
 Run `python monitor.py` and `python dashboard.py` in separate terminals, then open http://127.0.0.1:8765/. The dashboard fetches the selected stock’s latest regular-session USD price from Yahoo every minute. With an empty shortlist it shows AAPL, MSFT and NVDA. Each quote carries the provider’s observation time, including after the market closes. When a request fails, the dashboard can display the worker’s timestamped saved observation.
 
-The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and rotates through supported USD equities. It requests two years of daily history for indicator warm-up. A symbol appears when the latest completed session confirms an accepted setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy or policy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and sequential polling can leave opportunities between checks.
+The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and screens all supported USD equities against the market-cap and price filters. It requests two years of daily history for indicator warm-up, using four concurrent requests with one database writer. Each stock is checked at most once per 15 minutes; HTTP 429 responses trigger a one-minute backoff. A symbol appears when the latest completed session confirms an accepted setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy or policy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and polling can leave opportunities between checks. An OS lock prevents a second market scanner from starting against the same database.
 
 Run from the repository root with Python 3.11 or newer. The core uses the standard library.
 
@@ -53,7 +55,23 @@ Run from the repository root with Python 3.11 or newer. The core uses the standa
 
 ## Alpaca paper account
 
-All account pages use Alpaca paper data: `/trades` shows balances and positions, `/orders` shows open orders, and `/history` shows executions and closed orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally, then run `.\.venv\Scripts\python.exe alpaca.py` to verify access. Connection failures show an unavailable state rather than simulated balances. TWS is not needed. Automatic strategy order submission is not enabled.
+All account pages use Alpaca paper data: `/trades` shows balances and positions, `/orders` shows open orders, and `/history` shows executions and closed orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
+
+To scan and automatically submit qualifying paper orders, run these in separate terminals from the repository root:
+
+```powershell
+$env:DR1_SIGNAL_MODE = "rules"
+.\.venv\Scripts\python.exe monitor.py --submit-paper
+```
+
+```powershell
+$env:DR1_SIGNAL_MODE = "rules"
+.\.venv\Scripts\python.exe dashboard.py
+```
+
+Without `--submit-paper`, the monitor only scans and simulates. With it, the worker checks execution approximately every 30 seconds between stock requests. Only an unblocked setup confirmed on the preceding exchange session can open a new order. It must have 20 completed sessions averaging at least $10m of daily dollar volume, a fresh regular-session quote, a valid entry range, and at least 2R before the prior high. Orders are capped at 1% planned equity risk, 10% equity notional and available cash, with at most five held/ordered symbols. These are quality and exposure gates, not proof of profitability.
+
+The worker submits whole-share GTC limit brackets to the fixed Alpaca paper endpoint. It waits for the pullback or breakout trigger and never bids above the planned entry. The stop and target accompany the entry. The dashboard's **Alpaca paper execution** panel shows waiting, skipped and broker statuses. See [execution behavior and limitations](docs/alpaca.md#automatic-paper-execution) before comparing paper broker fills with the local daily simulation.
 
 ## Previous IBKR connection
 

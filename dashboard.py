@@ -172,7 +172,7 @@ def page(source, question, symbol=None):
     <h1>Single-stock strategy replay</h1><nav><a href="/trades">Paper account</a> · <a href="/?source=demo">Synthetic walkthrough</a> ·
     {' · '.join(f'<a href="/?source=live&symbol={ticker}">{ticker}</a>' for ticker in WATCHLIST)}</nav>
     {quote_panel([symbol]) if source == "live" else ""}
-    <section id="market"><h2>{label}</h2><p>{html.escape(selection.status)}</p><p>Latest completed bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
+    <section id="market"><h2>{label}</h2>{selection_notice(selection)}<p>Latest completed bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
     {portfolio_panel(result["ledger"])}</section><article>
     <p><a href="/?source={source}&symbol={symbol}&q=exposure">Current exposure</a> · <a href="/?source={source}&symbol={symbol}&q=performance">Trade performance</a></p>
     <form><input type="hidden" name="symbol" value="{symbol}"><input type="hidden" name="source" value="{source}"><label>Ask about this portfolio <input name="q" maxlength="240"></label><button>Analyse</button></form>
@@ -283,7 +283,7 @@ def layout(title, body, *, simulation=False):
                   + f'>{name}</a>' for url, name in (("/", "Market signals"), *account_links.items(), *broker_links))
     label = "Local simulation" if simulation else "Alpaca paper account"
     if title == "Market signals":
-        label = "Market data · Strategy replay"
+        label = ""
     elif title == "IBKR paper":
         label = "IBKR paper account"
     heading = f"Local simulation · {title}" if simulation else title
@@ -291,7 +291,11 @@ def layout(title, body, *, simulation=False):
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
     <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
-    <main><div class="page-heading"><h1>{heading}</h1><span>{label}</span></div>{body}</main></html>"""
+    <main><div class="page-heading"><h1>{heading}</h1>{f'<span>{label}</span>' if label else ''}</div>{body}</main></html>"""
+
+
+def selection_notice(selection):
+    return "" if selection.version == RULES.version else f"<p>{html.escape(selection.status)}</p>"
 
 
 def scanner_page(selected=None):
@@ -302,9 +306,17 @@ def scanner_page(selected=None):
     screen_note = ""
     counts = {}
     matches = []
+    worker = {}
+    executions = []
     if DB.exists():
         with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "worker_status" in tables:
+                worker = dict(db.execute("SELECT name,value FROM worker_status"))
+            if "alpaca_signal_orders" in tables:
+                executions = db.execute("""SELECT symbol,state,detail,updated FROM alpaca_signal_orders
+                    ORDER BY updated DESC,symbol LIMIT 20""").fetchall()
             columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
             if "screened_at" in columns:
                 last_screen, = db.execute("SELECT max(screened_at) FROM daily_market_scan").fetchone()
@@ -347,15 +359,38 @@ def scanner_page(selected=None):
         detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
     assessed = counts.get("match",0)+counts.get("clear",0)
     checked = total-counts.get("queued",0)
-    return layout("Market signals", f"""{screen_note}<p>{html.escape(selection.status)}</p><p>Chart buy and sell markers are strategy simulations.
-    <a href="/trades">Account positions</a> and <a href="/history">executions</a> come from Alpaca.</p><div class="signal-workspace">
+    health = []
+    if worker.get("screen_error"):
+        health.append("Market screen refresh failed: " + html.escape(worker["screen_error"]))
+    if worker.get("heartbeat") and now-int(worker["heartbeat"]) > 180:
+        health.append("Scanner has not reported progress for over three minutes. Check the monitor process.")
+    execution_status = worker.get("execution_status") or ("Paper execution starting." if worker.get("paper_execution") == "enabled"
+                                                         else "Paper submission disabled. Start monitor.py --submit-paper to enable it.")
+    execution_rows = "".join(f"<tr><td>{html.escape(symbol)}</td><td>{html.escape(state)}</td>"
+                             f"<td>{html.escape(detail)}</td></tr>" for symbol,state,detail,_ in executions)
+    execution_panel = (f"<section><h2>Alpaca paper execution</h2><p>{html.escape(execution_status)}</p>"
+                       "<p>Up to 1% planned risk per trade, 10% equity per position, five symbols and available cash. "
+                       "Entries require 20-session average dollar volume of at least $10m and a fresh regular-session price.</p>"
+                       + ("<table><thead><tr><th>Symbol</th><th>Status</th><th>Reason</th></tr></thead><tbody>"
+                          + execution_rows + "</tbody></table>" if executions else "<p>No paper orders submitted yet.</p>")
+                       + '<p><a href="/orders">View broker orders</a></p></section>')
+    coverage = ""
+    if worker.get("listed_count"):
+        listed = int(worker["listed_count"])
+        complete = int(worker.get("fundamentals_count", 0))
+        coverage = (f"<p>{listed:,} exchange listings screened · {complete:,} with complete fundamentals · "
+                    f"{listed-complete:,} without supported equity fundamentals.</p>")
+    health_note = f"<p>{' · '.join(health)}</p>" if health else ""
+    return layout("Market signals", f"""{screen_note}{selection_notice(selection)}{health_note}<div class="signal-workspace">
     <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{quote_panel([selected] if selected in by_symbol else WATCHLIST)}{detail}</div></div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
+    {coverage}
     <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
     {fresh} symbols with activity within four calendar days. Each setup requires a sideways base and a majority flush.
     The candle at the setup low must close below the LP. A later bullish formation must close back at or above the LP.</p></details>
+    {execution_panel}
     {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")
 
 

@@ -7,9 +7,11 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from http.client import HTTPException
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -17,6 +19,11 @@ from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, scan
 from paper import replay
 from portfolio import initialise_account, record_sessions, reset_time
 from signal_selection import configured_selection, retain_orders
+from market_fundamentals import yahoo_fundamentals
+
+
+SCAN_WORKERS = 4
+SCAN_INTERVAL = 900
 
 
 def positive_amount(raw):
@@ -55,6 +62,13 @@ def stock_fundamentals():
     if not by_symbol:
         raise ValueError("Stock screener returned no usable fundamentals")
     return by_symbol
+
+
+def worker_status(db, **values):
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS worker_status (name TEXT PRIMARY KEY, value TEXT)")
+        db.executemany("INSERT OR REPLACE INTO worker_status VALUES (?,?)",
+                       [(key, str(value)) for key, value in values.items()])
 
 
 def migrate_screen(db):
@@ -187,13 +201,46 @@ def evaluate(bars, now, price_floor=None, *, symbol=None, selection=None):
     return latest_event(*scan_sessions(bars, now, price_floor, symbol=symbol, selection=selection))
 
 
-def run_market(db_path, once=False):
-    with closing(sqlite3.connect(db_path)) as db:
-        return scan_market(db, once)
+@contextmanager
+def scanner_lock(db_path):
+    """OS-owned lock: one worker per database, released even after a process crash."""
+    path = Path(db_path).resolve().with_suffix(Path(db_path).suffix + ".scanner.lock")
+    with path.open("a+b") as handle:
+        handle.seek(0, 2)
+        if not handle.tell():
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("A market scanner is already running for this database.") from None
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def scan_market(db, once):
-    from monitor import chart_url, parse_quote, record_quote, stock_bars
+def run_market(db_path, once=False, *, submit_paper=False):
+    with scanner_lock(db_path), closing(sqlite3.connect(db_path)) as db:
+        return scan_market(db, once, submit_paper=submit_paper)
+
+
+def scan_market(db, once, *, submit_paper=False):
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        return _scan_market(db, once, submit_paper, pool)
+
+
+def _scan_market(db, once, submit_paper, pool):
     db.execute("""CREATE TABLE IF NOT EXISTS daily_market_scan
         (symbol TEXT PRIMARY KEY, checked INTEGER DEFAULT 0, state TEXT DEFAULT 'queued',
         bar INTEGER, evidence TEXT)""")
@@ -202,17 +249,33 @@ def scan_market(db, once):
         db.execute("INSERT OR IGNORE INTO daily_market_scan(symbol) SELECT DISTINCT symbol FROM paper_account_bars")
     refreshed = 0
     started = int(time.time())
+    execution_checked = 0
+    worker_status(db, paper_execution="enabled" if submit_paper else "disabled",
+                  execution_status="Paper execution starting." if submit_paper else "Paper submission disabled.")
     while True:
         now = int(time.time())
+        worker_status(db, heartbeat=now)
         selection = configured_selection()
         if now-refreshed >= 86400:
             try:
                 symbols = universe()
-                refresh_screen(db, symbols, stock_fundamentals(), now)
+                try:
+                    fundamentals = stock_fundamentals()
+                    source = "Nasdaq exchange listings and fundamentals"
+                except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
+                    print(f"Nasdaq fundamentals unavailable: {exc}; fetching every listing through Yahoo", flush=True)
+                    def progress(completed, total):
+                        worker_status(db, heartbeat=int(time.time()), fundamentals_progress=f"{completed}/{total}")
+                    fundamentals = yahoo_fundamentals(symbols, progress)
+                    source = "Exchange listings with Yahoo bulk quotes"
+                refresh_screen(db, symbols, fundamentals, now)
+                worker_status(db, screen_source=source, screen_error="", screen_updated=now,
+                              listed_count=len(symbols), fundamentals_count=len(symbols & fundamentals.keys()))
                 refreshed = now
                 eligible = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", screen_params(now)).fetchone()[0]
                 print(f"Scanning {eligible:,} eligible symbols from {len(symbols):,} listings", flush=True)
             except (HTTPException, OSError, ValueError, KeyError) as exc:
+                worker_status(db, screen_error=str(exc))
                 print(f"Listing refresh unavailable: {exc}", flush=True)
                 if not db.execute("SELECT 1 FROM daily_market_scan LIMIT 1").fetchone():
                     if once:
@@ -220,57 +283,86 @@ def scan_market(db, once):
                     time.sleep(60)
                     continue
                 refreshed = now-86400+600
+        if submit_paper and now - execution_checked >= 30:
+            from execution import execute_pending
+            try:
+                result = execute_pending(db)
+                worker_status(db, execution_status=result)
+            except Exception as exc:
+                # Broker transport errors are redacted by the adapter. Continue discovery.
+                from alpaca import AlpacaError
+                message = str(exc) if isinstance(exc, AlpacaError) else type(exc).__name__
+                worker_status(db, execution_status=f"Paper execution unavailable: {message}")
+                print(f"Paper execution unavailable: {message}", flush=True)
+            execution_checked = now
         since = reset_time(db)
-        row = db.execute(f"""SELECT symbol,checked,strategy,eligible FROM
+        rows = db.execute(f"""SELECT symbol,checked,strategy,eligible FROM
             (SELECT symbol,checked,strategy,({ELIGIBLE}) AS eligible FROM daily_market_scan) AS q
             WHERE eligible OR EXISTS (SELECT 1 FROM paper_account_bars b WHERE b.symbol=q.symbol AND b.day>=?)
-            ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT 1""",
-                         (*screen_params(now), since // 86400, selection.version)).fetchone()
-        if row is None:
+            ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT ?""",
+                         (*screen_params(now), since // 86400, selection.version, SCAN_WORKERS)).fetchall()
+        cutoff = started if once else now - SCAN_INTERVAL
+        rows = [row for row in rows if row[2] != selection.version or row[1] is None or row[1] < cutoff]
+        if not rows:
             if once:
-                return 0 if refreshed == now else 1
-            time.sleep(60)
+                return 0
+            time.sleep(5 if submit_paper else 30)
             continue
-        symbol, checked, version, eligible = row
-        if once and version == selection.version and checked is not None and checked >= started:
-            return 0
-        delay = 1
-        observed = []
-        quote = None
-        try:
-            url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
-            payload = json.loads(read_url(url))
-            quote = parse_quote(payload, symbol)
-            bars = stock_bars(payload, symbol)
-            quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1],
-                                                               symbol=symbol, selection=selection)
-            state, bar, evidence = latest_event(quiet_state, bar, observed, matches if eligible else [])
-        except (HTTPException, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
-            state, bar, evidence = "unavailable", None, None
-            if isinstance(exc, HTTPError) and exc.code == 429:
-                delay = 60
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            checked_at = int(time.time())
-            params = screen_params(checked_at)
-            previous = db.execute(f"SELECT account_bar,screened_at,({ELIGIBLE}) FROM daily_market_scan WHERE symbol=?",
-                                  (*params, symbol)).fetchone()
-            if previous is None:
-                continue  # Discovery removed the symbol while its request was in flight.
-            through, screened_at, still_eligible = previous
-            record_quote(db, quote)
-            db.execute("UPDATE daily_market_scan SET checked=? WHERE symbol=?", (checked_at, symbol))
-            if bar is not None:
-                since = reset_time(db)
-                # Rebuild the post-reset window once. A new account without a reset
-                # starts with the latest completed session. Later polls catch up missed days.
-                orders_from = through + 1 if through is not None else (since or bar)
-                record_sessions(db, symbol, observed, since, allow_orders=bool(eligible and still_eligible), orders_from=orders_from)
-                if through is not None and bar < through:
-                    continue
-                db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (bar, symbol))
-            # An account-only poll during a screener outage cannot replace a published shortlist result.
-            if version != selection.version or screened_at is None or screened_at >= params[2]:
-                db.execute("UPDATE daily_market_scan SET state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
-                           (state,bar,evidence,selection.version,symbol))
-        time.sleep(delay)
+        results = list(pool.map(lambda row: inspect_symbol(row, selection), rows))
+        for row, result in zip(rows, results, strict=True):
+            save_scan(db, row, result, selection)
+        time.sleep(60 if any(r[5] for r in results) else .25)
+
+
+def inspect_symbol(row, selection):
+    """Fetch and evaluate off the database thread; publishing remains single-writer."""
+    from monitor import chart_url, parse_quote, stock_bars
+    symbol, _, _, eligible = row
+    observed, quote, throttled = [], None, False
+    try:
+        url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
+        payload = json.loads(read_url(url))
+        quote = parse_quote(payload, symbol)
+        bars = stock_bars(payload, symbol)
+        quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1],
+                                                           symbol=symbol, selection=selection)
+        state, bar, evidence = latest_event(quiet_state, bar, observed, matches if eligible else [])
+        if evidence:
+            payload = json.loads(evidence)
+            completed = sorted((b for b in bars if b[0] <= bar), key=lambda b: b[0])[-20:]
+            payload["liquidity_sessions"] = len(completed)
+            payload["average_dollar_volume"] = sum(b[4] * b[5] for b in completed) / len(completed)
+            evidence = json.dumps(payload)
+    except (HTTPException, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        state, bar, evidence = "unavailable", None, None
+        throttled = isinstance(exc, HTTPError) and exc.code == 429
+    return state, bar, evidence, observed, quote, throttled
+
+
+def save_scan(db, row, result, selection):
+    from monitor import record_quote
+    symbol, _, version, eligible = row
+    state, bar, evidence, observed, quote, _ = result
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        checked_at = int(time.time())
+        params = screen_params(checked_at)
+        previous = db.execute(f"SELECT account_bar,screened_at,({ELIGIBLE}) FROM daily_market_scan WHERE symbol=?",
+                              (*params, symbol)).fetchone()
+        if previous is None:
+            return  # Discovery removed the symbol while its request was in flight.
+        through, screened_at, still_eligible = previous
+        record_quote(db, quote)
+        db.execute("UPDATE daily_market_scan SET checked=? WHERE symbol=?", (checked_at, symbol))
+        if bar is not None:
+            since = reset_time(db)
+            # Rebuild post-reset once; a fresh account starts at the latest completed session.
+            orders_from = through + 1 if through is not None else (since or bar)
+            record_sessions(db, symbol, observed, since, allow_orders=bool(eligible and still_eligible), orders_from=orders_from)
+            if through is not None and bar < through:
+                return
+            db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (bar, symbol))
+        # Account-only polls during an outage cannot replace the saved shortlist.
+        if version != selection.version or screened_at is None or screened_at >= params[2]:
+            db.execute("UPDATE daily_market_scan SET state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
+                       (state,bar,evidence,selection.version,symbol))

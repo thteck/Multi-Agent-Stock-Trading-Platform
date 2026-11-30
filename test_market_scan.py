@@ -1,12 +1,13 @@
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, screen_params
+from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, screen_params, scanner_lock
 from dashboard import FIXTURE, scanner_page
 from dr1 import STRATEGY, scan
 from signal_chart import signal_detail
@@ -14,6 +15,67 @@ from signal_chart import signal_detail
 
 @patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
 class ScanTests(unittest.TestCase):
+    def test_fundamental_outage_checks_all_listings_and_keeps_screen_limits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"market.sqlite3"
+            with (patch("market_scan.universe", return_value={"SMALL"}),
+                  patch("market_scan.stock_fundamentals", side_effect=OSError("Nasdaq unavailable")),
+                  patch("market_scan.yahoo_fundamentals", return_value={"SMALL": (1e9, 100)}) as fallback):
+                self.assertEqual(run_market(path, once=True), 0)
+                self.assertEqual(fallback.call_args.args[0], {"SMALL"})
+            with closing(sqlite3.connect(path)) as db:
+                status = dict(db.execute("SELECT name,value FROM worker_status"))
+                self.assertEqual(status["listed_count"], "1")
+                self.assertEqual(db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}",
+                                            screen_params(time.time())).fetchone()[0], 0)
+            with patch("dashboard.DB", path):
+                page = scanner_page()
+                self.assertIn("Paper submission disabled", page)
+
+    def test_one_pass_checks_every_eligible_stock_across_batches(self):
+        from urllib.parse import urlsplit
+        symbols = {"STK"+suffix for suffix in "ABCDEFGHI"}
+        requested = []
+        def feed(url):
+            symbol = urlsplit(url).path.rsplit('/', 1)[-1]
+            requested.append(symbol)
+            quotes = dict(zip(("open", "high", "low", "close"), zip(*FIXTURE[:7])), volume=[1000000]*7)
+            chart = dict(meta=dict(symbol=symbol, instrumentType="EQUITY", currency="USD"),
+                         timestamp=[i*86400 for i in range(7)], indicators={"quote": [quotes]})
+            return json.dumps({"chart": {"result": [chart]}})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"market.sqlite3"
+            with (patch("market_scan.universe", return_value=symbols),
+                  patch("market_scan.stock_fundamentals", return_value={s:(3e9,104) for s in symbols}),
+                  patch("market_scan.read_url", side_effect=feed),
+                  patch("market_scan.time.time", return_value=7*86400), patch("market_scan.time.sleep")):
+                self.assertEqual(run_market(path, once=True), 0)
+            self.assertCountEqual(requested, symbols)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT state,count(*) FROM daily_market_scan GROUP BY state").fetchall(),
+                                 [("match", 9)])
+                self.assertEqual(db.execute("SELECT count(DISTINCT symbol) FROM paper_account_bars").fetchone()[0],9)
+
+    def test_scanner_lock_rejects_duplicate_worker_and_releases_after_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"market.sqlite3"
+            with self.assertRaisesRegex(ValueError, "worker failed"):
+                with scanner_lock(path):
+                    with self.assertRaisesRegex(RuntimeError, "already running"):
+                        with scanner_lock(path):
+                            self.fail("Duplicate worker acquired the database")
+                    raise ValueError("worker failed")
+            with scanner_lock(path):
+                pass
+
+    def test_total_feed_failure_is_saved_for_dashboard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"market.sqlite3"
+            with patch("market_scan.universe", side_effect=OSError("Listings offline")):
+                self.assertEqual(run_market(path, once=True), 1)
+            with patch("dashboard.DB", path):
+                self.assertIn("Market screen refresh failed: Listings offline", scanner_page())
+
     @patch.dict("os.environ", DR1_MIN_MARKET_CAP_USD="2000000000", DR1_MIN_SHARE_PRICE_USD="10")
     def test_price_and_cap_are_independent_and_missing_data_expires(self):
         now = 1000000
