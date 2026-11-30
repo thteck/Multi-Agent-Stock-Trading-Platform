@@ -1,6 +1,7 @@
 """Collect completed daily US equity bars for screening and paper replay."""
 import argparse
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import math
 import re
@@ -14,21 +15,75 @@ from portfolio import collected_sessions, has_table, record_sessions, reset_time
 WATCHLIST = ("AAPL", "MSFT", "NVDA")
 
 
-def stock_bars(payload, symbol):
-    chart = payload["chart"]
-    if chart.get("error") or not chart.get("result"):
+def valid_symbol(symbol):
+    return isinstance(symbol, str) and re.fullmatch(r"[A-Z]{1,6}(?:-[A-Z])?", symbol) is not None
+
+
+def chart_url(symbol, **params):
+    if not valid_symbol(symbol):
+        raise ValueError("Invalid US equity symbol")
+    return f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?{urlencode(params)}"
+
+
+def stock_chart(payload, symbol):
+    chart = payload.get("chart") if isinstance(payload, dict) else None
+    if not isinstance(chart, dict) or chart.get("error") or not chart.get("result"):
         raise ValueError("Stock feed returned no chart")
     data = chart["result"][0]
     meta = data["meta"]
-    if meta["symbol"] != symbol or meta["instrumentType"] != "EQUITY" or meta["currency"] != "USD":
+    if (not isinstance(meta, dict) or meta.get("symbol") != symbol
+            or meta.get("instrumentType") != "EQUITY" or meta.get("currency") != "USD"):
         raise ValueError("Unexpected stock identity")
+    return data
+
+
+def parse_quote(payload, symbol):
+    """Return the feed's timestamped regular-session USD price when available."""
+    try:
+        meta = stock_chart(payload, symbol)["meta"]
+        price, stamp = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+        if type(price) not in (int, float) or type(stamp) is not int or not 0 < stamp <= time.time():
+            return None
+        price = float(price)
+        if not math.isfinite(price) or price <= 0:
+            return None
+        return dict(symbol=symbol, price=price, currency=meta["currency"], quote_time=stamp)
+    except (ValueError, TypeError, IndexError, KeyError, OverflowError):
+        return None
+
+
+def fetch_quote(symbol):
+    """Fetch a regular-session quote on demand, including outside market hours."""
+    try:
+        url = chart_url(symbol, interval="1m", range="1d", includePrePost="false")
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(request, timeout=15) as response:
+            return parse_quote(json.load(response), symbol)
+    except (HTTPException, OSError, ValueError):
+        return None
+
+
+def record_quote(db, quote):
+    """Keep the newest feed observation across failed or out-of-order requests."""
+    if quote is None:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS market_quotes
+        (symbol TEXT PRIMARY KEY, price REAL NOT NULL, currency TEXT NOT NULL, quote_time INTEGER NOT NULL)""")
+    db.execute("""INSERT INTO market_quotes(symbol,price,currency,quote_time)
+        VALUES (:symbol,:price,:currency,:quote_time) ON CONFLICT(symbol) DO UPDATE SET
+        price=excluded.price,currency=excluded.currency,quote_time=excluded.quote_time
+        WHERE excluded.quote_time >= market_quotes.quote_time""", quote)
+
+
+def stock_bars(payload, symbol):
+    data = stock_chart(payload, symbol)
     quotes = data["indicators"]["quote"][0]
     rows = zip(data.get("timestamp", []), *(quotes.get(k, []) for k in
                ("low", "high", "open", "close", "volume")), strict=True)
     return [row for row in rows if None not in row and row[0] % 60 == 0]
 
 
-def collect(db, symbol, candles, now):
+def collect(db, symbol, candles, now, quote=None):
     records = []
     for stamp, low, high, opening, close, volume in candles:
         if stamp // 86400 >= now // 86400:
@@ -39,6 +94,7 @@ def collect(db, symbol, candles, now):
             raise ValueError("Invalid candle range")
         records.append((symbol, stamp, opening, high, low, close, volume))
     with db:
+        record_quote(db, quote)
         db.execute("""CREATE TABLE IF NOT EXISTS daily_candles
             (symbol TEXT, time INTEGER, open REAL, high REAL, low REAL, close REAL,
              volume REAL, PRIMARY KEY(symbol, time))""")
@@ -65,18 +121,19 @@ def main():
     if args.symbol is None:
         from market_scan import run_market
         return run_market(args.db, args.once)
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{args.symbol}"
     db = sqlite3.connect(args.db)
     try:
         while True:
             try:
                 end = int(time.time()) // 60 * 60
-                window = urlencode(dict(period1=end-365*86400, period2=end, interval="1d", includePrePost="false"))
-                request = Request(f"{url}?{window}", headers={"User-Agent": "Mozilla/5.0"})
+                url = chart_url(args.symbol, period1=end-365*86400, period2=end, interval="1d", includePrePost="false")
+                request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urlopen(request, timeout=15) as response:
-                    candles = stock_bars(json.load(response), args.symbol)
-                status = collect(db, args.symbol, candles, time.time())
-            except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                    payload = json.load(response)
+                quote = parse_quote(payload, args.symbol)
+                status = collect(db, args.symbol, stock_bars(payload, args.symbol), time.time(), quote)
+                status["quote"] = quote
+            except (HTTPException, OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                 status = {"symbol": args.symbol, "status": "unavailable", "error": str(exc)}
             print(json.dumps(status), flush=True)
             if args.once:

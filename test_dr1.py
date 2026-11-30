@@ -1,6 +1,7 @@
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from agents import run
 from dashboard import FIXTURE
@@ -19,6 +20,7 @@ def daily_rows(candles):
             for i, (o, h, l, c) in enumerate(candles)]
 
 
+@patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
 class DR1Tests(unittest.TestCase):
     def test_known_entry_and_exit_with_no_repainting(self):
         rows = daily_rows(FIXTURE)
@@ -31,13 +33,13 @@ class DR1Tests(unittest.TestCase):
                          (rows[5]["time"], "100.50", rows[6]["time"]))
         self.assertEqual((signal["midpoint"], signal["confirmation"], signal["entry_floor"], signal["entry_ceiling"],
                           signal["entry_type"], signal["entry"], signal["stop"], signal["target"]),
-                         ("105.50", "Bullish Pin", "102.55", "105.00", "pullback", "103.33", "100.00", "110.00"))
+                         ("105.50", "Bullish Pin", "102.55", "105.00", "pullback", "103.33", "100.00", "109.99"))
         for n in range(1, len(rows) + 1):
             self.assertEqual(scan(rows[:n]), (bars[:n], [s for s in signals if s["time"] <= rows[n-1]["time"]]))
         ledger = run(rows, "performance")["ledger"]
         trade, = ledger["history"]
         self.assertEqual((trade["entry_time"], trade["entry"], trade["exit_time"], trade["exit"]),
-                         (rows[7]["time"], Decimal("103.33"), rows[9]["time"], 110))
+                         (rows[7]["time"], Decimal("103.33"), rows[9]["time"], Decimal("109.99")))
         self.assertEqual(run(rows, "performance", rows[7]["time"])["ledger"]["history"], [])
 
     def test_equal_lows_in_old_five_bar_proxy_do_not_establish_a_pivot(self):
@@ -133,9 +135,9 @@ class DR1Tests(unittest.TestCase):
             # PDF p. 9, Find Target: 47.50 + 2 * (47.50 - 43.64) = 55.22.
             ((47, "47.49", 45, 47), "43.65", "60.00", "breakout", "47.50", "55.22"),
             # PDF p. 9, Find Entry: 68.443... at 2R, rounded down on a cent grid.
-            (("68.7", "68.80", "68.01", "68.7"), "68.01", "69.33", "pullback", "68.44", "69.33"),
+            (("68.7", "68.80", "68.01", "68.7"), "68.01", "69.33", "pullback", "68.44", "69.32"),
             # PAM Risk Management!D8 with stop 98.03 and target 100.
-            ((99, "99.00", "98.04", 99), "98.04", "100.00", "pullback", "98.68", "100.00"),
+            ((99, "99.00", "98.04", 99), "98.04", "100.00", "pullback", "98.68", "99.98"),
         ]
         for values, low, peak, kind, entry, target in cases:
             with self.subTest(entry=entry):
@@ -164,7 +166,7 @@ class DR1Tests(unittest.TestCase):
                            (106,106.5,103.5,104), (104.5,106,103,104), SWEEP, PIN])
         signal, = scan(rows)[1]
         self.assertEqual((signal["lp_time"], signal["entry"], signal["target"]),
-                         (rows[1]["time"], "103.33", "110.00"))
+                         (rows[1]["time"], "103.33", "109.99"))
 
     def test_target_already_reached_between_sweep_and_confirmation(self):
         sweep = (100,111,99,100)  # This high could precede the sweep low.
@@ -228,7 +230,7 @@ class DR1Tests(unittest.TestCase):
             ((102.54,110,102,107), "Opened below entry range", None),
             ((110,112,103,107), "Target reached before entry", None),
             ((105,110,104,106), "Target reached before entry", None),
-            ((105,109.99,104,106), "pending", None),
+            ((105,109.98,104,106), "pending", None),
             # A high before a downward fill cannot be credited as a profitable exit.
             ((104,110,103,104), "open", "103.33"),
             ((104,110,103,110), "target", "103.33"),
@@ -248,7 +250,8 @@ class DR1Tests(unittest.TestCase):
                     self.assertEqual(ledger["history"], [])
                 else:
                     trade, = ledger["history"]
-                    self.assertEqual((trade["reason"], trade["entry"], trade["planned_entry"], trade["exit"]),
-                                     (outcome, Decimal(fill), Decimal("103.33"), 110 if outcome == "target" else 100))
+                    target = Decimal(fill) + 2 * (Decimal(fill) - Decimal("100.00"))
+                    self.assertEqual((trade["reason"], trade["entry"], trade["planned_entry"], trade["target"], trade["exit"]),
+                                     (outcome, Decimal(fill), Decimal("103.33"), target, target if outcome == "target" else 100))
                     if fill == "102.55":
-                        self.assertEqual((trade["qty"], trade["realised_r"]), (392, Decimal("7.45") / Decimal("2.55")))
+                        self.assertEqual((trade["qty"], trade["realised_r"]), (392, 2))

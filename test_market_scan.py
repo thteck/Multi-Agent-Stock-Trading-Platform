@@ -12,6 +12,7 @@ from dr1 import STRATEGY, scan
 from signal_chart import signal_detail
 
 
+@patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
 class ScanTests(unittest.TestCase):
     @patch.dict("os.environ", DR1_MIN_MARKET_CAP_USD="2000000000", DR1_MIN_SHARE_PRICE_USD="10")
     def test_price_and_cap_are_independent_and_missing_data_expires(self):
@@ -51,7 +52,7 @@ class ScanTests(unittest.TestCase):
     def test_observed_buy_and_sell_keep_the_confirmation_snapshot(self):
         bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE)]
         snapshot = json.loads(evaluate(bars[:7], 10**8)[2])["candles"]
-        for n, kind, value in [(8, "buy", "103.33"), (10, "sell", "110.00")]:
+        for n, kind, value in [(8, "buy", "103.33"), (10, "sell", "109.99")]:
             state, stamp, data = evaluate(bars[:n], 10**8)
             self.assertEqual((state, stamp), ("match", bars[n-1][0]))
             evidence = json.loads(data)
@@ -78,6 +79,15 @@ class ScanTests(unittest.TestCase):
         self.assertIn("Sell stop 100.00", chart)
         self.assertIn("Sell fill 09 Jan 1970 at $97.00", chart)
 
+    def test_chart_distinguishes_the_filled_pullback_target_from_the_planned_target(self):
+        bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:7])]
+        bars.append([7*86400, 102, 109.25, 103, 108, 1])
+        _, stamp, payload = evaluate(bars, 10**8)
+        chart = signal_detail("TEST", stamp, json.loads(payload))
+        self.assertIn("Planned target 109.99", chart)
+        self.assertIn("target at fill $109.00", chart)
+        self.assertIn("Sell fill 08 Jan 1970 at $109.00", chart)
+
     def test_new_setup_on_exit_date_keeps_the_chart_linked_to_the_sold_trade(self):
         bars = [[86400*i, l, h, o, c, 1] for i, (o,h,l,c) in enumerate(FIXTURE[:10])]
         rows = [dict(time=t, low=l, high=h, open=o, close=c) for t,l,h,o,c,_ in bars]
@@ -93,7 +103,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(evidence["time"], matches[0]["time"])
         self.assertEqual([e["kind"] for e in evidence["events"]], ["sell", "setup"])
         chart = signal_detail("TEST", latest, evidence)
-        self.assertIn("Sell fill 10 Jan 1970 at $110.00", chart)
+        self.assertIn("Sell fill 10 Jan 1970 at $109.99", chart)
         self.assertIn("Buy trigger $110.01", chart)
 
     def test_below_floor_confirmation_never_creates_later_buy_or_sell(self):
@@ -123,6 +133,6 @@ class ScanTests(unittest.TestCase):
             self.assertIn("Sell · target", page)
             self.assertIn("following a $103.33 buy", page)
             self.assertIn("Buy fill 08 Jan 1970 at $103.33", page)
-            self.assertIn("Sell fill 10 Jan 1970 at $110.00", page)
+            self.assertIn("Sell fill 10 Jan 1970 at $109.99", page)
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute("SELECT state,strategy FROM daily_market_scan").fetchone(), ("match", STRATEGY))

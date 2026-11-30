@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from statistics import median
 
 
-STRATEGY = "dr1-daily-v5"
+STRATEGY = "dr1-daily-v6"
 LOOKBACK = 252
 BASE_BARS = 5
 CONFIRM_BARS = 3  # Count the first sweep as session one.
@@ -133,6 +133,10 @@ def majority_sweep(bars, pivot):
     return None
 
 
+def profit_target(entry, stop):
+    return entry + REWARD_R * (entry - stop)
+
+
 def long_plan(formation, swing_low, peak):
     """Use the worksheet's Find Target or Find Entry calculation inside the sweet spot."""
     stop = swing_low - TICK
@@ -141,15 +145,13 @@ def long_plan(formation, swing_low, peak):
     floor = ((formation.high + formation.low) / 2).quantize(TICK, rounding=ROUND_CEILING)
     ceiling = formation.high + TICK
     entry, entry_type = ceiling, "breakout"
-    target = entry + REWARD_R * (entry - stop)
-    if target > peak:
-        target = peak
-        entry = (stop + (target - stop) / (REWARD_R + 1)).quantize(TICK, rounding=ROUND_FLOOR)
+    if profit_target(entry, stop) > peak:
+        entry = (stop + (peak - stop) / (REWARD_R + 1)).quantize(TICK, rounding=ROUND_FLOOR)
         if entry < floor:
             return None
         entry_type = "pullback"
     return dict(entry_type=entry_type, entry_floor=str(floor), entry_ceiling=str(ceiling),
-                entry=str(entry), stop=str(stop), target=str(target))
+                entry=str(entry), stop=str(stop), target=str(profit_target(entry, stop)), reward_r=REWARD_R)
 
 
 def confirm(bars, setup, low_bar, name, formation):
@@ -207,7 +209,7 @@ def scan(rows):
         annotated_bar = dict(row, open=str(current.open), high=str(current.high),
                              low=str(current.low), close=str(current.close),
                              confirmed_entry="", confirmed_stop="", confirmed_target="",
-                             confirmed_entry_type="", confirmed_entry_floor="")
+                             confirmed_entry_type="", confirmed_entry_floor="", confirmed_reward_r="")
         # Most recent sweep, then most recent reclaimed LP. One order per reversal.
         for setup in reversed(pending.copy()):
             lp = bars[setup.pivot].low
@@ -232,7 +234,7 @@ def scan(rows):
                 annotated_bar.update(confirmed_entry=signal["entry"], confirmed_stop=signal["stop"],
                                      confirmed_target=signal["target"],
                                      confirmed_entry_type=signal["entry_type"],
-                                     confirmed_entry_floor=signal["entry_floor"])
+                                     confirmed_entry_floor=signal["entry_floor"], confirmed_reward_r=REWARD_R)
                 pending.clear()
                 break
         annotated.append(annotated_bar)

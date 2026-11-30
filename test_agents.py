@@ -17,6 +17,7 @@ from dashboard import FIXTURE, Handler
 
 
 class AssessmentTests(unittest.TestCase):
+    @patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
     def test_collector_to_http_portfolio(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "candles.sqlite"
@@ -33,7 +34,7 @@ class AssessmentTests(unittest.TestCase):
                 worker = threading.Thread(target=server.handle_request)
                 worker.start()
                 with urlopen(f"http://127.0.0.1:{server.server_port}/simulation/trades", timeout=3) as response:
-                    self.assertIn(b"102,001", response.read())
+                    self.assertIn(b"101,998", response.read())
                 worker.join()
 
     @patch.dict("os.environ", DR1_LOCAL_MODEL="test")
@@ -47,10 +48,10 @@ class AssessmentTests(unittest.TestCase):
     def test_demo_from_ui_to_explanation(self):
         result = page("demo", "performance")
         self.assertIn("1 closed trade. Win rate 100.0%", result)
-        self.assertIn("102001", result)
+        self.assertIn("101998", result)
         self.assertIn(STRATEGY, result)
         self.assertIn("+2.00R</td>", result)
-        self.assertIn("$102,001.00", result)
+        self.assertIn("$101,998.00", result)
         self.assertNotIn("setTimeout(update", result)
 
     def test_injected_intent_is_rejected(self):

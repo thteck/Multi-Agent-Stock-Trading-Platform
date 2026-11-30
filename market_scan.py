@@ -9,12 +9,14 @@ import sqlite3
 import time
 from contextlib import closing
 from decimal import Decimal
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, STRATEGY, scan
+from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, scan
 from paper import replay
 from portfolio import initialise_account, record_sessions, reset_time
+from signal_selection import configured_selection, retain_orders
 
 
 def positive_amount(raw):
@@ -136,7 +138,7 @@ def primary_event(events):
     return next((e for e in reversed(events) if e["kind"] != "setup"), events[-1])
 
 
-def scan_sessions(bars, now, price_floor=None):
+def scan_sessions(bars, now, price_floor=None, *, symbol=None, selection=None):
     bars = sorted((b for b in bars if b[0] // 86400 < now // 86400), key=lambda b: b[0])
     if not bars:
         return "insufficient", None, [], []
@@ -148,17 +150,15 @@ def scan_sessions(bars, now, price_floor=None):
                 0 < low <= min(opening, close) <= max(opening, close) <= high and volume >= 0):
             raise ValueError("Invalid OHLCV")
         rows.append(dict(time=stamp, low=str(low), high=str(high), open=str(opening), close=str(close)))
-    annotated, matches = scan(rows)
+    selection = selection or configured_selection()
+    annotated, matches = selection.apply(*scan(rows), symbol)
     quiet_state = "insufficient" if len(window) < BASE_BARS + 2 else "clear"
     if price_floor is not None:
         floor = Decimal(str(price_floor))
         if matches and matches[-1]["time"] == latest and Decimal(matches[-1]["close"]) < floor:
             quiet_state = "below_price"
         matches = [s for s in matches if Decimal(s["close"]) >= floor]
-        for row in annotated:
-            if row["confirmed_entry"] and Decimal(row["close"]) < floor:
-                row.update(confirmed_entry="", confirmed_stop="", confirmed_target="",
-                           confirmed_entry_type="", confirmed_entry_floor="")
+        retain_orders(annotated, matches)
     return quiet_state, latest, annotated, matches
 
 
@@ -183,8 +183,8 @@ def latest_event(quiet_state, latest, annotated, matches):
     return "match", latest, json.dumps(evidence)
 
 
-def evaluate(bars, now, price_floor=None):
-    return latest_event(*scan_sessions(bars, now, price_floor))
+def evaluate(bars, now, price_floor=None, *, symbol=None, selection=None):
+    return latest_event(*scan_sessions(bars, now, price_floor, symbol=symbol, selection=selection))
 
 
 def run_market(db_path, once=False):
@@ -193,7 +193,7 @@ def run_market(db_path, once=False):
 
 
 def scan_market(db, once):
-    from monitor import stock_bars
+    from monitor import chart_url, parse_quote, record_quote, stock_bars
     db.execute("""CREATE TABLE IF NOT EXISTS daily_market_scan
         (symbol TEXT PRIMARY KEY, checked INTEGER DEFAULT 0, state TEXT DEFAULT 'queued',
         bar INTEGER, evidence TEXT)""")
@@ -204,6 +204,7 @@ def scan_market(db, once):
     started = int(time.time())
     while True:
         now = int(time.time())
+        selection = configured_selection()
         if now-refreshed >= 86400:
             try:
                 symbols = universe()
@@ -211,7 +212,7 @@ def scan_market(db, once):
                 refreshed = now
                 eligible = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", screen_params(now)).fetchone()[0]
                 print(f"Scanning {eligible:,} eligible symbols from {len(symbols):,} listings", flush=True)
-            except (OSError, ValueError, KeyError) as exc:
+            except (HTTPException, OSError, ValueError, KeyError) as exc:
                 print(f"Listing refresh unavailable: {exc}", flush=True)
                 if not db.execute("SELECT 1 FROM daily_market_scan LIMIT 1").fetchone():
                     if once:
@@ -224,23 +225,27 @@ def scan_market(db, once):
             (SELECT symbol,checked,strategy,({ELIGIBLE}) AS eligible FROM daily_market_scan) AS q
             WHERE eligible OR EXISTS (SELECT 1 FROM paper_account_bars b WHERE b.symbol=q.symbol AND b.day>=?)
             ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT 1""",
-                         (*screen_params(now), since // 86400, STRATEGY)).fetchone()
+                         (*screen_params(now), since // 86400, selection.version)).fetchone()
         if row is None:
             if once:
                 return 0 if refreshed == now else 1
             time.sleep(60)
             continue
         symbol, checked, version, eligible = row
-        if once and version == STRATEGY and checked is not None and checked >= started:
+        if once and version == selection.version and checked is not None and checked >= started:
             return 0
         delay = 1
         observed = []
+        quote = None
         try:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1y&includePrePost=false"
-            bars = stock_bars(json.loads(read_url(url)), symbol)
-            quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1])
+            url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
+            payload = json.loads(read_url(url))
+            quote = parse_quote(payload, symbol)
+            bars = stock_bars(payload, symbol)
+            quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1],
+                                                               symbol=symbol, selection=selection)
             state, bar, evidence = latest_event(quiet_state, bar, observed, matches if eligible else [])
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             state, bar, evidence = "unavailable", None, None
             if isinstance(exc, HTTPError) and exc.code == 429:
                 delay = 60
@@ -253,6 +258,7 @@ def scan_market(db, once):
             if previous is None:
                 continue  # Discovery removed the symbol while its request was in flight.
             through, screened_at, still_eligible = previous
+            record_quote(db, quote)
             db.execute("UPDATE daily_market_scan SET checked=? WHERE symbol=?", (checked_at, symbol))
             if bar is not None:
                 since = reset_time(db)
@@ -264,7 +270,7 @@ def scan_market(db, once):
                     continue
                 db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (bar, symbol))
             # An account-only poll during a screener outage cannot replace a published shortlist result.
-            if version != STRATEGY or screened_at is None or screened_at >= params[2]:
+            if version != selection.version or screened_at is None or screened_at >= params[2]:
                 db.execute("UPDATE daily_market_scan SET state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
-                           (state,bar,evidence,STRATEGY,symbol))
+                           (state,bar,evidence,selection.version,symbol))
         time.sleep(delay)

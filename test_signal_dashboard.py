@@ -15,6 +15,7 @@ from signal_chart import signal_detail
 
 class SignalDashboardTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.bars = [[i*86400, low, high, opening, close, 1000]
                      for i, (opening, high, low, close) in enumerate(FIXTURE[:7])]
         state, self.stamp, payload = evaluate(self.bars, 7*86400)
@@ -24,7 +25,7 @@ class SignalDashboardTests(unittest.TestCase):
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])
         chart = signal_detail("BKNG", self.stamp, self.evidence)
-        for value in ("LP 101.00", "Sell stop 100.00", "Pullback buy limit 103.33", "Sell target 110.00",
+        for value in ("LP 101.00", "Sell stop 100.00", "Pullback buy limit 103.33", "Planned target 109.99",
                       "Bullish Pin", "$102.55 to $105.00", "06 Jan 1970 closed at", "$100.50, below the $101.00 LP"):
             self.assertIn(value, chart)
         self.assertEqual(chart.count("<g><title>"), 7)

@@ -5,12 +5,13 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.parse import urlencode
 from agents import analyse, run
-from dr1 import STRATEGY
+from signal_selection import RULES, configured_selection
 from benchmark import benchmark_chart
 from planner import choose_report
 from monitor import WATCHLIST
@@ -29,6 +30,37 @@ FIXTURE = [
     (104,104.99,100.11,103.75),  # A later bullish pin reclaims the LP.
     (104,104.75,102,103.50), (104,106,103,105), (106,110,104,109), (109,115,105,114),
 ]
+
+
+@lru_cache(maxsize=256)
+def _feed_quote(symbol, minute):
+    from monitor import fetch_quote
+    try:
+        return fetch_quote(symbol)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def latest_quote(symbol):
+    """Prefer the newest timestamp and identify a fallback when the request failed."""
+    from monitor import valid_symbol
+    if not valid_symbol(symbol):
+        raise ValueError("Invalid stock symbol")
+    live = _feed_quote(symbol, int(time.monotonic() // 60))
+    saved = None
+    if DB.exists():
+        with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_quotes'").fetchone():
+                saved = db.execute("SELECT price,currency,quote_time FROM market_quotes WHERE symbol=?", (symbol,)).fetchone()
+    if saved and (not live or saved[2] > live["quote_time"]):
+        return dict(symbol=symbol, price=saved[0], currency=saved[1], quote_time=saved[2], source="saved")
+    return dict(live, source="feed") if live else dict(symbol=symbol, source="unavailable")
+
+
+def quote_panel(symbols):
+    cells = "".join(f'<div><dt>{html.escape(symbol)}</dt><dd data-quote-symbol="{html.escape(symbol, quote=True)}">'
+                    'Loading…</dd><small></small></div>' for symbol in symbols)
+    return f'<section><h2>Latest regular-session prices</h2><dl>{cells}</dl></section>'
 
 
 def pending_text(ledger):
@@ -130,7 +162,8 @@ def page(source, question, symbol=None):
     route = "explicit report selection"
     if question not in ("performance", "exposure"):
         question, route = choose_report(question)
-    result = run(rows, question, account_start() if source == "live" else None)
+    selection = RULES if source == "demo" else configured_selection()
+    result = run(rows, question, account_start() if source == "live" else None, symbol=symbol, selection=selection)
     result["routing"] = route
     evidence = html.escape(json.dumps(result, indent=2, default=str))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -138,7 +171,8 @@ def page(source, question, symbol=None):
     <style>dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}dl div{{background:#163e36;color:white;padding:14px;border-radius:8px}}dt,caption{{font-size:14px}}dd{{margin:6px 0 0;font-size:22px}}article{{overflow:auto}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{padding:8px;text-align:left;border-bottom:1px solid #cedbd5}}caption{{text-align:left;margin-bottom:8px}}</style>
     <h1>Single-stock strategy replay</h1><nav><a href="/trades">Paper account</a> · <a href="/?source=demo">Synthetic walkthrough</a> ·
     {' · '.join(f'<a href="/?source=live&symbol={ticker}">{ticker}</a>' for ticker in WATCHLIST)}</nav>
-    <section id="market"><h2>{label}</h2><p>Latest bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
+    {quote_panel([symbol]) if source == "live" else ""}
+    <section id="market"><h2>{label}</h2><p>{html.escape(selection.status)}</p><p>Latest completed bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
     {portfolio_panel(result["ledger"])}</section><article>
     <p><a href="/?source={source}&symbol={symbol}&q=exposure">Current exposure</a> · <a href="/?source={source}&symbol={symbol}&q=performance">Trade performance</a></p>
     <form><input type="hidden" name="symbol" value="{symbol}"><input type="hidden" name="source" value="{source}"><label>Ask about this portfolio <input name="q" maxlength="240"></label><button>Analyse</button></form>
@@ -146,7 +180,11 @@ def page(source, question, symbol=None):
     <details><summary>Signal evidence and trade ledger</summary><pre id="evidence">{evidence}</pre></details>
     <p>Starting equity USD 100,000 · simulated fills before costs.</p>
     <p id="refresh" role="status"></p>
-    {refresh_script(question) if source == "live" else ''}</html>"""
+    {quote_script() + refresh_script(question) if source == "live" else ''}</html>"""
+
+
+def quote_script():
+    return '<script src="/market-quotes.js"></script>'
 
 
 def refresh_script(report):
@@ -258,6 +296,7 @@ def layout(title, body, *, simulation=False):
 
 def scanner_page(selected=None):
     now = int(time.time())
+    selection = configured_selection()
     params = screen_params(now)
     cap_floor, price_floor, fresh_since = params
     screen_note = ""
@@ -276,10 +315,10 @@ def scanner_page(selected=None):
                     screen_note = f"<p>Saved shortlist · market screen updated {as_of}</p>"
             if "strategy" in columns:
                 counts = dict(db.execute(f"""SELECT CASE WHEN strategy=? THEN state ELSE 'queued' END AS status,
-                    count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY status""", (STRATEGY, *params)))
+                    count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY status""", (selection.version, *params)))
                 matches = db.execute(f"""SELECT symbol,bar,evidence,market_cap FROM daily_market_scan
                     WHERE {ELIGIBLE} AND strategy=? AND state='match' AND CAST(json_extract(evidence,'$.close') AS REAL) >= ?
-                    ORDER BY bar DESC,symbol""", (*params, STRATEGY, price_floor)).fetchall()
+                    ORDER BY bar DESC,symbol""", (*params, selection.version, price_floor)).fetchall()
             elif "screened_at" in columns:
                 counts["queued"] = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", params).fetchone()[0]
     total = sum(counts.values())
@@ -308,16 +347,16 @@ def scanner_page(selected=None):
         detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
     assessed = counts.get("match",0)+counts.get("clear",0)
     checked = total-counts.get("queued",0)
-    return layout("Market signals", f"""{screen_note}<p>Chart buy and sell markers are strategy simulations.
+    return layout("Market signals", f"""{screen_note}<p>{html.escape(selection.status)}</p><p>Chart buy and sell markers are strategy simulations.
     <a href="/trades">Account positions</a> and <a href="/history">executions</a> come from Alpaca.</p><div class="signal-workspace">
     <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
-    <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
+    <div><div id="signal-status" role="status"></div><div id="setup">{quote_panel([selected] if selected in by_symbol else WATCHLIST)}{detail}</div></div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
     <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
     {fresh} symbols with activity within four calendar days. Each setup requires a sideways base and a majority flush.
     The candle at the setup low must close below the LP. A later bullish formation must close back at or above the LP.</p></details>
-    <script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")
+    {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -326,6 +365,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path in ("/market-quote", "/market-quotes.js"):
+            try:
+                if url.path == "/market-quote":
+                    symbol = parse_qs(url.query).get("symbol", [""])[0].upper()
+                    payload = json.dumps(latest_quote(symbol)).encode()
+                    mime = "application/json"
+                else:
+                    payload = Path(__file__).with_name("market_quotes.js").read_bytes()
+                    mime = "text/javascript"
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            except sqlite3.Error:
+                self.send_error(503, "Quote store unavailable")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if url.path == "/alpaca":
             self.send_response(302)
             self.send_header("Location", "/trades")

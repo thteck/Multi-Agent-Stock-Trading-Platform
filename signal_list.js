@@ -72,6 +72,7 @@
       }
       // Keep the list and its focused link mounted while replacing the selected chart.
       detail.replaceChildren(...chart.childNodes);
+      detail.dispatchEvent(new Event("quotes-changed", {bubbles: true}));
       const selected = next.querySelector(".signal-row[aria-current]")?.dataset.symbol;
       for (const row of rows) {
         if (row.dataset.symbol === selected) row.setAttribute("aria-current", "true");

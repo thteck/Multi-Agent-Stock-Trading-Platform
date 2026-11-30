@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from html import escape
-from dr1 import REWARD_R, STRATEGY
+from dr1 import REWARD_R, STRATEGY, profit_target
 from market_scan import primary_event
 
 
@@ -34,7 +34,7 @@ def signal_detail(symbol, stamp, evidence):
     bars = evidence.get("candles", [])
     pivot = next((i for i, b in enumerate(bars) if b[0] == evidence["lp_time"]), None)
     buy_label = entry_label(evidence["entry_type"])
-    levels = [("Sell target", target, "#087451"), (buy_label, entry, "#175d85"),
+    levels = [("Planned target", target, "#087451"), (buy_label, entry, "#175d85"),
               ("Sell stop", stop, "#b33746"), ("LP", lp, "#7352aa")]
     event = primary_event(evidence["events"])
     fills = []
@@ -59,6 +59,10 @@ def signal_detail(symbol, stamp, evidence):
             detail = f"${amount}, following a ${price(Decimal(event['entry']))} buy on {session_date(event['entry_time'])}"
         else:
             detail = f"${amount}"
+        if event["kind"] in ("buy", "sell") and evidence.get("reward_r") == REWARD_R and event["signal_time"] == evidence["time"]:
+            fill = Decimal(event["price"] if event["kind"] == "buy" else event["entry"])
+            if fill != entry:
+                detail += f" · target at fill ${price(profit_target(fill, stop))}"
         activity.append(f"<li><strong>{event_label(event)}</strong> · {detail}"
                         f" · setup {session_date(event['signal_time'])}</li>")
     floor, ceiling = (price(Decimal(evidence[k])) for k in ("entry_floor", "entry_ceiling"))
@@ -66,6 +70,8 @@ def signal_detail(symbol, stamp, evidence):
         terms = (f"The breakout leaves less than {REWARD_R}R to the prior high. The pullback limit is the highest "
                  f"cent in the entry range that leaves at least {REWARD_R}R to that high. A qualifying lower "
                  f"open can improve the fill. An open below ${floor} cancels the order.")
+        if evidence.get("reward_r") == REWARD_R:
+            terms += " The target is set at 2R above the actual fill using the original stop."
     else:
         terms = (f"The buy triggers one cent above the formation high. An open above the trigger cancels "
                  f"the order. The sell target is {REWARD_R} times the initial risk above entry.")
@@ -77,7 +83,7 @@ def signal_detail(symbol, stamp, evidence):
     <div class="plot-scroll">{plot}</div><dl class="level-cards">
     <div class="buy"><dt>{buy_label}</dt><dd>${price(entry)}</dd></div>
     <div class="sl"><dt>Sell stop</dt><dd>${price(stop)}</dd></div>
-    <div class="tp"><dt>Sell target</dt><dd>${price(target)}</dd></div></dl>
+    <div class="tp"><dt>Planned target</dt><dd>${price(target)}</dd></div></dl>
     <p>Entry is eligible from the next session. {terms} Both exits activate on the buy fill.</p>
     <details><summary>Why this setup qualified</summary>
     <p>The swing low of ${price(lp)} on {session_date(evidence['lp_time'])} held until the sweep on

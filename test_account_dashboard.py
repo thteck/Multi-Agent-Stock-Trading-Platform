@@ -12,6 +12,7 @@ from monitor import collect
 
 class AccountDashboardTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         directory = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(directory) / "market.sqlite3"
         self.db = self.enterContext(closing(sqlite3.connect(path)))
@@ -48,7 +49,7 @@ class AccountDashboardTests(unittest.TestCase):
     def test_pending_order_moves_to_open_trade_then_take_profit(self):
         orders = self.check_stage("/simulation/orders")
         self.assertIn("Pullback buy limit", orders)
-        for value in ("1970-01-07", "103.33", "100.00", "110.00"):
+        for value in ("1970-01-07", "103.33", "100.00", "109.99"):
             self.assertIn(f"<td>{value}</td>", orders)
         self.collect_bar(7, (103, 105, 102.9, 104))
         trades = self.check_stage("/simulation/trades")
@@ -56,7 +57,7 @@ class AccountDashboardTests(unittest.TestCase):
         self.collect_bar(8, (106, 110, 104, 109))
         history = self.check_stage("/simulation/history")
         self.assertIn("<td>Take profit (TP)</td>", history)
-        self.assertIn("<td>110.00</td>", history)
+        self.assertIn("<td>109.00</td>", history)
         self.assertEqual(self.get_page("/simulation/history"), history)
 
     def test_same_session_fill_and_stop(self):

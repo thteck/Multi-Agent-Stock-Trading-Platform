@@ -7,19 +7,24 @@ from itertools import groupby
 from math import ceil
 
 from dr1 import Candle, STRATEGY, scan
+from signal_selection import configured_selection
 from paper import STARTING_CASH, closed_trade, entry_on_bar, exit_on_bar, filled_position, order_from_row
 
 
 SCHEMA = """CREATE TABLE paper_account_bars (
     symbol TEXT NOT NULL, day INTEGER NOT NULL, stamp INTEGER NOT NULL,
     open TEXT NOT NULL, high TEXT NOT NULL, low TEXT NOT NULL, close TEXT NOT NULL,
-    entry TEXT, entry_type TEXT, entry_floor TEXT, stop TEXT, target TEXT,
+    entry TEXT, entry_type TEXT, entry_floor TEXT, stop TEXT, target TEXT, reward_r INTEGER,
     PRIMARY KEY(symbol, day))"""
 PLAN = ("entry", "entry_type", "entry_floor", "stop", "target")
 
 
 def has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def account_columns(db):
+    return {r[1] for r in db.execute("PRAGMA table_info(paper_account_bars)")}
 
 
 def reset_time(db):
@@ -49,11 +54,15 @@ def record_sessions(db, symbol, rows, since, allow_orders=True, orders_from=0):
                 continue
             first = day
         terms = tuple(row["confirmed_" + key] for key in PLAN) if order else (None,) * len(PLAN)
-        records.append((symbol, day, stamp, row["open"], row["high"], row["low"], row["close"], *terms))
+        reward_r = row.get("confirmed_reward_r") if order else None
+        records.append((symbol, day, stamp, row["open"], row["high"], row["low"], row["close"], *terms, reward_r))
     if records:
-        db.executemany("""INSERT INTO paper_account_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        # A symbol-only collector can reach an existing account before the market worker.
+        if "reward_r" not in account_columns(db):
+            db.execute("ALTER TABLE paper_account_bars ADD COLUMN reward_r INTEGER")
+        db.executemany("""INSERT INTO paper_account_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(symbol,day) DO UPDATE SET entry=excluded.entry, entry_type=excluded.entry_type,
-            entry_floor=excluded.entry_floor, stop=excluded.stop, target=excluded.target
+            entry_floor=excluded.entry_floor, stop=excluded.stop, target=excluded.target, reward_r=excluded.reward_r
             WHERE paper_account_bars.entry IS NULL AND excluded.entry IS NOT NULL
             AND paper_account_bars.open=excluded.open AND paper_account_bars.high=excluded.high
             AND paper_account_bars.low=excluded.low AND paper_account_bars.close=excluded.close""", records)
@@ -61,16 +70,17 @@ def record_sessions(db, symbol, rows, since, allow_orders=True, orders_from=0):
 
 def collected_sessions(db, symbol):
     """Scan stored single-symbol feeds in continuous daily segments with indicator warm-up."""
+    selection = configured_selection()
     source = db.execute("SELECT time,open,high,low,close FROM daily_candles WHERE symbol=? ORDER BY time", (symbol,))
     segment = []
     for day, group in groupby(source, key=lambda r: r[0] // 86400):
         same_day = list(group)
         if len(same_day) != 1 or (segment and day - segment[-1]["time"] // 86400 > 7):
-            yield from scan(segment)[0]
+            yield from selection.scan(segment, symbol)[0]
             segment = []
         if len(same_day) == 1:
             segment.append(dict(zip(("time", "open", "high", "low", "close"), same_day[0])))
-    yield from scan(segment)[0]
+    yield from selection.scan(segment, symbol)[0]
 
 
 def cached_sessions(evidence):
@@ -94,6 +104,7 @@ def cached_sessions(evidence):
         signal = detected.get(candle.time)
         if signal and (candle.time == signal_time or candle.time in setups) and not setups.get(candle.time, {}).get("blocked"):
             result.update({"confirmed_" + key: signal[key] for key in PLAN})
+            result["confirmed_reward_r"] = signal.get("reward_r")
         yield result
 
 
@@ -104,7 +115,7 @@ def seed_account(source, dest):
                   source.execute("SELECT 1 FROM daily_market_scan LIMIT 1").fetchone() is not None)
     if has_market:
         for symbol, raw in source.execute("""SELECT symbol,evidence FROM daily_market_scan
-                WHERE strategy=? AND state='match' AND evidence IS NOT NULL""", (STRATEGY,)):
+                WHERE strategy=? AND state='match' AND evidence IS NOT NULL""", (configured_selection().version,)):
             evidence = json.loads(raw)
             if evidence.get("strategy") == STRATEGY and {"candles", "following_candles", "events", "time", *PLAN} <= evidence.keys():
                 record_sessions(dest, symbol, cached_sessions(evidence), since)
@@ -114,18 +125,22 @@ def seed_account(source, dest):
 
 
 def initialise_account(db):
-    if has_table(db, "paper_account_bars"):
+    if "reward_r" in account_columns(db):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
         if not has_table(db, "paper_account_bars"):
             db.execute(SCHEMA)
             seed_account(db, db)
+        elif "reward_r" not in account_columns(db):
+            db.execute("ALTER TABLE paper_account_bars ADD COLUMN reward_r INTEGER")
 
 
 def replay_account(db, since):
-    fields = ("time", "open", "high", "low", "close", *("confirmed_" + k for k in PLAN))
-    observations = db.execute("""SELECT day,symbol,stamp,open,high,low,close,entry,entry_type,entry_floor,stop,target
+    fields = ("time", "open", "high", "low", "close", *("confirmed_" + k for k in PLAN), "confirmed_reward_r")
+    # Dashboards may open an old database read-only before its collector starts.
+    reward_column = "reward_r" if "reward_r" in account_columns(db) else "NULL"
+    observations = db.execute(f"""SELECT day,symbol,stamp,open,high,low,close,entry,entry_type,entry_floor,stop,target,{reward_column}
         FROM paper_account_bars WHERE stamp>=? ORDER BY day,symbol""", (since,))
     cash = equity = STARTING_CASH
     pending, positions, marks, last_day = {}, {}, {}, {}

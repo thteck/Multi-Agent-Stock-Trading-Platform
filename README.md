@@ -6,11 +6,32 @@ The daily long DR1 setup requires a sideways base and a majority flush below an 
 
 | Order | Exact paper rule |
 |---|---|
-| Buy | First try one tick above the formation high. If that would put a 2R target above the pre-sweep high Y, use Y as the target and calculate a pullback limit. Skip the setup if that limit falls below the formation midpoint. Both order types become eligible the next session. |
+| Buy | First try one tick above the formation high. If the 2R target exceeds the pre-sweep high Y, calculate the highest whole-cent pullback limit that leaves room for 2R below or at Y. Skip the setup if that limit falls below the formation midpoint. Both order types become eligible the next session. |
 | Sell stop | One tick below the lowest price from the first sweep through confirmation. Protection starts on the fill bar. |
-| Sell target | For a breakout, entry + 2 × (entry − stop). For a pullback, Y. Both exits activate when the buy fills. The first executed exit cancels the other. |
+| Sell target | For either entry type, 1R per share is the actual fill minus the protective stop. The target is the fill plus 2R. Both exits activate on the fill. A gap through an exit executes at the opening price. |
 
-In the synthetic walkthrough, the LP is $101.00. The setup-low candle trades down to $100.01 and closes at $100.50. The next session confirms with a bullish pin closing at $103.75. The formation gives a $102.55-$105.00 entry range, a $100.00 stop and a $110.00 prior high. Paying $105.00 would leave only $5.00 of upside for $5.00 of risk. The worksheet gives a $103.33 limit. The following session fills it, and the position later sells at $110.00.
+In the synthetic walkthrough, the LP is $101.00. The setup-low candle trades down to $100.01 and closes at $100.50. The next session confirms with a bullish pin closing at $103.75. The formation gives a $102.55-$105.00 entry range, a $100.00 stop and a $110.00 prior high. Paying $105.00 would leave only $5.00 of upside for $5.00 of risk. The worksheet gives a $103.33 limit. The following session fills it, and the position later sells at $109.99. A fill at $103.00 would instead set the target at $109.00.
+
+## Reinforcement learning and validation
+
+The default scanner uses an offline contextual bandit to take or skip each confirmed DR1 plan. It estimates the average after-cost reward for submitting that plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
+
+To train and test against prices fetched directly from Yahoo, choose a fixed list or sample the latest saved stock screen.
+
+```powershell
+python evaluate_signals.py --symbols AAPL MSFT NVDA
+python evaluate_signals.py --screen-db market.sqlite3 --sample-size 64 --output dr1_policy.json
+```
+
+The evaluator also accepts a local CSV, directory of CSVs or scanner database in place of the online source. CSV inputs use `time` or `date`, plus `open,high,low,close`. A `symbol` column identifies the ticker in combined files. Otherwise the filename stem identifies it. The default execution cost is five basis points on both purchase and sale, configurable with `--cost-bps`.
+
+The first 60% of shared market sessions train the policy. The final 40% test the frozen policy alongside unfiltered DR1. Both replays start flat, respect pending and open positions per symbol, and charge for entering and exiting. Remaining open positions are valued at the final close after estimated liquidation cost. Net R measures equal-risk trade outcomes across instruments. Cash competition in the shared paper portfolio can change which trades fill.
+
+Policy export requires at least 200 held-out sessions, 50 closed policy trades, and exits in eight distinct 20-session blocks. A paired 20-session block bootstrap keeps stocks on the same dates together. Both the one-sided 95% lower bound on net R per fill and the lower bound on extra net R per candidate versus unfiltered DR1 must be positive. A failed export returns exit code 1 and preserves any existing file. Repeatedly tuning against this holdout would invalidate the confidence estimates.
+
+The scanner reads `dr1_policy.json` or the path in `DR1_RL_MODEL`. A validated policy can emit plans only for its evaluated symbols after the validation period. Without a passing policy, the default mode pauses new signals and continues tracking previously recorded paper orders. To run the unfiltered strategy explicitly, set `DR1_SIGNAL_MODE=rules` for the worker and dashboard. The synthetic walkthrough always uses the unfiltered rules.
+
+**Observed on 30 November 2026.** The 64-stock sample from the 23 November stock screen produced 319 settled training setups and 368 held-out candidates from 24 February 2016 through 27 November 2026. The policy closed 18 trades with +0.086R per fill after costs. Its one-sided 95% lower bound was −0.515R. Unfiltered DR1 closed 226 trades and had two marked open positions, averaging +0.078R per fill. Applying the filter reduced total net R by 0.044R per candidate. The policy failed validation. This retrospective sample uses the constituents of a later screen and split-adjusted prices, so its results are conditional on that universe and price history.
 
 The scanner and local simulator use completed daily bars and exclude the current UTC date from the feed. The original stop-only CSV format retains next-open entry and a minimum hold of three session transitions, adjustable with `DR1_MIN_HOLD_SESSIONS`. The [signal rules and replay results](docs/agents.md#daily-dr1-rules) give the source pages, exact tick rounding, confirmation deadline and daily fill assumptions. Account pages retrieve balances and trading activity from Alpaca instead of this replay.
 
@@ -18,7 +39,9 @@ The scanner and local simulator use completed daily bars and exclude the current
 
 The default signal universe requires a market capitalisation of at least US$2 billion and a share price of at least US$10. The worker joins exchange listings with Nasdaq's bulk stock-screener snapshot daily. Both the screener price and the signal-day close must meet the price floor. New orders require complete fundamentals retrieved within the past 48 hours. If the market screen expires, Market signals displays its last saved shortlist and chart with the screen date. Set `DR1_MIN_MARKET_CAP_USD` and `DR1_MIN_SHARE_PRICE_USD` for both the monitor and dashboard processes to change the cutoffs.
 
-Run `python monitor.py` and `python dashboard.py` in separate terminals, then open http://127.0.0.1:8765/. The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and rotates through supported USD equities. It requests a year of daily history. A symbol appears when the latest completed session confirms a setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and sequential polling can leave opportunities between checks.
+Run `python monitor.py` and `python dashboard.py` in separate terminals, then open http://127.0.0.1:8765/. The dashboard fetches the selected stock’s latest regular-session USD price from Yahoo every minute. With an empty shortlist it shows AAPL, MSFT and NVDA. Each quote carries the provider’s observation time, including after the market closes. When a request fails, the dashboard can display the worker’s timestamped saved observation.
+
+The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and rotates through supported USD equities. It requests two years of daily history for indicator warm-up. A symbol appears when the latest completed session confirms an accepted setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy or policy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and sequential polling can leave opportunities between checks.
 
 Run from the repository root with Python 3.11 or newer. The core uses the standard library.
 

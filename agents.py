@@ -1,6 +1,6 @@
 """Bounded agents exchange candle rows, a paper ledger and evidence references."""
-from dr1 import STRATEGY, scan
 from paper import replay
+from signal_selection import configured_selection
 
 
 def analyse(ledger, question):
@@ -16,12 +16,13 @@ def analyse(ledger, question):
     raise ValueError("Unsupported analysis request")
 
 
-def run(rows, question, start_at=None):
-    annotated, evidence = scan(rows)
+def run(rows, question, start_at=None, *, symbol=None, selection=None):
+    selection = selection or configured_selection()
+    annotated, evidence = selection.scan(rows, symbol)
     if start_at is not None:
         # Earlier bars supply indicator history only; they cannot open positions.
         annotated = [row for row in annotated if row["time"] >= start_at]
         evidence = [signal for signal in evidence if signal["time"] >= start_at]
     ledger = replay(annotated)
-    return dict(strategy=STRATEGY, signal_evidence=evidence, ledger=ledger,
+    return dict(strategy=selection.version, signal_status=selection.status, signal_evidence=evidence, ledger=ledger,
                 explanation=analyse(ledger, question))

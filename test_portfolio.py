@@ -22,6 +22,7 @@ def session(day, opening, high, low, close, *, order=False):
 
 class SharedAccountTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.db = self.enterContext(closing(sqlite3.connect(":memory:")))
 
     def test_simultaneous_buys_use_one_cash_balance_and_next_day_sale_proceeds(self):
@@ -54,6 +55,25 @@ class SharedAccountTests(unittest.TestCase):
         record_sessions(self.db, "ORCL", [session(6, 101, 102, 100, 101)], 0)
         trade, = load_account(self.db)["history"]
         self.assertEqual((trade["symbol"], trade["reason"], trade["exit"]), ("ORCL", "gap stop", 98))
+
+    def test_legacy_targets_survive_read_only_replay_migration_and_retry(self):
+        initialise_account(self.db)
+        planned = dict(session(1, 104, 105, 101, 104), confirmed_entry="103.33", confirmed_stop="100",
+                       confirmed_entry_type="pullback", confirmed_entry_floor="102.55", confirmed_target="110")
+        fill = session(2, 103, 109.50, 102, 108)
+        record_sessions(self.db, "OLD", [planned, fill], 0)
+        self.db.execute("ALTER TABLE paper_account_bars DROP COLUMN reward_r")
+        self.db.commit()
+        before = load_account(self.db)
+        self.assertEqual(before["positions"]["OLD"]["target"], 110)
+        initialise_account(self.db)
+        new_plan = dict(planned, confirmed_reward_r=2, confirmed_target="109.99")
+        record_sessions(self.db, "OLD", [new_plan, fill], 0)
+        self.assertEqual(load_account(self.db), before)
+        record_sessions(self.db, "NEW", [new_plan, fill], 0)
+        trade, = load_account(self.db)["history"]
+        self.assertEqual((trade["symbol"], trade["stop"], trade["entry"], trade["exit"], trade["realised_r"]),
+                         ("NEW", 100, 103, 109, 2))
 
     def test_current_market_snapshots_migrate_once_and_respect_the_reset(self):
         self.db.execute("CREATE TABLE daily_market_scan(symbol,strategy,state,evidence)")
@@ -96,8 +116,8 @@ class SharedAccountTests(unittest.TestCase):
         self.assertEqual(set(self.poll_market(9, False)["positions"]), {"ORCL"})
         ledger = self.poll_market(10, False)
         trade, = ledger["history"]
-        self.assertEqual((trade["symbol"], trade["entry"], trade["exit"]), ("ORCL", Decimal("103.33"), 110))
-        self.assertEqual(ledger["equity"], 102001)
+        self.assertEqual((trade["symbol"], trade["entry"], trade["exit"]), ("ORCL", Decimal("103.33"), Decimal("109.99")))
+        self.assertEqual(ledger["equity"], 101998)
         self.assertEqual(self.poll_market(10, False), ledger)
 
     def test_account_poll_preserves_last_screened_match_during_outage(self):

@@ -2,6 +2,7 @@ import csv
 import unittest
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from paper import replay, replay_csv
 from dashboard import FIXTURE
@@ -40,12 +41,13 @@ class PaperReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay(self.rows)
 
+    @patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
     def test_csv_selects_raw_dr1_or_original_annotated_contract(self):
         raw = StringIO("time,open,high,low,close\n" + "\n".join(
             f"2026-01-{i+1:02},{o},{h},{l},{c}" for i,(o,h,l,c) in enumerate(FIXTURE)))
         result = replay_csv(raw)
         self.assertEqual(result["signal_evidence"][0]["entry"], "103.33")
-        self.assertEqual(result["history"][0]["exit"], 110)
+        self.assertEqual(result["history"][0]["exit"], Decimal("109.99"))
         with Path(__file__).with_name("sample.csv").open() as source:
             self.assertEqual(replay_csv(source), replay(self.rows))
 
@@ -77,3 +79,5 @@ class PaperReplayTests(unittest.TestCase):
         for floor in ("", "NaN", 99, 104):
             with self.subTest(floor=floor), self.assertRaises(ValueError):
                 replay([dict(order, confirmed_entry_floor=floor)])
+        with self.assertRaisesRegex(ValueError, "2R target"):
+            replay([dict(order, confirmed_reward_r=2)])

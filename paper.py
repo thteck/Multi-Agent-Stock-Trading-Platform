@@ -4,7 +4,9 @@ import csv
 import json
 import os
 from decimal import Decimal
-from dr1 import Candle, STRATEGY, scan
+from pathlib import Path
+from dr1 import Candle, REWARD_R, profit_target
+from signal_selection import configured_selection
 
 STARTING_CASH = Decimal("100000")
 
@@ -34,8 +36,14 @@ def order_from_row(row, bar):
             raise ValueError("Entry floor must be above the stop and at or below entry")
         if entry_type == "pullback" and floor is None:
             raise ValueError("A pullback needs the lower bound of its entry range")
-    return dict(signal=bar.time, stop=stop, entry=entry, target=target,
-                entry_type=entry_type, entry_floor=floor)
+    order = dict(signal=bar.time, stop=stop, entry=entry, target=target,
+                 entry_type=entry_type, entry_floor=floor)
+    reward_r = row.get("confirmed_reward_r")
+    if reward_r not in (None, ""):
+        if str(reward_r) != str(REWARD_R) or entry is None or target != profit_target(entry, stop):
+            raise ValueError("A fixed-R bracket needs a 2R target above its planned entry")
+        order["reward_r"] = REWARD_R
+    return order
 
 
 def entry_on_bar(order, bar):
@@ -85,9 +93,14 @@ def filled_position(order, bar, fill, equity, cash):
     qty = min(int(equity * Decimal(".01") / distance), int(cash / fill)) if distance > 0 else 0
     if qty <= 0:
         return None
+    # The stop remains at the setup low. Reprice a generated bracket at the
+    # actual fill; previously recorded price-only brackets keep their explicit target.
+    target = order["target"]
+    if order.get("reward_r") == REWARD_R or target is None:
+        target = profit_target(fill, order["stop"])
     return dict(signal=order["signal"], entry_time=bar.time, entry=fill,
                 entry_type=order["entry_type"], planned_entry=order["entry"],
-                stop=order["stop"], target=order["target"] or fill + 2 * distance, qty=qty)
+                stop=order["stop"], target=target, qty=qty)
 
 
 def closed_trade(position, bar, exit_price, reason):
@@ -153,19 +166,30 @@ def replay(rows, min_hold=None):
                 win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
 
 
-def replay_csv(source):
+def replay_csv(source, *, symbol=None, selection=None):
     reader = csv.DictReader(source)
     if not {"time", "open", "high", "low", "close"}.issubset(reader.fieldnames or ()):
         raise ValueError("CSV needs time, open, high, low and close columns")
     if "confirmed_stop" in reader.fieldnames:
         return replay(reader)
-    annotated, signals = scan(reader)
-    return dict(**replay(annotated), strategy=STRATEGY, signal_evidence=signals)
+    rows = list(reader)
+    tickers = {row["symbol"].strip().upper() for row in rows if row.get("symbol", "").strip()}
+    if symbol:
+        tickers.add(symbol.strip().upper())
+    if len(tickers) > 1:
+        raise ValueError("Single-stock replay needs one consistent symbol")
+    symbol = next(iter(tickers), None)
+    if symbol is None and getattr(source, "name", None):
+        symbol = Path(source.name).stem.upper()
+    selection = selection or configured_selection()
+    annotated, signals = selection.scan(rows, symbol)
+    return dict(**replay(annotated), strategy=selection.version, signal_status=selection.status, signal_evidence=signals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_file")
+    parser.add_argument("--symbol", help="Ticker for raw bars (defaults to the CSV filename stem)")
     args = parser.parse_args()
     with open(args.csv_file, newline="", encoding="utf-8-sig") as source:
-        print(json.dumps(replay_csv(source), indent=2, default=str))
+        print(json.dumps(replay_csv(source, symbol=args.symbol), indent=2, default=str))

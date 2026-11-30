@@ -1,5 +1,6 @@
 __pycache__/
 market.sqlite3*
+dr1_policy.json
 .venv/
 ibkr.local.json
 alpaca.local.json
