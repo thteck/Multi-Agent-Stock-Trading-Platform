@@ -11,9 +11,9 @@ import alpaca
 import alpaca_execution as broker
 import execution
 from dashboard import FIXTURE
-from dr1 import STRATEGY
+from weekly import STRATEGY
 from market_scan import evaluate
-from signal_selection import configured_selection
+from signal_selection import market_selection
 
 
 class ExecutionTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class ExecutionTests(unittest.TestCase):
         stamp = int(datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc).timestamp())
         bars = [[stamp-(6-i)*86400, lo, hi, op, cl, 200000] for i,(op,hi,lo,cl) in enumerate(FIXTURE[:7])]
         _, _, raw = evaluate(bars, stamp + 86400)
-        self.signal = dict(json.loads(raw), liquidity_sessions=20, average_dollar_volume=20_000_000)
+        self.signal = dict(json.loads(raw), strategy=STRATEGY, liquidity_sessions=20, average_dollar_volume=20_000_000)
         self.db.execute('INSERT INTO daily_market_scan VALUES (?,?,?,?,?,?,?,?,?)',
                         ('TEST',stamp,json.dumps(self.signal),3e9,104,self.now.timestamp(),STRATEGY,'match',self.now.timestamp()))
         self.db.commit()
@@ -89,6 +89,12 @@ class ExecutionTests(unittest.TestCase):
         execution.execute_pending(self.db)
         self.account['trading_blocked'] = True
         self.assertIn('not active',execution.execute_pending(self.db))
+        self.submit.assert_not_called()
+
+    def test_old_daily_confirmation_cannot_be_submitted_as_a_weekly_setup(self):
+        old = dict(self.signal, strategy='dr1-daily-v6')
+        self.db.execute('UPDATE daily_market_scan SET evidence=?', (json.dumps(old),))
+        execution.execute_pending(self.db)
         self.submit.assert_not_called()
 
     def test_lost_journal_recovers_existing_broker_order_without_post(self):
@@ -180,7 +186,7 @@ class TransportAndFeedTests(unittest.TestCase):
 
     def test_default_selection_no_longer_requires_rl(self):
         with patch.dict('os.environ',{},clear=True):
-            self.assertEqual(configured_selection().version,STRATEGY)
+            self.assertEqual(market_selection().version,STRATEGY)
 
     def test_intraday_open_is_read_from_bars_and_stale_quotes_are_rejected(self):
         now=1800000000

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dashboard import FIXTURE, scanner_page
-from dr1 import STRATEGY
+from weekly import STRATEGY
 from market_scan import evaluate, screen_limits
 import time
 from signal_chart import signal_detail
@@ -20,7 +20,7 @@ class SignalDashboardTests(unittest.TestCase):
                      for i, (opening, high, low, close) in enumerate(FIXTURE[:7])]
         state, self.stamp, payload = evaluate(self.bars, 7*86400)
         self.assertEqual(state, "match")
-        self.evidence = json.loads(payload)
+        self.evidence = dict(json.loads(payload), strategy=STRATEGY)
 
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])

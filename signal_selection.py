@@ -10,6 +10,7 @@ from pathlib import Path
 
 from dr1 import STRATEGY, scan
 from signal_policy import SignalPolicy
+from weekly import STRATEGY as WEEKLY_STRATEGY
 
 
 BLOCK_SESSIONS = 20
@@ -84,6 +85,8 @@ class SignalSelection:
     price_floor: Decimal = Decimal(0)
 
     def apply(self, annotated, candidates, symbol):
+        if self.version == WEEKLY_STRATEGY:
+            return annotated, [dict(s, strategy=self.version) for s in candidates]
         if self.version == STRATEGY:
             return annotated, candidates
         selected = []
@@ -102,6 +105,14 @@ class SignalSelection:
 
 
 RULES = SignalSelection(STRATEGY, "DR1 rules active. Reinforcement learning is disabled.")
+
+
+def market_selection():
+    selection = configured_selection()
+    if selection == RULES:
+        return SignalSelection(WEEKLY_STRATEGY, "")
+    return SignalSelection(WEEKLY_STRATEGY + "-inactive",
+                           "Weekly signals require rules mode. The daily RL policy is incompatible.")
 
 
 def configured_selection():

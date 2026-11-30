@@ -115,12 +115,12 @@ class DeployedSignalTests(unittest.TestCase):
             db.execute("INSERT INTO daily_market_scan VALUES (?,?,?,?,?,?,?,?)",
                        ("GOOD", stamp, evidence, state, 3e9, 104, now, configured_selection().version))
         with patch("dashboard.DB", database), patch("dashboard.time.time", return_value=now):
-            self.assertIn('data-symbol="GOOD"', scanner_page())
+            self.assertNotIn('data-symbol="GOOD"', scanner_page())
             # A different artifact signature invalidates a previously published shortlist immediately.
             replacement = dict(self.report, validation=dict(self.report["validation"], symbols=["LOSS"]))
             export(replacement, self.model)
             self.assertNotIn('data-symbol="GOOD"', scanner_page("GOOD"))
             self.model.write_text("[]", encoding="utf-8")
             page = scanner_page("GOOD")
-            self.assertIn("failed validation", page)
+            self.assertIn("daily RL policy is incompatible", page)
             self.assertNotIn('data-symbol="GOOD"', page)

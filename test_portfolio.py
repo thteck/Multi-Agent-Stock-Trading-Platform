@@ -101,11 +101,11 @@ class SharedAccountTests(unittest.TestCase):
     def poll_market(self, n, listed=True, *, day=None, screener_error=None):
         quotes = dict(zip(("open", "high", "low", "close"), zip(*FIXTURE[:n])), volume=[100]*n)
         data = dict(meta=dict(symbol="ORCL", instrumentType="EQUITY", currency="USD"),
-                    timestamp=[i*86400 for i in range(n)], indicators={"quote": [quotes]})
+                    timestamp=[(1+i*7)*86400 for i in range(n)], indicators={"quote": [quotes]})
         with (patch("market_scan.universe", side_effect=screener_error, return_value={"ORCL"} if listed else set()),
               patch("market_scan.stock_fundamentals", return_value={"ORCL": (3e9, 104)} if listed else {}),
               patch("market_scan.read_url", return_value=json.dumps({"chart": {"result": [data]}})),
-              patch("market_scan.time.time", return_value=(n if day is None else day)*86400), patch("market_scan.time.sleep")):
+              patch("market_scan.time.time", return_value=(2+(n-1)*7+(0 if day is None else day-n))*86400), patch("market_scan.time.sleep")):
             self.assertEqual(scan_market(self.db, once=True), 0)
         return load_account(self.db)
 

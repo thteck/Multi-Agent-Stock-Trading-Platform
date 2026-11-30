@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, screen_params, scanner_lock
 from dashboard import FIXTURE, scanner_page
-from dr1 import STRATEGY, scan
+from dr1 import scan
+from weekly import STRATEGY
 from signal_chart import signal_detail
 
 
@@ -41,14 +42,14 @@ class ScanTests(unittest.TestCase):
             requested.append(symbol)
             quotes = dict(zip(("open", "high", "low", "close"), zip(*FIXTURE[:7])), volume=[1000000]*7)
             chart = dict(meta=dict(symbol=symbol, instrumentType="EQUITY", currency="USD"),
-                         timestamp=[i*86400 for i in range(7)], indicators={"quote": [quotes]})
+                         timestamp=[(1+i*7)*86400 for i in range(7)], indicators={"quote": [quotes]})
             return json.dumps({"chart": {"result": [chart]}})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"market.sqlite3"
             with (patch("market_scan.universe", return_value=symbols),
                   patch("market_scan.stock_fundamentals", return_value={s:(3e9,104) for s in symbols}),
                   patch("market_scan.read_url", side_effect=feed),
-                  patch("market_scan.time.time", return_value=7*86400), patch("market_scan.time.sleep")):
+                  patch("market_scan.time.time", return_value=44*86400), patch("market_scan.time.sleep")):
                 self.assertEqual(run_market(path, once=True), 0)
             self.assertCountEqual(requested, symbols)
             with closing(sqlite3.connect(path)) as db:
@@ -179,7 +180,7 @@ class ScanTests(unittest.TestCase):
         columns = list(zip(*bars))
         quotes = dict(zip(("open","high","low","close"), columns), volume=[100] * len(bars))
         chart = dict(meta=dict(symbol="AAPL", instrumentType="EQUITY", currency="USD"),
-                     timestamp=[i*86400 for i in range(len(bars))], indicators={"quote": [quotes]})
+                     timestamp=[(1+i*7)*86400 for i in range(len(bars))], indicators={"quote": [quotes]})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"market.sqlite3"
             with closing(sqlite3.connect(path)) as db, db:
@@ -189,12 +190,12 @@ class ScanTests(unittest.TestCase):
             with (patch("market_scan.universe", return_value={"AAPL"}),
                   patch("market_scan.stock_fundamentals", return_value={"AAPL": (3e9, 114)}),
                   patch("market_scan.read_url", return_value=json.dumps({"chart":{"result":[chart]}})),
-                  patch("market_scan.time.sleep"), patch("dashboard.DB", path)):
+                  patch("market_scan.time.time", return_value=65*86400), patch("market_scan.time.sleep"), patch("dashboard.DB", path)):
                 self.assertEqual(run_market(path, once=True), 0)
                 page = scanner_page("AAPL")
             self.assertIn("Sell · target", page)
             self.assertIn("following a $103.33 buy", page)
-            self.assertIn("Buy fill 08 Jan 1970 at $103.33", page)
-            self.assertIn("Sell fill 10 Jan 1970 at $109.99", page)
+            self.assertIn("Buy fill 20 Feb 1970 at $103.33", page)
+            self.assertIn("Sell fill 06 Mar 1970 at $109.99", page)
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute("SELECT state,strategy FROM daily_market_scan").fetchone(), ("match", STRATEGY))

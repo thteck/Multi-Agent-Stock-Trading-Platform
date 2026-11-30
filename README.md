@@ -2,7 +2,9 @@
 
 ## Swing-trading policy
 
-The daily long DR1 setup requires a sideways base and a majority flush below an intact swing low (LP). A daily candle at the lowest price of the setup must close strictly below the LP. A later bullish execution formation must close back at or above the LP to confirm. At confirmation the scanner uses the course's entry range and risk worksheet to record a buy, protective stop and target on a US$0.01 paper tick.
+The market scanner and stock chart use the last 52 completed trading weeks. Each candle uses the first open, highest high, lowest low and final close, dated at the last trading session of the week. The week becomes eligible on Saturday UTC. Daily prices still supply the 20-session liquidity check and account marks. A weekly confirmation can generate an Alpaca paper entry during the next regular trading session.
+
+The weekly long DR1 setup requires a sideways base and a majority flush below an intact swing low (LP). A weekly candle at the lowest price of the setup must close strictly below the LP. A later bullish execution formation must close back at or above the LP to confirm. At confirmation the scanner uses the course's entry range and risk worksheet to record a buy, protective stop and target on a US$0.01 paper tick.
 
 | Order | Exact paper rule |
 |---|---|
@@ -14,7 +16,7 @@ In the synthetic walkthrough, the LP is $101.00. The setup-low candle trades dow
 
 ## Reinforcement learning and validation
 
-The scanner now defaults to DR1 rules; reinforcement learning is disabled. The optional offline contextual bandit can still be selected with `DR1_SIGNAL_MODE=rl`. It estimates the average after-cost reward for submitting a plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
+The scanner now defaults to DR1 rules; reinforcement learning is disabled. The legacy daily offline evaluator supports `DR1_SIGNAL_MODE=rl`. Selecting that mode pauses the weekly market strategy because its policy was trained on daily candles. It estimates the average after-cost reward for submitting a plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
 
 To train and test against prices fetched directly from Yahoo, choose a fixed list or sample the latest saved stock screen.
 
@@ -29,7 +31,7 @@ The first 60% of shared market sessions train the policy. The final 40% test the
 
 Policy export requires at least 200 held-out sessions, 50 closed policy trades, and exits in eight distinct 20-session blocks. A paired 20-session block bootstrap keeps stocks on the same dates together. Both the one-sided 95% lower bound on net R per fill and the lower bound on extra net R per candidate versus unfiltered DR1 must be positive. A failed export returns exit code 1 and preserves any existing file. Repeatedly tuning against this holdout would invalidate the confidence estimates.
 
-In optional RL mode, the scanner reads `dr1_policy.json` or the path in `DR1_RL_MODEL`. A validated policy can emit plans only for its evaluated symbols after the validation period. Without a passing policy, RL mode pauses new signals and continues tracking previously recorded paper orders. Rules mode needs no policy file. The synthetic walkthrough always uses the rules.
+For legacy daily research, the evaluator can use the saved policy. The daily selection module reads `dr1_policy.json` or the path in `DR1_RL_MODEL`. A validated policy can emit plans only for its evaluated symbols after the validation period. Without a passing policy, RL mode pauses new signals and continues tracking previously recorded paper orders. Rules mode needs no policy file. The synthetic walkthrough always uses the rules.
 
 **Observed on 30 November 2026.** The 64-stock sample from the 23 November stock screen produced 319 settled training setups and 368 held-out candidates from 24 February 2016 through 27 November 2026. The policy closed 18 trades with +0.086R per fill after costs. Its one-sided 95% lower bound was −0.515R. Unfiltered DR1 closed 226 trades and had two marked open positions, averaging +0.078R per fill. Applying the filter reduced total net R by 0.044R per candidate. The policy failed validation. This retrospective sample uses the constituents of a later screen and split-adjusted prices, so its results are conditional on that universe and price history.
 
@@ -43,7 +45,7 @@ If Nasdaq fundamentals are unavailable, the worker requests Yahoo quotes for eve
 
 Run `python monitor.py` and `python dashboard.py` in separate terminals, then open http://127.0.0.1:8765/. The dashboard fetches the selected stock’s latest regular-session USD price from Yahoo every minute. With an empty shortlist it shows AAPL, MSFT and NVDA. Each quote carries the provider’s observation time, including after the market closes. When a request fails, the dashboard can display the worker’s timestamped saved observation.
 
-The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and screens all supported USD equities against the market-cap and price filters. It requests two years of daily history for indicator warm-up, using four concurrent requests with one database writer. Each stock is checked at most once per 15 minutes; HTTP 429 responses trigger a one-minute backoff. A symbol appears when the latest completed session confirms an accepted setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy or policy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and polling can leave opportunities between checks. An OS lock prevents a second market scanner from starting against the same database.
+The worker refreshes the Nasdaq-listed and other exchange-listed directories daily, excludes test issues and ETFs, and screens all supported USD equities against the market-cap and price filters. It fetches daily history in four concurrent requests and builds the latest 52 completed weekly candles before running DR1. Each stock is checked at most once per 15 minutes; HTTP 429 responses trigger a one-minute backoff. A symbol appears when the latest completed week confirms an accepted setup, fills a paper buy or closes a paper trade. Each event links to its original setup. After a strategy or policy update, the worker rechecks older results before the dashboard counts them as current. Feed latency and polling can leave opportunities between checks. An OS lock prevents a second market scanner from starting against the same database.
 
 Run from the repository root with Python 3.11 or newer. The core uses the standard library.
 
@@ -83,4 +85,4 @@ The optional **IBKR paper** page at `/ibkr` reads account balances, positions an
 
 The local simulator starts with US$100,000 shared across all symbols; this is independent of the balance returned by Alpaca. Each simulated buy risks up to 1% of the previous session's marked equity, capped by available cash. When several buys trigger in one session, the earliest placed order has priority, with ticker order breaking ties. Sale proceeds become available for new buys the following session. The first market scan rebuilds the available post-reset window when a reset exists. A fresh scanner without a reset admits new orders starting on the latest completed session.
 
-Saved plans and daily prices survive scanner restarts and quiet sessions. A gap longer than seven calendar days leaves an outstanding order or position at its last verified state until the missing prices are recovered. The optional individual-stock report uses the latest 300 candles. Independent agreement with course-labeled charts and out-of-sample profitability remain unverified.
+Saved plans and daily prices survive scanner restarts and quiet sessions. A gap longer than seven calendar days leaves an outstanding order or position at its last verified state until the missing prices are recovered. The individual-stock report groups its stored daily history into the same 52-week window. Independent agreement with course-labeled charts and out-of-sample profitability remain unverified.

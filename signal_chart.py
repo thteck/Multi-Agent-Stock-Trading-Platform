@@ -4,6 +4,7 @@ from decimal import Decimal
 from html import escape
 from dr1 import REWARD_R, STRATEGY, profit_target
 from market_scan import primary_event
+from weekly import STRATEGY as WEEKLY_STRATEGY
 
 
 def session_date(stamp):
@@ -28,7 +29,7 @@ def entry_label(entry_type):
 
 def signal_detail(symbol, stamp, evidence):
     symbol = escape(symbol)
-    if evidence.get("strategy") != STRATEGY:
+    if evidence.get("strategy") not in (STRATEGY, WEEKLY_STRATEGY):
         return f"<section><h2>{symbol}</h2><p>Awaiting evaluation under the current DR1 rules.</p></section>"
     close, lp, entry, stop, target = (Decimal(evidence[k]) for k in ("close", "support", "entry", "stop", "target"))
     bars = evidence.get("candles", [])
@@ -44,7 +45,8 @@ def signal_detail(symbol, stamp, evidence):
     elif event["kind"] == "buy":
         fills = [("Buy", stamp, Decimal(event["price"]))]
     if pivot is not None and bars[-1][0] == evidence["time"]:
-        plot = candlesticks(bars + evidence["following_candles"], levels, pivot, len(bars)-1, fills)
+        interval = "Weekly" if evidence["strategy"] == WEEKLY_STRATEGY else "Daily"
+        plot = candlesticks(bars + evidence["following_candles"], levels, pivot, len(bars)-1, fills, interval)
     else:
         plot = '<p class="chart-empty">Waiting for this signal’s daily candle snapshot.</p>'
     activity = []
@@ -76,7 +78,7 @@ def signal_detail(symbol, stamp, evidence):
         terms = (f"The buy triggers one cent above the formation high. An open above the trigger cancels "
                  f"the order. The sell target is {REWARD_R} times the initial risk above entry.")
     return f"""<section class="chart-card"><div class="chart-head"><div><h2>{symbol}</h2>
-    <p>Single-stock strategy replay for {session_date(stamp)}</p></div>
+    <p>{'1 year · Weekly candles' if evidence['strategy'] == WEEKLY_STRATEGY else 'Daily candles'} · Through {session_date(stamp)}</p></div>
     <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
     <ul class="signal-events">{''.join(activity)}</ul>
     <p>{escape(evidence['confirmation'])} confirmed {session_date(evidence['time'])} · chart through {session_date(stamp)}</p>
@@ -98,7 +100,7 @@ def signal_detail(symbol, stamp, evidence):
     The sell stop is one cent below the setup low of ${price(Decimal(evidence['swing_low']))}.</p></details></section>"""
 
 
-def candlesticks(bars, levels, pivot, confirmation=None, fills=()):
+def candlesticks(bars, levels, pivot, confirmation=None, fills=(), interval="Daily"):
     if confirmation is None:
         confirmation = len(bars)-1
     left, right, top, bottom = 54, 520, 22, 250
@@ -111,7 +113,7 @@ def candlesticks(bars, levels, pivot, confirmation=None, fills=()):
         return bottom - (float(value)-low)/(high-low)*(bottom-top)
 
     dx = (right-left)/len(bars)
-    chart = ['<svg class="candles" viewBox="0 0 684 286" role="img" aria-label="Daily candlesticks with signal and trade levels">']
+    chart = [f'<svg class="candles" viewBox="0 0 684 286" role="img" aria-label="{interval} candlesticks with signal and trade levels">']
     for i in range(5):
         val = low+(high-low)*i/4
         h = y(val)

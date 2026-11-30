@@ -11,7 +11,13 @@ The orchestrator runs one scan, one simulation and one report per request. The s
 
 Communication for strategy replay is synchronous. A list of time/price dictionaries becomes annotated rows and signal evidence, then a portfolio dictionary, then a textual report with its underlying ledger. Symbol and candle time link each simulated order to its fills. SQLite retains local replay plans and observed prices. Explicit simulation requests reconstruct pending orders, holdings and closed trades across symbols. The main account pages instead retrieve Alpaca balances, positions, orders and execution history directly; they do not use the replay ledger or its performance reports. No conversational memory or recursive planning is required for the two replay intents.
 
+## Market strategy timeframe
+
+The market scanner and selected-stock chart use up to 52 completed weekly candles. A five-bar base spans five weeks. The two- or three-bar confirmation deadline is measured in weeks. The chart labels candles with their final trading session, including holiday-shortened weeks. Simulated chart fills reflect weekly OHLC observations. The paper broker checks the first regular session of the following week and sizes orders using daily liquidity and current prices.
+
 ## Daily DR1 rules
+
+The examples below describe the historical daily research and synthetic walkthrough.
 
 | Decision | Implementation | Course reference |
 |---|---|---|

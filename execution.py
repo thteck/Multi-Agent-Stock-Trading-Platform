@@ -8,9 +8,9 @@ from decimal import Decimal, InvalidOperation
 
 import alpaca
 import alpaca_execution as broker
-from dr1 import STRATEGY
+from weekly import STRATEGY, monday
 from monitor import chart_url, parse_quote, stock_chart, stock_bars
-from signal_selection import configured_selection, session_date
+from signal_selection import market_selection, session_date
 
 
 MIN_DOLLAR_VOLUME = 10_000_000
@@ -216,7 +216,7 @@ def _execute_pending(db, lease):
         return "Paper account is not active for trading."
     if not market_clock["is_open"]:
         return "Paper execution enabled; waiting for the next regular market session."
-    selection = configured_selection()
+    selection = market_selection()
     if selection.version != STRATEGY:
         return "Paper execution requires DR1 rules mode."
     days = broker.calendar(keys, (now.date() - timedelta(days=14)).isoformat(), session_day)
@@ -231,7 +231,8 @@ def _execute_pending(db, lease):
     for symbol, stamp, raw in candidates:
         renew_lease(db, lease)
         signal = json.loads(raw)
-        if session_date(stamp).isoformat() != previous or signal.get("time") != stamp:
+        if (session_date(stamp).isoformat() != previous or signal.get("time") != stamp
+                or monday(stamp) != monday(now.timestamp()) - 7 or signal.get("strategy") != STRATEGY):
             continue
         setup = next((e for e in signal.get("events", []) if e.get("kind") == "setup"
                       and e.get("signal_time") == stamp), None)

@@ -11,7 +11,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.parse import urlencode
 from agents import analyse, run
-from signal_selection import RULES, configured_selection
+from signal_selection import RULES, configured_selection, market_selection
+from weekly import completed_weeks
 from benchmark import benchmark_chart
 from planner import choose_report
 from monitor import WATCHLIST
@@ -138,9 +139,11 @@ def candles(source, symbol=None):
     with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
         records = db.execute(query, (symbol,)).fetchall()[::-1]
     records = continuous_tail(records)
-    if not records:
-        raise ValueError("No stock candles. Start the collector for this symbol.")
-    return symbol, records
+    daily = [(t,lo,hi,op,cl,0) for t,op,hi,lo,cl in records]
+    weeks = completed_weeks(daily, time.time())
+    if not weeks:
+        raise ValueError("No completed weekly candles in the past year for this symbol.")
+    return symbol + " · 1 year · Weekly candles", [(t,op,hi,lo,cl) for t,lo,hi,op,cl,_ in weeks]
 
 
 def account_start():
@@ -162,7 +165,7 @@ def page(source, question, symbol=None):
     route = "explicit report selection"
     if question not in ("performance", "exposure"):
         question, route = choose_report(question)
-    selection = RULES if source == "demo" else configured_selection()
+    selection = RULES if source == "demo" else market_selection()
     result = run(rows, question, account_start() if source == "live" else None, symbol=symbol, selection=selection)
     result["routing"] = route
     evidence = html.escape(json.dumps(result, indent=2, default=str))
@@ -295,12 +298,12 @@ def layout(title, body, *, simulation=False):
 
 
 def selection_notice(selection):
-    return "" if selection.version == RULES.version else f"<p>{html.escape(selection.status)}</p>"
+    return "" if selection.version == RULES.version or not selection.status else f"<p>{html.escape(selection.status)}</p>"
 
 
 def scanner_page(selected=None):
     now = int(time.time())
-    selection = configured_selection()
+    selection = market_selection()
     params = screen_params(now)
     cap_floor, price_floor, fresh_since = params
     screen_note = ""
@@ -334,7 +337,7 @@ def scanner_page(selected=None):
             elif "screened_at" in columns:
                 counts["queued"] = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", params).fetchone()[0]
     total = sum(counts.values())
-    fresh = sum(now-bar < 4*86400 for _,bar,_,_ in matches)
+    fresh = sum(now-bar < 7*86400 for _,bar,_,_ in matches)
     by_symbol = {s: (t,json.loads(data),cap) for s,t,data,cap in matches}
     missing_selection = selected is not None and selected not in by_symbol
     if selected not in by_symbol and matches:
@@ -382,13 +385,13 @@ def scanner_page(selected=None):
                     f"{listed-complete:,} without supported equity fundamentals.</p>")
     health_note = f"<p>{' · '.join(health)}</p>" if health else ""
     return layout("Market signals", f"""{screen_note}{selection_notice(selection)}{health_note}<div class="signal-workspace">
-    <section class="signal-list"><h2>Daily DR1 signals <span>{len(items)}</span></h2>
+    <section class="signal-list"><h2>Weekly DR1 signals <span>{len(items)}</span></h2>
     <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{quote_panel([selected] if selected in by_symbol else WATCHLIST)}{detail}</div></div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
     {coverage}
     <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
-    {fresh} symbols with activity within four calendar days. Each setup requires a sideways base and a majority flush.
+    {fresh} symbols with activity within the past week. Each setup requires a sideways base and a majority flush.
     The candle at the setup low must close below the LP. A later bullish formation must close back at or above the LP.</p></details>
     {execution_panel}
     {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")

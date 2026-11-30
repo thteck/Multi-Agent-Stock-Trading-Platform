@@ -18,7 +18,8 @@ from urllib.request import Request, urlopen
 from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, scan
 from paper import replay
 from portfolio import initialise_account, record_sessions, reset_time
-from signal_selection import configured_selection, retain_orders
+from signal_selection import configured_selection, market_selection, retain_orders
+from weekly import completed_weeks, monday, price_rows, DAY, STRATEGY as WEEKLY_STRATEGY
 from market_fundamentals import yahoo_fundamentals
 
 
@@ -187,7 +188,7 @@ def latest_event(quiet_state, latest, annotated, matches):
     # Keep the original confirmation snapshot even when today's event is a later exit.
     pivot = next(i for i, b in enumerate(annotated) if b["time"] == evidence["lp_time"])
     end = next(i for i, b in enumerate(annotated) if b["time"] == signal_time) + 1
-    chart_start = max(0, min(pivot-1, end-30))
+    chart_start = 0 if evidence["strategy"] == WEEKLY_STRATEGY else max(0, min(pivot-1, end-30))
     chart_bars = [
         [r["time"], *(float(r[k]) for k in ("low", "high", "open", "close"))]
         for r in annotated[chart_start:]
@@ -255,7 +256,7 @@ def _scan_market(db, once, submit_paper, pool):
     while True:
         now = int(time.time())
         worker_status(db, heartbeat=now)
-        selection = configured_selection()
+        selection = market_selection()
         if now-refreshed >= 86400:
             try:
                 symbols = universe()
@@ -324,9 +325,27 @@ def inspect_symbol(row, selection):
         payload = json.loads(read_url(url))
         quote = parse_quote(payload, symbol)
         bars = stock_bars(payload, symbol)
-        quiet_state, bar, observed, matches = scan_sessions(bars, time.time(), screen_limits()[1],
-                                                           symbol=symbol, selection=selection)
-        state, bar, evidence = latest_event(quiet_state, bar, observed, matches if eligible else [])
+        now = time.time()
+        daily = continuous_tail(sorted((b for b in bars if b[0] // DAY < now // DAY), key=lambda b: b[0]))
+        weeks = completed_weeks(daily, now)
+        weekly, matches = selection.scan(price_rows(weeks), symbol)
+        floor = Decimal(str(screen_limits()[1]))
+        matches = [s for s in matches if Decimal(s["close"]) >= floor]
+        retain_orders(weekly, matches)
+        bar = weeks[-1][0] if weeks else None
+        current_week = bar is not None and monday(bar) == monday(now + 2*DAY) - 7
+        state = "insufficient" if len(weeks) < BASE_BARS + 2 else "clear"
+        if current_week:
+            state, bar, evidence = latest_event(state, bar, weekly, matches if eligible else [])
+        else:
+            state, evidence = "insufficient", None
+        # Preserve daily prices for the shared account, with new instructions only
+        # on the final trading session of a confirmed week.
+        plans = {r["time"]: {k:v for k,v in r.items() if k.startswith("confirmed_")}
+                 for r in weekly if r["confirmed_entry"]}
+        observed = price_rows(daily)
+        for row in observed:
+            row.update(plans.get(row["time"], {}))
         if evidence:
             payload = json.loads(evidence)
             completed = sorted((b for b in bars if b[0] <= bar), key=lambda b: b[0])[-20:]
@@ -354,14 +373,15 @@ def save_scan(db, row, result, selection):
         through, screened_at, still_eligible = previous
         record_quote(db, quote)
         db.execute("UPDATE daily_market_scan SET checked=? WHERE symbol=?", (checked_at, symbol))
-        if bar is not None:
+        if observed:
+            account_stamp = observed[-1]["time"]
             since = reset_time(db)
             # Rebuild post-reset once; a fresh account starts at the latest completed session.
-            orders_from = through + 1 if through is not None else (since or bar)
+            orders_from = through + 1 if through is not None else (since or bar or account_stamp)
             record_sessions(db, symbol, observed, since, allow_orders=bool(eligible and still_eligible), orders_from=orders_from)
-            if through is not None and bar < through:
+            if through is not None and account_stamp < through and version == selection.version:
                 return
-            db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (bar, symbol))
+            db.execute("UPDATE daily_market_scan SET account_bar=? WHERE symbol=?", (max(account_stamp, through or 0), symbol))
         # Account-only polls during an outage cannot replace the saved shortlist.
         if version != selection.version or screened_at is None or screened_at >= params[2]:
             db.execute("UPDATE daily_market_scan SET state=?,bar=?,evidence=?,strategy=? WHERE symbol=?",
