@@ -20,6 +20,7 @@ from paper import STARTING_CASH
 from portfolio import load_account
 from ibkr_dashboard import ibkr_overview
 from alpaca_dashboard import alpaca_overview
+from journal_view import EXIT_REASONS, replay_journal, trade_date
 from signal_chart import entry_label, event_label, price, session_date, signal_detail
 from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
 
@@ -73,10 +74,6 @@ def pending_text(ledger):
             f'Sell stop ${price(order["stop"])} · Sell target ${price(order["target"])}.')
 
 
-def trade_date(stamp):
-    return datetime.fromtimestamp(stamp, timezone.utc).date().isoformat() if isinstance(stamp, int) else stamp[:10]
-
-
 def order_table(orders):
     if not orders:
         return "<article><h2>Pending orders</h2><p>No paper orders are awaiting a fill.</p></article>"
@@ -111,15 +108,13 @@ def portfolio_panel(ledger, symbol=None, include_history=True):
 
 
 def trade_history(history, title="Trade history", *, show_symbol=False):
-    reasons = {"target": "Take profit (TP)", "stop": "Stop loss (SL)",
-               "gap target": "Take profit (gap)", "gap stop": "Stop loss (gap)"}
     symbol_heading = "<th>Symbol</th>" if show_symbol else ""
     rows = []
     for t in reversed(history):
         symbol_cell = f'<td>{html.escape(t["symbol"])}</td>' if show_symbol else ""
         rows.append(f'<tr>{symbol_cell}<td>{trade_date(t["signal"])}</td><td>{trade_date(t["entry_time"])}</td>'
                     f'<td>{trade_date(t["exit_time"])}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td>'
-                    f'<td>{t["entry"]:,.2f}</td><td>{t["exit"]:,.2f}</td><td>{reasons[t["reason"]]}</td>'
+                    f'<td>{t["entry"]:,.2f}</td><td>{t["exit"]:,.2f}</td><td>{EXIT_REASONS[t["reason"]]}</td>'
                     f'<td>{t["pnl"]:+,.2f}</td><td>{t["realised_r"]:+.2f}R</td></tr>')
     table = (f"<table><caption>Latest exits first · prices and P&L in USD</caption>"
              f"<tr>{symbol_heading}<th>Placed</th><th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
@@ -227,13 +222,7 @@ def simulation_overview(section="/trades", question=None):
         orders = sorted(ledger["pending"].items(), key=lambda item: (-item[1]["signal"], item[0]))
         return order_table(orders)
     if section == "/history":
-        history = ledger["history"]
-        pnl = sum(t["pnl"] for t in history)
-        win = f'{ledger["win_rate_pct"]:.1f}%' if history else "-"
-        return (f"<dl><div><dt>Closed trades</dt><dd>{len(history)}</dd></div>"
-                f"<div><dt>Realised P&amp;L</dt><dd>${pnl:,.2f}</dd></div>"
-                f"<div><dt>Win rate</dt><dd>{win}</dd></div></dl>"
-                + trade_history(history, "Paper trade history", show_symbol=True))
+        return replay_journal(ledger)
     change = ledger["equity"] - STARTING_CASH
     cls = "positive" if change >= 0 else "negative"
     summary = f"""<h2>Paper account value</h2><strong class="value">${ledger['equity']:,.2f}</strong>
@@ -290,11 +279,14 @@ def layout(title, body, *, simulation=False):
     elif title == "IBKR paper":
         label = "IBKR paper account"
     heading = f"Local simulation · {title}" if simulation else title
+    page_heading = (f'<div class="page-heading"><h1>{heading}</h1>'
+                    + (f'<span>{label}</span>' if label else '') + '</div>')
+    history_page = title == "Historical trades"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
     <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
-    <main><div class="page-heading"><h1>{heading}</h1>{f'<span>{label}</span>' if label else ''}</div>{body}</main></html>"""
+    <main{' class="journal-page"' if history_page else ''}>{'' if history_page else page_heading}{body}</main></html>"""
 
 
 def selection_notice(selection):

@@ -6,9 +6,13 @@ All account pages read directly from Alpaca paper trading over HTTPS. TWS and an
 |---|---|
 | `/trades` | Equity, cash, buying power and current positions |
 | `/orders` | Current orders, including partially filled orders and individual bracket legs |
-| `/history` | Executions from `FILL` account activities, plus closed orders with their broker status |
+| `/history` | Expandable journal of completed stock trades, monthly summary, statistics and P&L charts |
 
-The former `/alpaca` overview URL redirects to `/trades`. The legacy account link `/?source=live` without a symbol also retrieves Alpaca data. Execution history retains individual fills; a partial fill is not counted as a completed round-trip trade. Closed orders include filled, cancelled and other terminal statuses. These views do not invent realised P&L, win rates or stop/target reasons from the local simulator.
+The former `/alpaca` overview URL redirects to `/trades`. The legacy account link `/?source=live` without a symbol also retrieves Alpaca data.
+
+The **Trade journal** opens expanded. Its heading shows the number of closed trades on the page and the account currency. Select the heading to collapse or expand the table. The journal groups executions into completed stock trades. Partial entries and exits contribute their filled quantity and price. A trade appears once the entire position has closed and the page includes its entry and exit. The monthly summary uses the UTC exit month. Cumulative P&L adds each included trade’s result in exit order. These estimates use execution prices and exclude fees and corporate actions. A dash marks unavailable data.
+
+**Open risk** uses the distance from average entry to the protective stop, multiplied by the covered quantity, as a percentage of current account equity. A flat account shows zero. If any open position lacks a verifiable stop covering its quantity, the estimate is unavailable. Historical stop, target, commission and R fields also show a dash when executions do not identify those values. The local simulation journal can use the original replay plan to show its initial risk and realised R.
 
 Sign in to [Alpaca](https://app.alpaca.markets/account/login), select **Paper Trading**, and generate keys in the **API Keys** panel. Copy the secret when displayed. See [Alpaca's guide](https://alpaca.markets/learn/start-paper-trading).
 
@@ -23,7 +27,7 @@ The destination is fixed to `https://paper-api.alpaca.markets`. Live endpoints c
 
 The first command prints a broker snapshot or a connection error. Open [Existing trades](http://127.0.0.1:8765/trades) after starting the dashboard. Account pages refresh every minute. Successful snapshots are cached for up to 30 seconds; authentication or network failures show an unavailable state and never substitute local simulator balances.
 
-Open orders are retrieved in batches of up to 500 until complete. A safety limit of 20 batches produces an explicit error if more records remain instead of silently truncating the list. History pages retrieve up to 100 executions and 100 closed orders at a time. The independent **Older** links follow Alpaca's activity IDs and order IDs, so older records remain accessible without loading the entire account history on every refresh.
+Open orders are retrieved in batches of up to 500 until complete. A safety limit of 20 batches produces an explicit error if more records remain instead of silently truncating the list. Each journal page uses up to 100 Alpaca executions. Links inside the journal move to an older page or back to the newest one. The newest page uses current positions to reconcile quantities. The oldest page starts at zero holdings. On intermediate pages, the journal displays an empty state because holdings at either boundary are unknown.
 
 The scanner uses Yahoo/Nasdaq feeds. When Nasdaq fundamentals fail, it requests Yahoo quotes for every supported exchange listing in batches of 200, preserving full-market screening. Its chart markers describe strategy replay; the execution panel and account pages describe Alpaca orders. Local account replay is available only on the explicitly labelled `/simulation/orders`, `/simulation/trades` and `/simulation/history` pages; `/?source=demo` remains the synthetic walkthrough. The previous IBKR adapter remains accessible at `/ibkr`; ordinary account pages do not contact it. Connection setup sends no test order.
 

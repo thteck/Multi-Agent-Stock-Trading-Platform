@@ -1,5 +1,6 @@
 """Account navigation must display broker data, even if local replay data exists."""
 import unittest
+from html import unescape
 from io import BytesIO
 from unittest.mock import Mock, patch
 
@@ -47,14 +48,15 @@ class BrokerAccountRoutesTests(unittest.TestCase):
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
                 patch('alpaca_dashboard.load_history', return_value=self.history):
             for path, expected in (('/trades', 'BROKER-POSITION'),
-                                   ('/orders', 'BROKER-ORDER'), ('/history', 'BROKER-FILL'),
+                                   ('/orders', 'BROKER-ORDER'), ('/history', 'PAPER-ALPACA'),
                                    ('/?source=live', 'BROKER-POSITION')):
                 with self.subTest(path=path):
                     body = self.get(path)
                     self.assertIn(expected, body)
                     self.assertIn('Alpaca', body)
                     self.assertNotIn('Starting equity', body)
-                    self.assertNotIn('Win rate', body)
+                    if path != '/history':
+                        self.assertNotIn('Win rate', body)
 
     def test_broker_outage_never_falls_back_to_simulation(self):
         with patch('alpaca_dashboard.load_snapshot', side_effect=AlpacaError('broker unavailable')), \
@@ -66,19 +68,68 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                     self.assertNotIn('100,000', body)
                     self.assertNotIn('No open positions.', body)
 
-    def test_history_keeps_partial_executions_and_cancellations_distinct(self):
+    def test_open_journal_excludes_unmatched_fills_and_cancelled_orders(self):
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
                 patch('alpaca_dashboard.load_history', return_value=self.history):
             body = self.get('/history')
-        self.assertIn('BROKER-FILL', body)
-        self.assertIn('BROKER-CANCELLED', body)
-        self.assertIn('0.125', body)
-        self.assertIn('canceled', body.lower())
-        self.assertNotIn('Win rate', body)
-        self.assertNotIn('Realised R', body)
+        self.assertRegex(body, r'<details\b(?=[^>]*\bid="trade-journal")(?=[^>]*\bopen\b)[^>]*>\s*<summary\b')
+        for text in ('Broker activity', 'Historical trade executions', 'Closed orders',
+                     'BROKER-FILL', 'BROKER-CANCELLED'):
+            self.assertNotIn(text, body)
+        self.assertIn('<summary>Trade journal · 0 closed · USD</summary>', body)
+        self.assertIn('<summary>Monthly summary · 0 months · USD</summary>', body)
+        self.assertIn('No complete stock round trips', body)
+        self.assertNotIn('<svg class="journal-plot"', body)
 
-    def test_history_passes_independent_pagination_cursors(self):
+    def test_journal_and_charts_summarise_completed_broker_trades(self):
+        # A profitable partial entry, a loss and a flat trade close in the same month.
+        events = [('AAA', 'buy', '1', '99.00'), ('AAA', 'buy', '2', '102.00'),
+                  ('AAA', 'sell', '3', '105.00'), ('BBB', 'buy', '3', '20.40'),
+                  ('BBB', 'sell', '3', '19.50'), ('CCC', 'buy', '1', '31.20'),
+                  ('CCC', 'sell', '1', '31.20')]
+        fills, orders = [], {}
+        for index, (symbol, side, qty, price) in enumerate(events, 1):
+            order_id = f'order-{symbol}-{side}'
+            fills.append(dict(id=f'fill-{index}', activity_type='FILL', symbol=symbol, side=side,
+                              qty=qty, price=price, order_id=order_id,
+                              transaction_time=f'2026-11-{index:02d}T15:00:00Z'))
+            orders[order_id] = dict(id=order_id, asset_class='us_equity', symbol=symbol, side=side, status='filled')
+        history = dict(self.history, fills=fills[::-1], closed_orders=list(orders.values()))
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
-                patch('alpaca_dashboard.load_history', return_value=self.history) as load:
-            self.get('/history?fill_token=fill-123&order_token=11111111-1111-1111-1111-111111111111')
-        load.assert_called_once_with(fill_token='fill-123', order_token='11111111-1111-1111-1111-111111111111')
+                patch('alpaca_dashboard.load_history', return_value=history):
+            body = unescape(self.get('/history'))
+        for heading in ('Trade journal', 'Monthly summary', 'Statistics', 'Cumulative P&L', 'Monthly realised P&L'):
+            self.assertIn(heading, body)
+        for value in ('<summary>Trade journal · 3 closed · USD</summary>', '12.00', '-2.70', '9.30',
+                      '33.3%', 'Breakeven trades</dt><dd>1</dd>'):
+            self.assertIn(value, body)
+        self.assertRegex(body, r'<details\b[^>]*id="monthly-summary"[^>]*\bopen\b[^>]*>'
+                               r'<summary>Monthly summary · 1 month · USD</summary>')
+        monthly = body.split('id="monthly-summary"', 1)[1].split('</details>', 1)[0]
+        self.assertIn('<tfoot><tr><th scope="row">Total</th><td>3</td>', monthly)
+        self.assertIn('9.30', monthly)
+        self.assertIn('Nov 26 · 9.30 USD</title>', body)
+        self.assertIn('2026-11-07 · 9.30 USD</title>', body)
+
+    def test_zero_pnl_trade_has_two_finite_charts(self):
+        fill = dict(self.history['fills'][0], symbol='AAA', qty='1', price='14.00')
+        close = dict(fill, id='fill-2', side='sell', transaction_time='2026-11-28T15:01:00Z')
+        history = dict(self.history, fills=[close, fill], closed_orders=[])
+        with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
+                patch('alpaca_dashboard.load_history', return_value=history):
+            body = self.get('/history')
+        self.assertIn('Breakeven trades</dt><dd>1</dd>', body)
+        self.assertEqual(body.count('<svg class="journal-plot"'), 2)
+        self.assertIn('2026-11-28 · 0.00 USD</title>', body)
+        self.assertIn('Nov 26 · 0.00 USD</title>', body)
+        self.assertNotRegex(body.lower(), r'(?:x|y|cx|cy|height|points)="[^"]*(?:nan|inf)')
+
+    def test_journal_pages_link_to_older_and_newest_journal(self):
+        self.history.update(next_fill_token='next-fill', next_order_token='next-order')
+        with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
+                patch('alpaca_dashboard.load_history', return_value=self.history):
+            body = unescape(self.get('/history?fill_token=fill-123&order_token=previous-order'))
+        journal = body.split('id="trade-journal"', 1)[1].split('</details>', 1)[0]
+        self.assertIn('href="/history?fill_token=next-fill#trade-journal"', journal)
+        self.assertIn('href="/history#trade-journal"', journal)
+        self.assertNotIn('order_token=', journal)

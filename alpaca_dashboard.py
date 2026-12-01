@@ -5,6 +5,8 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 from alpaca import AlpacaError, load_history, load_snapshot
+from journal_view import journal
+from trade_journal import broker_journal, broker_open_risk
 
 
 def text(value):
@@ -49,10 +51,9 @@ def timestamp(value):
         return text(value)
 
 
-def table(title, records, columns, empty, caption, anchor=None):
+def table(title, records, columns, empty, caption):
     """Columns are (field, label, HTML-safe formatter)."""
-    ident = f' id="{text(anchor)}"' if anchor else ""
-    heading = f"<article{ident}><h2>{text(title)}</h2>"
+    heading = f"<article><h2>{text(title)}</h2>"
     if not records:
         return heading + f"<p>{text(empty)}</p></article>"
     headers = "".join(f"<th scope='col'>{text(label)}</th>" for _, label, _ in columns)
@@ -120,37 +121,28 @@ def orders_table(orders, currency):
                  f"All open Alpaca orders, including bracket legs. Prices and notional amounts in {currency}.")
 
 
-def history_link(label, fill_token=None, order_token=None, anchor=None):
-    params = {key: value for key, value in (("fill_token", fill_token), ("order_token", order_token)) if value}
-    url = "/history" + ("?" + urlencode(params) if params else "")
-    if anchor:
-        url += "#" + anchor
-    return f'<a href="{text(url)}">{text(label)}</a>'
-
-
-def history_body(history, currency, fill_token, order_token):
-    body = (f"<p>Activity fetched at {timestamp(history['fetched_at'])}. "
-            "Trade executions show actual broker fills, including partial fills. "
-            "They are not paired entry-and-exit trades.</p>")
-    if fill_token or order_token:
-        body += "<p>" + history_link("Newest activity") + "</p>"
-    body += table("Historical trade executions", history["fills"],
-        (("transaction_time", "Executed (UTC)", timestamp), ("symbol", "Symbol", text),
-         ("side", "Side", text), ("qty", "Filled quantity", amount), ("price", "Fill price", money),
-         ("cum_qty", "Cumulative quantity", amount), ("leaves_qty", "Remaining quantity", amount),
-         ("order_status", "Order status", text), ("order_id", "Order ID", text), ("id", "Execution ID", text)),
-        "No trade executions on this page." if fill_token else "No trade executions returned by Alpaca.",
-        f"Newest fills first. Prices in {currency}; each row is a broker execution.", "executions")
+def history_body(history, snapshot, fill_token):
+    account = snapshot["account"]
+    currency = account["currency"]
+    trades = broker_journal(history, snapshot, fill_token)
+    source = (f'Alpaca paper account {text(account.get("account_number") or account["id"])} · '
+              f'{text(account.get("status"))} · Updated {timestamp(history["fetched_at"])}')
+    if fill_token and history.get("next_fill_token"):
+        empty = "The starting position is unknown for this batch of fills, so completed trades cannot be calculated."
+    elif history["fills"]:
+        empty = "No complete stock round trips could be matched on this page."
+    else:
+        empty = "No trade executions on this page." if fill_token else "No trade executions returned by Alpaca."
+    links = []
+    if fill_token:
+        links.append('<a href="/history#trade-journal">Newest journal page</a>')
     if history.get("next_fill_token"):
-        body += "<p>" + history_link("Older executions", history["next_fill_token"], order_token, "executions") + "</p>"
-    body += table("Closed orders", history["closed_orders"],
-        ORDER_COLUMNS + (("updated_at", "Last update (UTC)", timestamp),),
-        "No closed orders on this page." if order_token else "No closed orders returned by Alpaca.",
-        "Includes filled, cancelled, expired and rejected orders. A closed order is not necessarily an executed trade.",
-        "closed-orders")
-    if history.get("next_order_token"):
-        body += "<p>" + history_link("Older closed orders", fill_token, history["next_order_token"], "closed-orders") + "</p>"
-    return body
+        query = urlencode({"fill_token": history["next_fill_token"]})
+        links.append(f'<a href="/history?{text(query)}#trade-journal">Older journal page</a>')
+    return journal(trades, currency, source, broker_open_risk(snapshot),
+                   "Totals cover stock trades opened and closed within this batch of fills, ordered by UTC exit time. "
+                   "P&L is estimated from fills before fees and corporate actions. A dash means unavailable.", empty,
+                   page_links=links)
 
 
 def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
@@ -163,14 +155,15 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
         snapshot = load_snapshot()
         history = load_history(fill_token=fill_token, order_token=order_token) if section == "/history" else None
     except AlpacaError as exc:
-        return intro + ("<section role='status'><h2>Alpaca connection unavailable</h2>"
+        heading = "<h1>Historical trades</h1>" if section == "/history" else ""
+        return heading + intro + ("<section role='status'><h2>Alpaca connection unavailable</h2>"
             f"<p>{text(exc)}</p><p>No current broker snapshot is displayed.</p></section>"
             "<article><h2>Connect Alpaca paper trading</h2><p>Check your internet connection and paper API credentials. "
             "See docs/alpaca.md for local setup. Keep credentials out of chat and source control.</p>"
             "<p>Alpaca connects directly over the internet. TWS is not required.</p></article>")
     account = snapshot["account"]
     currency = account["currency"]
-    body = intro + identity(snapshot)
+    body = "" if section == "/history" else intro + identity(snapshot)
     if account.get("trading_blocked") or account.get("account_blocked") or account.get("trade_suspended_by_user"):
         body += "<p role='status'>Alpaca reports a trading or account restriction.</p>"
     if section in ("/alpaca", "/trades"):
@@ -180,5 +173,5 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
         if snapshot.get("orders_truncated"):
             body += "<p role='status'>The broker order list is incomplete; more orders may exist in Alpaca.</p>"
     if section == "/history":
-        body += history_body(history, currency, fill_token, order_token)
+        body += history_body(history, snapshot, fill_token)
     return body
