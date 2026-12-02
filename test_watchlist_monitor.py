@@ -66,6 +66,16 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.pending, {"MSFT"})
         self.assertIn("sync", monitor.failures)
 
+    def test_rejected_ticker_does_not_starve_later_pending_additions(self):
+        monitor = self.monitor()
+        monitor.pending = {"BAD", "MSFT"}
+        with patch("watchlist_monitor.add_symbols", side_effect=AlpacaError("Unsupported stock")) as add:
+            monitor.sync(100)
+            monitor.sync(160)
+        self.assertEqual(add.call_args_list[0].args[0], ["BAD", "MSFT"])
+        self.assertEqual(add.call_args_list[1].args[0], ["MSFT", "BAD"])
+        self.assertEqual(monitor.pending, {"BAD", "MSFT"})
+
     def test_read_failure_preserves_members_but_blocks_entries(self):
         monitor = self.monitor()
         monitor.members = {"AAPL"}

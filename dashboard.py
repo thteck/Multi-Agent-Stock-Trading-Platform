@@ -9,9 +9,8 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from urllib.parse import urlencode
 from agents import analyse, run
-from signal_selection import RULES, configured_selection, market_selection
+from signal_selection import RULES, market_selection
 from weekly import completed_weeks
 from benchmark import benchmark_chart
 from planner import choose_report
@@ -21,9 +20,8 @@ from portfolio import load_account
 from ibkr_dashboard import ibkr_overview
 from alpaca_dashboard import alpaca_overview
 from journal_view import EXIT_REASONS, replay_journal, trade_date
-from signal_chart import entry_label, event_label, price, session_date, signal_detail
-from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
-from entry_policy import max_entry_gap_pct
+from signal_chart import entry_label, price
+from market_scan import continuous_tail
 
 DB = Path(__file__).with_name("market.sqlite3")
 FIXTURE = [
