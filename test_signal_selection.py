@@ -8,12 +8,12 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from dashboard import FIXTURE, scanner_page
+from dashboard import FIXTURE
 from dr1 import scan
 from evaluate_signals import evaluate, export
 from market_scan import evaluate as market_event, scan_sessions
 from paper import replay
-from signal_selection import configured_selection
+from signal_selection import configured_selection, market_selection
 
 
 # Independent synthetic episodes have a favorable pullback fill or a stopped breakout.
@@ -104,7 +104,7 @@ class DeployedSignalTests(unittest.TestCase):
                 self.assertEqual(matches, [])
                 self.assertEqual(replay(annotated)["history"], [])
 
-    def test_dashboard_hides_cached_matches_when_the_policy_is_replaced_or_fails(self):
+    def test_cached_daily_matches_cannot_activate_weekly_or_replaced_policy(self):
         export(self.report, self.model)
         bars = market_bars(PULLBACK[:7], self.cutoff + timedelta(days=1))
         now = bars[-1][0] + 86400
@@ -114,13 +114,16 @@ class DeployedSignalTests(unittest.TestCase):
             db.execute("CREATE TABLE daily_market_scan(symbol,bar,evidence,state,market_cap,last_price,screened_at,strategy)")
             db.execute("INSERT INTO daily_market_scan VALUES (?,?,?,?,?,?,?,?)",
                        ("GOOD", stamp, evidence, state, 3e9, 104, now, configured_selection().version))
-        with patch("dashboard.DB", database), patch("dashboard.time.time", return_value=now):
-            self.assertNotIn('data-symbol="GOOD"', scanner_page())
-            # A different artifact signature invalidates a previously published shortlist immediately.
+        with closing(sqlite3.connect(database)) as db:
+            def cached_matches(version):
+                return db.execute("SELECT symbol FROM daily_market_scan WHERE state='match' AND strategy=?",
+                                  (version,)).fetchall()
+            self.assertEqual(cached_matches(configured_selection().version), [("GOOD",)])
+            self.assertEqual(cached_matches(market_selection().version), [])
+            # A different artifact signature invalidates the legacy cached decision.
             replacement = dict(self.report, validation=dict(self.report["validation"], symbols=["LOSS"]))
             export(replacement, self.model)
-            self.assertNotIn('data-symbol="GOOD"', scanner_page("GOOD"))
+            self.assertEqual(cached_matches(configured_selection().version), [])
             self.model.write_text("[]", encoding="utf-8")
-            page = scanner_page("GOOD")
-            self.assertIn("daily RL policy is incompatible", page)
-            self.assertNotIn('data-symbol="GOOD"', page)
+            self.assertEqual(cached_matches(configured_selection().version), [])
+            self.assertIn("daily RL policy is incompatible", market_selection().status)

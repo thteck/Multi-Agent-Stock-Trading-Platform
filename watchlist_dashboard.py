@@ -1,0 +1,105 @@
+"""Alpaca watchlist membership with disposable, on-demand chart data."""
+import html
+import json
+import time
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlencode
+
+import alpaca
+from alpaca_watchlist import load_watchlist
+from market_scan import continuous_tail, read_url, latest_event
+from monitor import chart_url, stock_bars
+from signal_chart import candlesticks, signal_detail, session_date
+from signal_selection import market_selection
+from weekly import completed_weeks, price_rows
+
+
+@lru_cache(maxsize=4)
+def _watchlist(keys, minute):
+    return load_watchlist(keys)
+
+
+@lru_cache(maxsize=128)
+def chart_data(symbol, interval, version):
+    """Rebuild weekly evidence from prices; nothing is written to disk."""
+    now = time.time()
+    payload = json.loads(read_url(chart_url(symbol, interval="1d", range="2y", includePrePost="false")))
+    daily = continuous_tail(sorted((b for b in stock_bars(payload, symbol)
+                                    if b[0] // 86400 < now // 86400), key=lambda b: b[0]))
+    weeks = completed_weeks(daily, now)
+    if not weeks:
+        raise ValueError("No completed weekly candles available.")
+    annotated, matches = market_selection().scan(price_rows(weeks), symbol)
+    evidence = None
+    if matches:
+        # Reconstruct the latest confirmation even when it is no longer a new signal.
+        stamp = matches[-1]["time"]
+        through = [row for row in annotated if row["time"] <= stamp]
+        _, _, raw = latest_event("clear", stamp, through, matches)
+        if raw:
+            evidence = json.loads(raw)
+            evidence["following_candles"] = [list(b[:5]) for b in weeks if b[0] > stamp]
+    return weeks, evidence
+
+
+def selected_chart(symbol, selection):
+    try:
+        weeks, evidence = chart_data(symbol, int(time.monotonic() // 900), selection.version)
+        if evidence:
+            return ('<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
+                    '<a href="/orders">View actual Alpaca orders</a>.</p>'
+                    + signal_detail(symbol, weeks[-1][0], evidence))
+        bars = [list(b[:5]) for b in weeks]
+        return (f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
+                f'<p>1 year · Weekly candles · Through {session_date(weeks[-1][0])}</p>'
+                '<p>Monitoring in DR1. No confirmed setup in the current chart window.</p>'
+                f'<div class="plot-scroll">{candlesticks(bars, [], 0, -1, interval="Weekly")}</div></section>')
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return (f'<section><h2>{html.escape(symbol)}</h2><p>Chart temporarily unavailable. '
+                'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>')
+
+
+def scanner_page(selected=None):
+    # Local import keeps the existing layout/quote components reusable.
+    from dashboard import layout, quote_panel, quote_script, selection_notice
+    selection = market_selection()
+    error = None
+    try:
+        watchlist = _watchlist(alpaca.credentials(), int(time.monotonic() // 30))
+    except alpaca.AlpacaError as exc:
+        watchlist = dict(symbols=[], exists=False)
+        error = str(exc)
+    symbols = sorted(watchlist["symbols"])
+    requested = selected
+    selected = selected if selected in symbols else next(iter(symbols), None)
+    rows = []
+    for symbol in symbols:
+        active = ' aria-current="true"' if symbol == selected else ''
+        query = html.escape(urlencode(dict(signal=symbol)), quote=True)
+        rows.append(f'<a class="signal-row" data-symbol="{html.escape(symbol, quote=True)}" '
+                    f'href="/?{query}"{active}><strong>{html.escape(symbol)}</strong>'
+                    '<small>Saved in Alpaca · monitoring</small></a>')
+    if error:
+        note = f'<p role="status">DR1 watchlist unavailable: {html.escape(error)}</p>'
+        detail = '<section><h2>Watchlist unavailable</h2><p>Reconnect Alpaca to load the saved shortlist.</p></section>'
+    elif not watchlist.get("exists"):
+        note = '<p>Start monitor.py to create the DR1 watchlist and discover qualifying symbols.</p>'
+        detail = '<section><h2>DR1 watchlist not created yet</h2></section>'
+    elif not symbols:
+        note = '<p>DR1 is connected to Alpaca. Shortlisted tickers will appear here automatically.</p>'
+        detail = '<section><h2>No shortlisted symbols yet</h2><p>Keep monitor.py running to discover and monitor DR1 setups.</p></section>'
+    else:
+        note = '<p>Shortlisted tickers are saved in the Alpaca DR1 watchlist and remain available for monitoring.</p>'
+        detail = quote_panel([selected]) + selected_chart(selected, selection)
+        if requested and requested not in symbols:
+            detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
+    return layout("Market signals", f'''{note}{selection_notice(selection)}
+    <div class="signal-workspace"><section class="signal-list"><h2>DR1 watchlist <span>{len(symbols)}</span></h2>
+    <div class="signal-scroll" tabindex="0" aria-label="DR1 watchlist">{''.join(rows) or '<p>No tickers to display.</p>'}</div></section>
+    <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
+    <section><h2>Monitoring and paper orders</h2><p>Keep monitor.py running to scan for new setups,
+    monitor saved tickers and submit qualifying Alpaca paper orders. Watchlist membership alone does not trigger a trade.</p>
+    <p>The watchlist and displayed prices refresh every minute. Weekly charts refresh every 15 minutes.</p>
+    <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>
+    {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')

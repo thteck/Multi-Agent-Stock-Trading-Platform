@@ -1,10 +1,8 @@
 import io
 import json
 import sqlite3
-import tempfile
 import unittest
 from contextlib import closing
-from pathlib import Path
 from unittest.mock import patch
 
 from dashboard import latest_quote, scanner_page
@@ -21,20 +19,31 @@ def chart(**changes):
 
 
 class MarketQuoteTests(unittest.TestCase):
-    def test_dashboard_reads_feed_with_no_setup_and_labels_an_older_saved_observation(self):
+    def test_dashboard_keeps_latest_quote_only_in_memory_without_sqlite(self):
         live = parse_quote(chart(), "AAPL")
-        with tempfile.TemporaryDirectory() as directory, patch("dashboard.DB", Path(directory) / "prices.db"):
-            from dashboard import DB
-            self.assertIn('data-quote-symbol="AAPL"', scanner_page())
-            with closing(sqlite3.connect(DB)) as db, db:
-                record_quote(db, live)
+        newest = dict(live, quote_time=200002, price=104)
+        with (patch("dashboard._quote_memory", {}),
+              patch("sqlite3.connect", side_effect=AssertionError("Quote lookup must not open SQLite"))):
             with patch("dashboard._feed_quote", return_value=dict(live, quote_time=200002, price=104)):
-                self.assertEqual(latest_quote("AAPL"), dict(live, quote_time=200002, price=104, source="feed"))
+                self.assertEqual(latest_quote("AAPL"), dict(newest, source="feed"))
+            with patch("dashboard._feed_quote", return_value=live):
+                self.assertEqual(latest_quote("AAPL"), dict(newest, source="saved"))
             with patch("dashboard._feed_quote", return_value=None):
-                self.assertEqual(latest_quote("AAPL"), dict(live, source="saved"))
+                self.assertEqual(latest_quote("AAPL"), dict(newest, source="saved"))
                 self.assertEqual(latest_quote("MSFT"), dict(symbol="MSFT", source="unavailable"))
                 with self.assertRaises(ValueError):
                     latest_quote("../AAPL")
+                with patch("dashboard._quote_memory", {}):
+                    self.assertEqual(latest_quote("AAPL"), dict(symbol="AAPL", source="unavailable"))
+
+    def test_empty_watchlist_has_no_sample_quote_fallback(self):
+        with (patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")),
+              patch("watchlist_dashboard._watchlist", return_value=dict(symbols=[], exists=True)),
+              patch("dashboard._feed_quote") as quote):
+            page = scanner_page()
+        self.assertIn("No shortlisted symbols yet", page)
+        self.assertNotIn('data-quote-symbol=', page)
+        quote.assert_not_called()
 
     def test_valid_quote_uses_feed_price_timestamp_and_currency(self):
         self.assertEqual(parse_quote(chart(), "AAPL"), dict(symbol="AAPL", price=101.125,

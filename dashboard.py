@@ -44,20 +44,22 @@ def _feed_quote(symbol, minute):
         return None
 
 
+_quote_memory = {}
+
+
 def latest_quote(symbol):
-    """Prefer the newest timestamp and identify a fallback when the request failed."""
+    """Keep only transient quotes; Alpaca owns the persistent shortlist."""
     from monitor import valid_symbol
     if not valid_symbol(symbol):
         raise ValueError("Invalid stock symbol")
     live = _feed_quote(symbol, int(time.monotonic() // 60))
-    saved = None
-    if DB.exists():
-        with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_quotes'").fetchone():
-                saved = db.execute("SELECT price,currency,quote_time FROM market_quotes WHERE symbol=?", (symbol,)).fetchone()
-    if saved and (not live or saved[2] > live["quote_time"]):
-        return dict(symbol=symbol, price=saved[0], currency=saved[1], quote_time=saved[2], source="saved")
-    return dict(live, source="feed") if live else dict(symbol=symbol, source="unavailable")
+    saved = _quote_memory.get(symbol)
+    if live and (not saved or live["quote_time"] >= saved["quote_time"]):
+        if len(_quote_memory) >= 256 and symbol not in _quote_memory:
+            _quote_memory.pop(next(iter(_quote_memory)))
+        _quote_memory[symbol] = dict(live)
+        return dict(live, source="feed")
+    return dict(saved, source="saved") if saved else dict(symbol=symbol, source="unavailable")
 
 
 def quote_panel(symbols):
@@ -295,100 +297,8 @@ def selection_notice(selection):
 
 
 def scanner_page(selected=None):
-    now = int(time.time())
-    selection = market_selection()
-    params = screen_params(now)
-    cap_floor, price_floor, fresh_since = params
-    screen_note = ""
-    counts = {}
-    matches = []
-    worker = {}
-    executions = []
-    if DB.exists():
-        with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "worker_status" in tables:
-                worker = dict(db.execute("SELECT name,value FROM worker_status"))
-            if "alpaca_signal_orders" in tables:
-                executions = db.execute("""SELECT symbol,state,detail,updated FROM alpaca_signal_orders
-                    ORDER BY updated DESC,symbol LIMIT 20""").fetchall()
-            columns = {col[1] for col in db.execute("PRAGMA table_info(daily_market_scan)")}
-            if "screened_at" in columns:
-                last_screen, = db.execute("SELECT max(screened_at) FROM daily_market_scan").fetchone()
-                if last_screen is not None and last_screen < fresh_since:
-                    # The list can display the last bulk screen while new orders require fresh data.
-                    params = (cap_floor, price_floor, last_screen)
-                    as_of = datetime.fromtimestamp(last_screen, timezone.utc).strftime("%d %b %Y at %H:%M UTC")
-                    screen_note = f"<p>Saved shortlist · market screen updated {as_of}</p>"
-            if "strategy" in columns:
-                counts = dict(db.execute(f"""SELECT CASE WHEN strategy=? THEN state ELSE 'queued' END AS status,
-                    count(*) FROM daily_market_scan WHERE {ELIGIBLE} GROUP BY status""", (selection.version, *params)))
-                matches = db.execute(f"""SELECT symbol,bar,evidence,market_cap FROM daily_market_scan
-                    WHERE {ELIGIBLE} AND strategy=? AND state='match' AND CAST(json_extract(evidence,'$.close') AS REAL) >= ?
-                    ORDER BY bar DESC,symbol""", (*params, selection.version, price_floor)).fetchall()
-            elif "screened_at" in columns:
-                counts["queued"] = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", params).fetchone()[0]
-    total = sum(counts.values())
-    fresh = sum(now-bar < 7*86400 for _,bar,_,_ in matches)
-    by_symbol = {s: (t,json.loads(data),cap) for s,t,data,cap in matches}
-    missing_selection = selected is not None and selected not in by_symbol
-    if selected not in by_symbol and matches:
-        selected = matches[0][0]
-    items = []
-    for symbol, (bar, evidence, cap) in by_symbol.items():
-        active = ' aria-current="true"' if symbol == selected else ''
-        url = html.escape(urlencode({"signal":symbol}), quote=True)
-        event = primary_event(evidence["events"])
-        items.append(f'<a class="signal-row" data-symbol="{html.escape(symbol, quote=True)}" href="/?{url}"{active}>'
-                     f'<strong>{html.escape(symbol)}</strong>'
-                     f'<b>${price(float(event["price"]))}</b><small>{event_label(event)} · {session_date(bar)}</small>'
-                     f'<small>${cap/1e9:,.2f}B cap</small></a>')
-    if selected in by_symbol:
-        stamp, evidence, _ = by_symbol[selected]
-        detail = signal_detail(selected, stamp, evidence)
-        if missing_selection:
-            detail = f"<p role='status'>Signal unavailable. Showing {html.escape(selected)} from the shortlist.</p>" + detail
-    elif selected:
-        detail = '<section><h2>Signal unavailable</h2><p>This symbol is outside the current match list. Select another signal.</p></section>'
-    else:
-        detail = '<section><h2>No matching signals yet</h2><p>A stock chart will appear here when the scanner detects a setup.</p></section>'
-    assessed = counts.get("match",0)+counts.get("clear",0)
-    checked = total-counts.get("queued",0)
-    health = []
-    if worker.get("screen_error"):
-        health.append("Market screen refresh failed: " + html.escape(worker["screen_error"]))
-    if worker.get("heartbeat") and now-int(worker["heartbeat"]) > 180:
-        health.append("Scanner has not reported progress for over three minutes. Check the monitor process.")
-    execution_status = worker.get("execution_status") or ("Paper execution starting." if worker.get("paper_execution") == "enabled"
-                                                         else "Paper submission disabled. Start monitor.py to enable it.")
-    execution_rows = "".join(f"<tr><td>{html.escape(symbol)}</td><td>{html.escape(state)}</td>"
-                             f"<td>{html.escape(detail)}</td></tr>" for symbol,state,detail,_ in executions)
-    execution_panel = (f"<section><h2>Alpaca paper execution</h2><p>{html.escape(execution_status)}</p>"
-                       "<p>Up to 1% planned risk per trade, 10% equity per position, five symbols and available cash. "
-                       "Entries require 20-session average dollar volume of at least $10m and a fresh regular-session price. "
-                       f"A setup is invalidated when its entry is more than {max_entry_gap_pct().normalize():f}% from the current price.</p>"
-                       + ("<table><thead><tr><th>Symbol</th><th>Status</th><th>Reason</th></tr></thead><tbody>"
-                          + execution_rows + "</tbody></table>" if executions else "<p>No paper orders submitted yet.</p>")
-                       + '<p><a href="/orders">View broker orders</a></p></section>')
-    coverage = ""
-    if worker.get("listed_count"):
-        listed = int(worker["listed_count"])
-        complete = int(worker.get("fundamentals_count", 0))
-        coverage = (f"<p>{listed:,} exchange listings screened · {complete:,} with complete fundamentals · "
-                    f"{listed-complete:,} without supported equity fundamentals.</p>")
-    health_note = f"<p>{' · '.join(health)}</p>" if health else ""
-    return layout("Market signals", f"""{screen_note}{selection_notice(selection)}{health_note}<div class="signal-workspace">
-    <section class="signal-list"><h2>Weekly DR1 signals <span>{len(items)}</span></h2>
-    <div class="signal-scroll" tabindex="0" aria-label="Weekly DR1 signals">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
-    <div><div id="signal-status" role="status"></div><div id="setup">{quote_panel([selected] if selected in by_symbol else WATCHLIST)}{detail}</div></div></div>
-    <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
-    {coverage}
-    <p>{assessed:,} evaluated · {counts.get('unavailable',0):,} unavailable · {counts.get('insufficient',0):,} insufficient bars.
-    {fresh} symbols with activity within the past week. Each setup requires a sideways base and a majority flush.
-    The candle at the setup low must close below the LP. A later bullish formation must close back at or above the LP.</p></details>
-    {execution_panel}
-    {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>""")
+    from watchlist_dashboard import scanner_page as watchlist_page
+    return watchlist_page(selected)
 
 
 class Handler(BaseHTTPRequestHandler):

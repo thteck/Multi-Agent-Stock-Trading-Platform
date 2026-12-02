@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, screen_params, scanner_lock
-from dashboard import FIXTURE, scanner_page
+from dashboard import FIXTURE
 from dr1 import scan
 from weekly import STRATEGY
 from signal_chart import signal_detail
@@ -29,9 +29,7 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(status["listed_count"], "1")
                 self.assertEqual(db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}",
                                             screen_params(time.time())).fetchone()[0], 0)
-            with patch("dashboard.DB", path):
-                page = scanner_page()
-                self.assertIn("Paper submission disabled", page)
+                self.assertEqual(status["execution_status"], "Paper submission disabled.")
 
     def test_one_pass_checks_every_eligible_stock_across_batches(self):
         from urllib.parse import urlsplit
@@ -105,13 +103,14 @@ class ScanTests(unittest.TestCase):
                     self.assertTrue(execute.called)
                     self.assertTrue(all(c.kwargs['allow_entries'] is False for c in execute.call_args_list))
 
-    def test_total_feed_failure_is_saved_for_dashboard(self):
+    def test_total_feed_failure_is_saved_in_legacy_worker_status(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"market.sqlite3"
             with patch("market_scan.universe", side_effect=OSError("Listings offline")):
                 self.assertEqual(run_market(path, once=True), 1)
-            with patch("dashboard.DB", path):
-                self.assertIn("Market screen refresh failed: Listings offline", scanner_page())
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(dict(db.execute("SELECT name,value FROM worker_status"))["screen_error"],
+                                 "Listings offline")
 
     @patch.dict("os.environ", DR1_MIN_MARKET_CAP_USD="2000000000", DR1_MIN_SHARE_PRICE_USD="10")
     def test_price_and_cap_are_independent_and_missing_data_expires(self):
@@ -226,12 +225,15 @@ class ScanTests(unittest.TestCase):
             with (patch("market_scan.universe", return_value={"AAPL"}),
                   patch("market_scan.stock_fundamentals", return_value={"AAPL": (3e9, 114)}),
                   patch("market_scan.read_url", return_value=json.dumps({"chart":{"result":[chart]}})),
-                  patch("market_scan.time.time", return_value=65*86400), patch("market_scan.time.sleep"), patch("dashboard.DB", path)):
+                  patch("market_scan.time.time", return_value=65*86400), patch("market_scan.time.sleep")):
                 self.assertEqual(run_market(path, once=True), 0)
-                page = scanner_page("AAPL")
-            self.assertIn("Sell · target", page)
-            self.assertIn("following a $103.33 buy", page)
-            self.assertIn("Buy fill 20 Feb 1970 at $103.33", page)
-            self.assertIn("Sell fill 06 Mar 1970 at $109.99", page)
             with closing(sqlite3.connect(path)) as db:
-                self.assertEqual(db.execute("SELECT state,strategy FROM daily_market_scan").fetchone(), ("match", STRATEGY))
+                state, strategy, bar, raw = db.execute("SELECT state,strategy,bar,evidence FROM daily_market_scan").fetchone()
+                self.assertEqual((state, strategy), ("match", STRATEGY))
+                evidence = json.loads(raw)
+                event, = evidence["events"]
+                self.assertEqual((event["kind"], event["reason"], event["entry"], event["price"]),
+                                 ("sell", "target", "103.33", "109.99"))
+                chart = signal_detail("AAPL", bar, evidence)
+                self.assertIn("Buy fill 20 Feb 1970 at $103.33", chart)
+                self.assertIn("Sell fill 06 Mar 1970 at $109.99", chart)

@@ -104,8 +104,8 @@ def candlesticks(bars, levels, pivot, confirmation=None, fills=(), interval="Dai
     if confirmation is None:
         confirmation = len(bars)-1
     left, right, top, bottom = 54, 520, 22, 250
-    low = min(min(b[1] for b in bars), *(float(v) for _,v,_ in levels))
-    high = max(max(b[2] for b in bars), *(float(v) for _,v,_ in levels))
+    low = min([min(b[1] for b in bars), *(float(v) for _,v,_ in levels)])
+    high = max([max(b[2] for b in bars), *(float(v) for _,v,_ in levels)])
     pad = max((high-low)*0.09, high*0.0001)
     low, high = low-pad, high+pad
 

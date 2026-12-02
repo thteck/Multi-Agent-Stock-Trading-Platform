@@ -115,7 +115,7 @@ def collect(db, symbol, candles, now, quote=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
-    parser.add_argument("--db", default="market.sqlite3")
+    parser.add_argument("--db", default="market.sqlite3", help="Database for the optional --symbol local replay only")
     parser.add_argument("--once", action="store_true")
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--submit-paper", dest="submit_paper", action="store_true", default=None,
@@ -124,11 +124,11 @@ def main():
                            help="Rescreen and simulate without submitting Alpaca orders")
     args = parser.parse_args()
     if args.symbol is None:
-        from market_scan import run_market
+        from watchlist_monitor import run_watchlist
         from entry_policy import max_entry_gap_pct
         try:
             max_entry_gap_pct()
-            return run_market(args.db, args.once, submit_paper=args.submit_paper is not False)
+            return run_watchlist(args.once, submit_paper=args.submit_paper is not False)
         except (RuntimeError, ValueError) as exc:
             parser.exit(1, f"{exc}\n")
     if args.submit_paper:

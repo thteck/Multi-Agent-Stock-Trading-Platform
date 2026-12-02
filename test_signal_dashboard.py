@@ -1,16 +1,13 @@
 import json
-import sqlite3
-import tempfile
 import unittest
-from contextlib import closing
-from pathlib import Path
 from unittest.mock import patch
 
+from alpaca import AlpacaError
 from dashboard import FIXTURE, scanner_page
 from weekly import STRATEGY
-from market_scan import evaluate, screen_limits
-import time
+from market_scan import evaluate
 from signal_chart import signal_detail
+import watchlist_dashboard
 
 
 class SignalDashboardTests(unittest.TestCase):
@@ -21,6 +18,11 @@ class SignalDashboardTests(unittest.TestCase):
         state, self.stamp, payload = evaluate(self.bars, 7*86400)
         self.assertEqual(state, "match")
         self.evidence = dict(json.loads(payload), strategy=STRATEGY)
+        watchlist_dashboard._watchlist.cache_clear()
+        self.addCleanup(watchlist_dashboard._watchlist.cache_clear)
+        self.enterContext(patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")))
+        self.load_watchlist = self.enterContext(patch("watchlist_dashboard.load_watchlist",
+            return_value=dict(id="dr1", name="DR1", assets=[], symbols=[], exists=True)))
 
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])
@@ -35,71 +37,71 @@ class SignalDashboardTests(unittest.TestCase):
         self.bars[3][1] = 98
         self.assertEqual(evaluate(self.bars, 7*86400)[0], "clear")
 
-    def test_explicit_selection_and_legacy_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)/"market.sqlite3"
-            db = sqlite3.connect(path)
-            try:
-                db.execute("CREATE TABLE daily_market_scan(symbol,bar,evidence,state,market_cap,last_price,screened_at,strategy)")
-                legacy = dict(self.evidence)
-                del legacy["candles"]
-                legacy.pop("strategy")
-                db.executemany("INSERT INTO daily_market_scan(symbol,bar,evidence,strategy,state) VALUES (?,?,?,?,'match')", [
-                    ("AAPL", self.stamp, json.dumps(legacy), None),
-                    ("OLD", self.stamp, json.dumps(dict(legacy, strategy="dr1-daily-v3")), "dr1-daily-v3"),
-                    ("BKNG", self.stamp, json.dumps(self.evidence), STRATEGY),
-                    ("MSFT", self.stamp, json.dumps(self.evidence), STRATEGY)])
-                db.execute("UPDATE daily_market_scan SET market_cap=?,last_price=?,screened_at=?", (*screen_limits(), int(time.time())))
-                cheap = dict(self.evidence, close="0.75")
-                db.execute("INSERT INTO daily_market_scan VALUES (?,?,?,'match',?,?,?,?)",
-                           ("CHEAP", self.stamp, json.dumps(cheap), *screen_limits(), int(time.time()), STRATEGY))
-                db.commit()
-            finally:
-                db.close()
-            with patch("dashboard.DB", path):
-                for symbol, page in (("BKNG", scanner_page()), ("MSFT", scanner_page("MSFT"))):
-                    with self.subTest(symbol=symbol):
-                        self.assertIn('data-symbol="BKNG"', page)
-                        self.assertIn('data-symbol="MSFT"', page)
-                        self.assertIn(f'href="/?signal={symbol}" aria-current="true"', page)
-                        self.assertIn(f"<h2>{symbol}</h2>", page)
-                        self.assertIn('<svg class="candles"', page)
-                        self.assertNotIn("Market cap ≥", page)
-                        self.assertNotIn("Share price ≥", page)
-                self.assertIn("Signal unavailable", scanner_page("AAPL"))
-                self.assertIn("Signal unavailable", scanner_page("OLD"))
-                selected = scanner_page("BKNG")
-                self.assertIn("<h2>BKNG</h2>", selected)
-                self.assertIn("LP 101.00", selected)
-                self.assertIn("Signal unavailable", scanner_page("ABSENT"))
-                self.assertIn("Signal unavailable", scanner_page("CHEAP"))
-                self.assertNotIn("Paper trade history", selected)
-
-    def test_expired_screen_shows_its_own_shortlist_until_a_new_screen_arrives(self):
-        now = 20*86400
-        last_screen = now - 3*86400
-        cap, price = screen_limits()
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)/"market.sqlite3"
-            with (closing(sqlite3.connect(path)) as db, patch("dashboard.DB", path),
-                  patch("dashboard.time.time", return_value=now)):
-                db.execute("CREATE TABLE daily_market_scan(symbol,bar,evidence,state,market_cap,last_price,screened_at,strategy)")
-                db.executemany("INSERT INTO daily_market_scan VALUES (?,?,?,'match',?,?,?,?)", [
-                    (symbol, self.stamp, json.dumps(self.evidence), value, price, screened, STRATEGY)
-                    for symbol, value, screened in (("BKNG", cap, last_screen), ("MSFT", cap, last_screen),
-                                                    ("SMALL", cap-1, last_screen), ("OLDER", cap, last_screen-1))])
-                db.commit()
-                for selected, expected in ((None, "BKNG"), ("MSFT", "MSFT"), ("DELISTED", "BKNG")):
-                    page = scanner_page(selected)
-                    self.assertIn("Saved shortlist", page)
-                    self.assertIn("18 Jan 1970 at 00:00 UTC", page)
+    def test_alpaca_membership_drives_selection_and_chart_without_sqlite(self):
+        self.load_watchlist.return_value = dict(id="dr1", name="DR1", assets=[],
+                                               symbols=["MSFT", "BKNG"], exists=True)
+        with (patch("sqlite3.connect", side_effect=AssertionError("Market page must not open SQLite")),
+              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence)) as chart):
+            for requested, expected in ((None, "BKNG"), ("MSFT", "MSFT"), ("ABSENT", "BKNG")):
+                with self.subTest(requested=requested):
+                    page = scanner_page(requested)
+                    self.assertIn('data-symbol="BKNG"', page)
+                    self.assertIn('data-symbol="MSFT"', page)
+                    self.assertIn(f'href="/?signal={expected}" aria-current="true"', page)
                     self.assertIn(f"<h2>{expected}</h2>", page)
+                    self.assertIn(f'data-quote-symbol="{expected}"', page)
                     self.assertIn('<svg class="candles"', page)
-                    self.assertNotIn('data-symbol="SMALL"', page)
-                    self.assertNotIn('data-symbol="OLDER"', page)
-                db.execute("UPDATE daily_market_scan SET screened_at=?,state='clear',evidence=NULL WHERE symbol='BKNG'", (now,))
-                db.commit()
-                page = scanner_page()
-                self.assertIn("No matching signals yet", page)
-                self.assertNotIn("Saved shortlist", page)
-                self.assertNotIn('data-symbol="MSFT"', page)
+                    self.assertIn("LP 101.00", page)
+                    self.assertNotIn('data-symbol="ABSENT"', page)
+                    self.assertEqual(chart.call_args.args[0], expected)
+            self.assertIn("Symbol is not in DR1. Showing BKNG", page)
+        self.load_watchlist.assert_called_once_with(("key", "secret"))
+
+    def test_saved_members_remain_visible_without_a_current_signal_or_entry_screen(self):
+        self.load_watchlist.return_value = dict(id="dr1", name="DR1", assets=[],
+                                               symbols=["CHEAP", "OLD"], exists=True)
+        cheap_bars = [[self.stamp, .50, .80, .65, .75, 1]]
+        with (patch("sqlite3.connect", side_effect=AssertionError("No saved screen needed")),
+              patch("market_scan.screen_limits", side_effect=AssertionError("Membership is not a new entry")),
+              patch("watchlist_dashboard.chart_data", return_value=(cheap_bars, None))):
+            page = scanner_page("CHEAP")
+        self.assertIn('data-symbol="CHEAP"', page)
+        self.assertIn('data-symbol="OLD"', page)
+        self.assertIn("No confirmed setup in the current chart window", page)
+        self.assertIn("<h2>CHEAP</h2>", page)
+        self.assertIn('<svg class="candles"', page)
+
+    def test_empty_and_missing_watchlists_do_not_invent_sample_tickers(self):
+        for exists, message in ((True, "No shortlisted symbols yet"), (False, "DR1 watchlist not created yet")):
+            with self.subTest(exists=exists):
+                watchlist_dashboard._watchlist.cache_clear()
+                self.load_watchlist.return_value = dict(symbols=[], exists=exists)
+                with patch("watchlist_dashboard.chart_data") as chart:
+                    page = scanner_page("AAPL")
+                self.assertIn(message, page)
+                self.assertNotIn('data-symbol="AAPL"', page)
+                self.assertNotIn('data-quote-symbol=', page)
+                chart.assert_not_called()
+
+    def test_failed_refresh_reports_unavailable_instead_of_an_empty_or_saved_list(self):
+        self.load_watchlist.side_effect = [dict(symbols=["BKNG"], exists=True),
+                                          AlpacaError("offline <retry>")]
+        with (patch("watchlist_dashboard.time.monotonic", return_value=30),
+              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence))):
+            self.assertIn('data-symbol="BKNG"', scanner_page())
+        with (patch("watchlist_dashboard.time.monotonic", return_value=60),
+              patch("watchlist_dashboard.chart_data") as chart):
+            page = scanner_page()
+        self.assertIn("Watchlist unavailable", page)
+        self.assertIn("offline &lt;retry&gt;", page)
+        self.assertNotIn('data-symbol="BKNG"', page)
+        self.assertNotIn("No shortlisted symbols yet", page)
+        chart.assert_not_called()
+
+    def test_chart_outage_keeps_the_selected_broker_member(self):
+        self.load_watchlist.return_value = dict(symbols=["MSFT"], exists=True)
+        with patch("watchlist_dashboard.chart_data", side_effect=OSError("offline")):
+            page = scanner_page("MSFT")
+        self.assertIn('href="/?signal=MSFT" aria-current="true"', page)
+        self.assertIn("Chart temporarily unavailable", page)
+        self.assertIn("remains in the DR1 watchlist", page)
