@@ -208,7 +208,7 @@ def journal(trades, currency, source_html, open_risk, caption, empty, *, replay=
     currency = escape(str(currency))
     cumulative = list(accumulate(t["pnl"] for t in trades))
     months = month_totals(trades)
-    return ('<div class="trade-journal"><div class="journal-heading"><div><h1>Stock trading journal</h1>'
+    return ('<div class="trade-journal"><div class="journal-heading"><div>'
             + f'<p class="journal-meta">{source_html}</p></div>'
             + '<div class="journal-risk" title="Risk from entry to protective stops as a percentage of current equity">'
             + f'Open risk <strong>{number(open_risk, "%")}</strong></div></div>'

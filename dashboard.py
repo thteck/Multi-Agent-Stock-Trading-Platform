@@ -259,7 +259,7 @@ def simulation_overview(section="/trades", question=None):
     return body
 
 
-ACCOUNT_PAGES = {"/orders": "Orders", "/trades": "Existing trades", "/history": "Historical trades"}
+ACCOUNT_PAGES = {"/orders": "Orders", "/trades": "Existing trades", "/history": "Historical trade"}
 SIMULATION_PAGES = {"/simulation" + path: title for path, title in ACCOUNT_PAGES.items()}
 
 
@@ -282,12 +282,12 @@ def layout(title, body, *, simulation=False):
     heading = f"Local simulation · {title}" if simulation else title
     page_heading = (f'<div class="page-heading"><h1>{heading}</h1>'
                     + (f'<span>{label}</span>' if label else '') + '</div>')
-    history_page = title == "Historical trades"
+    history_page = title == "Historical trade"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
     <meta name="viewport" content="width=device-width"><title>{title} · DR1</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
     <header><div><strong>DR1 Portfolio</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
-    <main{' class="journal-page"' if history_page else ''}>{'' if history_page else page_heading}{body}</main></html>"""
+    <main{' class="journal-page"' if history_page else ''}>{page_heading}{body}</main></html>"""
 
 
 def selection_notice(selection):

@@ -172,8 +172,7 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
         snapshot = load_orders("all", order_token) if section == "/orders" else load_snapshot()
         history = load_history(fill_token=fill_token, order_token=order_token) if section == "/history" else None
     except AlpacaError as exc:
-        heading = "<h1>Historical trades</h1>" if section == "/history" else ""
-        return heading + intro + ("<section role='status'><h2>Alpaca connection unavailable</h2>"
+        return intro + ("<section role='status'><h2>Alpaca connection unavailable</h2>"
             f"<p>{text(exc)}</p><p>No current broker snapshot is displayed.</p></section>"
             "<article><h2>Connect Alpaca paper trading</h2><p>Check your internet connection and paper API credentials. "
             "See docs/alpaca.md for local setup. Keep credentials out of chat and source control.</p>"
