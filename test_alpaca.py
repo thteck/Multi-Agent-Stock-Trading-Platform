@@ -20,6 +20,7 @@ class AlpacaTests(unittest.TestCase):
         self.enterContext(patch.object(alpaca, 'CONFIG', self.config))
         self.enterContext(patch.object(alpaca, '_cache', None))
         self.enterContext(patch.object(alpaca, '_history_cache', {}))
+        self.enterContext(patch.object(alpaca, '_orders_cache', {}))
 
     def test_local_and_environment_credentials(self):
         self.config.write_text(json.dumps(dict(key_id='local', secret_key='secret')))
@@ -114,7 +115,7 @@ class AlpacaTests(unittest.TestCase):
                 alpaca.fetch_history(('key','secret'), fill_token=token)
             get.assert_not_called()
         paths = ('//example.com/v2/account', '/v2/orders?status=open&status=closed',
-                 '/v2/orders?status=all', '/v2/orders?status=open&limit=501',
+                 '/v2/orders?status=bogus', '/v2/orders?status=open&limit=501',
                  '/v2/account/activities/FILL?page_size=101',
                  '/v2/account/activities/FILL?page_token=x%26status%3Dall')
         for path in paths:
@@ -122,6 +123,38 @@ class AlpacaTests(unittest.TestCase):
                     self.assertRaises(alpaca.AlpacaError):
                 alpaca.get(path, ('key', 'secret'))
             opener.assert_not_called()
+
+    def test_order_page_includes_all_broker_statuses_and_paginates_by_id(self):
+        orders = [dict(id=f'order-{i}', status=('filled', 'new', 'held', 'canceled')[i % 4]) for i in range(100)]
+        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), orders]) as get:
+            result = alpaca.fetch_orders(('key', 'secret'), 'all', 'newer-order')
+        self.assertEqual(result['orders'], orders)
+        self.assertEqual(result['next_order_token'], 'order-99')
+        query = parse_qs(urlsplit(get.call_args.args[0]).query)
+        self.assertEqual(query, dict(status=['all'], limit=['100'], nested=['false'],
+                                     direction=['desc'], before_order_id=['newer-order']))
+        alpaca.validate_request(get.call_args.args[0])
+        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), orders]), self.assertRaises(alpaca.AlpacaError):
+            alpaca.fetch_orders(('key', 'secret'), order_token='order-99')
+
+    def test_orders_cache_separates_filters_pages_and_drops_expired_failures(self):
+        with (patch('alpaca.credentials', return_value=('key', 'secret')),
+              patch('alpaca.fetch_orders', side_effect=[{'orders': []}, {'orders': [{'id': 'open'}]},
+                    {'orders': [{'id': 'older'}]}, alpaca.AlpacaError('offline')]) as fetch):
+            first = alpaca.load_orders()
+            first['orders'].append({'id': 'mutated'})
+            self.assertEqual(alpaca.load_orders()['orders'], [])
+            self.assertEqual(alpaca.load_orders('open')['orders'][0]['id'], 'open')
+            self.assertEqual(alpaca.load_orders('all', 'cursor')['orders'][0]['id'], 'older')
+            self.assertEqual(fetch.call_count, 3)
+            key = (('key', 'secret'), 'all', None)
+            alpaca._orders_cache[key] = (0, {'orders': []})
+            with self.assertRaisesRegex(alpaca.AlpacaError, 'offline'):
+                alpaca.load_orders()
+            self.assertNotIn(key, alpaca._orders_cache)
+        with patch('alpaca.credentials') as credentials, self.assertRaises(ValueError):
+            alpaca.load_orders('bad')
+        credentials.assert_not_called()
 
     def test_history_cache_is_cursor_scoped_and_drops_expired_page_on_error(self):
         with patch('alpaca.credentials', return_value=('key','secret')), \

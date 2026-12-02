@@ -1,4 +1,4 @@
-"""Collect completed daily US equity bars for screening and paper replay."""
+"""Rescreen US equities and automatically submit qualifying Alpaca paper orders."""
 import argparse
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -117,13 +117,19 @@ def main():
     parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
     parser.add_argument("--db", default="market.sqlite3")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--submit-paper", action="store_true", help="Submit qualifying DR1 signals to Alpaca paper trading")
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument("--submit-paper", dest="submit_paper", action="store_true", default=None,
+                           help="Submit qualifying DR1 signals to Alpaca paper trading (default for market scans)")
+    execution.add_argument("--no-submit-paper", dest="submit_paper", action="store_false",
+                           help="Rescreen and simulate without submitting Alpaca orders")
     args = parser.parse_args()
     if args.symbol is None:
         from market_scan import run_market
+        from entry_policy import max_entry_gap_pct
         try:
-            return run_market(args.db, args.once, submit_paper=args.submit_paper)
-        except RuntimeError as exc:
+            max_entry_gap_pct()
+            return run_market(args.db, args.once, submit_paper=args.submit_paper is not False)
+        except (RuntimeError, ValueError) as exc:
             parser.exit(1, f"{exc}\n")
     if args.submit_paper:
         parser.error("--submit-paper requires the market-wide scanner (omit --symbol)")

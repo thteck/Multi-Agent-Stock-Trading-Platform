@@ -8,9 +8,10 @@ header nav a[aria-current="page"]{background:#294258;text-decoration:none}
 header nav a:hover{background:#223b52}
 .page-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:30px 0 18px}
 .page-heading h1{margin:0}.page-heading span,.chart-head small{color:#536779;font-size:14px}
-.signal-workspace{display:grid;grid-template-columns:minmax(190px, .38fr) minmax(0,1fr);align-items:start;gap:16px}
-.signal-workspace section{margin:0}.signal-list{padding:0}.signal-list h2{padding:18px;margin:0;font-size:16px;display:flex;justify-content:space-between;gap:8px}
-.signal-list h2 span{color:#526574}.signal-scroll{max-height:500px;overflow-y:auto}
+.signal-workspace{display:grid;grid-template-columns:minmax(190px, .38fr) minmax(0,1fr);align-items:stretch;gap:16px}
+.signal-workspace section{margin:0}.signal-list{padding:0;display:flex;flex-direction:column;min-height:0;contain:size;overflow:hidden}.signal-list h2{padding:18px;margin:0;font-size:16px;display:flex;justify-content:space-between;gap:8px;flex:none}
+.signal-list h2 span{color:#526574}.signal-scroll{flex:1;min-height:0;overflow-y:auto}
+.signal-scroll:focus-visible{outline:2px solid #175d85;outline-offset:-2px}
 .signal-row{display:grid;grid-template-columns:1fr auto;gap:4px;padding:12px 18px;border-top:1px solid #e2e8e9;text-decoration:none;color:#20384b;border-left:4px solid transparent}
 .signal-row[aria-current]{background:#e2f1ee;border-left-color:#087d72}.signal-row:hover{background:#edf4f5}
 .signal-row b,.signal-row small:last-child{text-align:right}.signal-row small,.chart-head p{color:#546878}
@@ -25,7 +26,10 @@ header nav a:hover{background:#223b52}
 .level-cards dd{font-size:clamp(16px,2vw,23px)}details summary{cursor:pointer;color:#354e60;font-size:14px;font-weight:600}
 .coverage{margin:18px 0;padding:14px 0;border-top:1px solid #d8e0e7}.chart-empty{padding:40px 0}
 @media(max-width:720px){header div{flex-wrap:wrap;gap:4px;padding-block:8px}header nav{flex-wrap:wrap;gap:0}header nav a{padding:8px;font-size:13px}.page-heading{display:block}.page-heading span{display:block;margin-top:6px}
-.signal-workspace{grid-template-columns:1fr}.signal-scroll{max-height:155px}.level-cards div{padding:7px}.level-cards dt{font-size:12px}.candles{min-width:400px}.chart-card{min-width:0}.signal-workspace>div{min-width:0}}
+.signal-workspace{grid-template-columns:1fr}.signal-list{contain:none}.signal-scroll{flex:initial;max-height:155px}.level-cards div{padding:7px}.level-cards dt{font-size:12px}.candles{min-width:400px}.chart-card{min-width:0}.signal-workspace>div{min-width:0}}
+
+.orders-toolbar{display:flex;justify-content:flex-end;margin:20px 0}
+.order-pagination{display:flex;gap:10px;margin:16px 0}
 
 /* The journal is wider than the account forms so more of the ledger is visible. */
 .journal-page,

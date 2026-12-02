@@ -32,6 +32,8 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                                 filled_qty='0.125', filled_avg_price='104.50', type='limit',
                                 status='canceled', time_in_force='day', submitted_at='2026-11-27T15:00:00Z')],
             next_fill_token=None, next_order_token=None, fetched_at='2026-11-29T01:00:00+00:00')
+        self.orders = dict(self.snapshot, orders=self.snapshot['orders'] + self.history['closed_orders'], next_order_token=None)
+        self.load_orders = self.enterContext(patch('alpaca_dashboard.load_orders', return_value=self.orders))
 
     def get(self, path):
         connection = Mock()
@@ -59,6 +61,7 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                         self.assertNotIn('Win rate', body)
 
     def test_broker_outage_never_falls_back_to_simulation(self):
+        self.load_orders.side_effect = AlpacaError('broker unavailable')
         with patch('alpaca_dashboard.load_snapshot', side_effect=AlpacaError('broker unavailable')), \
                 patch('alpaca_dashboard.load_history', side_effect=AlpacaError('broker unavailable')):
             for path in ('/orders', '/trades', '/history', '/?source=live'):
@@ -67,6 +70,31 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                     self.assertIn('broker unavailable', body)
                     self.assertNotIn('100,000', body)
                     self.assertNotIn('No open positions.', body)
+
+    def test_orders_include_pending_and_held_records_without_filters_or_identifier_columns(self):
+        self.orders['orders'] += [
+            dict(symbol='PENDING-BUY', side='buy', status='new', qty='10', filled_qty='0', limit_price='50.00'),
+            dict(symbol='HELD-STOP', side='sell', status='held', qty='10', filled_qty='0', stop_price='45.00')]
+        body = self.get('/orders')
+        self.load_orders.assert_called_with('all', None)
+        for symbol in ('BROKER-ORDER', 'BROKER-CANCELLED', 'PENDING-BUY', 'HELD-STOP'):
+            self.assertIn(symbol, body)
+        for removed in ('Notional', 'Order ID', 'Client order ID', 'aria-label="Order status"', 'status='):
+            self.assertNotIn(removed, body)
+        self.assertIn('https://app.alpaca.markets/account/orders', body)
+        self.assertNotIn('Automatic order submission is not enabled', body)
+
+    def test_legacy_status_links_do_not_hide_pending_orders_and_pagination_has_no_filter(self):
+        self.orders['next_order_token'] = 'next-id'
+        for status in ('all', 'open', 'closed'):
+            with self.subTest(status=status):
+                body = unescape(self.get(f'/orders?status={status}&order_token=previous-id'))
+                self.load_orders.assert_called_with('all', 'previous-id')
+                self.assertIn('BROKER-ORDER', body)
+                self.assertIn('BROKER-CANCELLED', body)
+                self.assertIn('href="/orders?order_token=next-id"', body)
+                self.assertIn('href="/orders">Newest orders', body)
+                self.assertNotIn('status=', body)
 
     def test_open_journal_excludes_unmatched_fills_and_cancelled_orders(self):
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \

@@ -23,6 +23,7 @@ from alpaca_dashboard import alpaca_overview
 from journal_view import EXIT_REASONS, replay_journal, trade_date
 from signal_chart import entry_label, event_label, price, session_date, signal_detail
 from market_scan import ELIGIBLE, continuous_tail, primary_event, screen_params
+from entry_policy import max_entry_gap_pct
 
 DB = Path(__file__).with_name("market.sqlite3")
 FIXTURE = [
@@ -360,12 +361,13 @@ def scanner_page(selected=None):
     if worker.get("heartbeat") and now-int(worker["heartbeat"]) > 180:
         health.append("Scanner has not reported progress for over three minutes. Check the monitor process.")
     execution_status = worker.get("execution_status") or ("Paper execution starting." if worker.get("paper_execution") == "enabled"
-                                                         else "Paper submission disabled. Start monitor.py --submit-paper to enable it.")
+                                                         else "Paper submission disabled. Start monitor.py to enable it.")
     execution_rows = "".join(f"<tr><td>{html.escape(symbol)}</td><td>{html.escape(state)}</td>"
                              f"<td>{html.escape(detail)}</td></tr>" for symbol,state,detail,_ in executions)
     execution_panel = (f"<section><h2>Alpaca paper execution</h2><p>{html.escape(execution_status)}</p>"
                        "<p>Up to 1% planned risk per trade, 10% equity per position, five symbols and available cash. "
-                       "Entries require 20-session average dollar volume of at least $10m and a fresh regular-session price.</p>"
+                       "Entries require 20-session average dollar volume of at least $10m and a fresh regular-session price. "
+                       f"A setup is invalidated when its entry is more than {max_entry_gap_pct().normalize():f}% from the current price.</p>"
                        + ("<table><thead><tr><th>Symbol</th><th>Status</th><th>Reason</th></tr></thead><tbody>"
                           + execution_rows + "</tbody></table>" if executions else "<p>No paper orders submitted yet.</p>")
                        + '<p><a href="/orders">View broker orders</a></p></section>')
@@ -378,7 +380,7 @@ def scanner_page(selected=None):
     health_note = f"<p>{' · '.join(health)}</p>" if health else ""
     return layout("Market signals", f"""{screen_note}{selection_notice(selection)}{health_note}<div class="signal-workspace">
     <section class="signal-list"><h2>Weekly DR1 signals <span>{len(items)}</span></h2>
-    <div class="signal-scroll">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
+    <div class="signal-scroll" tabindex="0" aria-label="Weekly DR1 signals">{''.join(items) or '<p>Awaiting matches.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{quote_panel([selected] if selected in by_symbol else WATCHLIST)}{detail}</div></div></div>
     <details class="coverage"><summary>Market coverage · {checked:,} of {total:,} eligible listings checked</summary>
     {coverage}

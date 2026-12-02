@@ -60,7 +60,7 @@ def validate_request(path):
             raise ValueError()
         values = {k: v[0] for k, v in params.items()}
         if parts.path == "/v2/orders":
-            if (values.get("status") not in ("open", "closed") or values.get("nested", "false") != "false"
+            if (values.get("status") not in ("open", "closed", "all") or values.get("nested", "false") != "false"
                     or not 1 <= int(values.get("limit", "100")) <= 500):
                 raise ValueError()
         if parts.path.endswith("/FILL") and not 1 <= int(values.get("page_size", "100")) <= 100:
@@ -99,7 +99,7 @@ def rows(value, label, *, ids=False):
 
 
 def order_page(keys, status, limit, token=None):
-    params = dict(status=status, limit=limit, nested="false")
+    params = dict(status=status, limit=limit, nested="false", direction="desc")
     if cursor(token):
         params["before_order_id"] = token
     return rows(get("/v2/orders?" + urlencode(params), keys), "orders", ids=True)
@@ -138,6 +138,22 @@ def fetch_snapshot(keys):
                 orders_truncated=False)
 
 
+def fetch_orders(keys, status="all", order_token=None):
+    """A broker order page, including filled/canceled entries and individual legs."""
+    if status not in ("all", "open", "closed"):
+        raise ValueError("Order status must be all, open or closed.")
+    order_token = cursor(order_token)
+    account = get("/v2/account", keys)
+    if not isinstance(account, dict) or not account.get("id") or not account.get("currency"):
+        raise AlpacaError("Alpaca returned an incomplete account snapshot.")
+    orders = order_page(keys, status, 100, order_token)
+    next_token = cursor(orders[-1]["id"]) if len(orders) == 100 else None
+    if next_token and next_token == order_token:
+        raise AlpacaError("Alpaca order pagination did not advance. Return to the newest orders.")
+    return dict(account=account, orders=orders, next_order_token=next_token,
+                fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
 def fetch_history(keys, fill_token=None, order_token=None):
     fill_token, order_token = cursor(fill_token), cursor(order_token)
     params = dict(direction="desc", page_size=100)
@@ -159,6 +175,8 @@ _lock = threading.Lock()
 _cache = None
 _history_lock = threading.Lock()
 _history_cache = {}
+_orders_lock = threading.Lock()
+_orders_cache = {}
 
 
 def load_snapshot():
@@ -170,6 +188,23 @@ def load_snapshot():
         _cache = None
         result = fetch_snapshot(keys)
         _cache = (keys, time.monotonic() + 30, result)
+        return copy.deepcopy(result)
+
+
+def load_orders(status="all", order_token=None):
+    if status not in ("all", "open", "closed"):
+        raise ValueError("Order status must be all, open or closed.")
+    keys = credentials()
+    key = (keys, status, cursor(order_token))
+    with _orders_lock:
+        cached = _orders_cache.pop(key, None)
+        if cached and time.monotonic() < cached[0]:
+            _orders_cache[key] = cached
+            return copy.deepcopy(cached[1])
+        result = fetch_orders(keys, status, key[2])
+        if len(_orders_cache) >= 16:
+            _orders_cache.pop(next(iter(_orders_cache)))
+        _orders_cache[key] = (time.monotonic() + 30, result)
         return copy.deepcopy(result)
 
 

@@ -106,7 +106,7 @@ class SharedAccountTests(unittest.TestCase):
               patch("market_scan.stock_fundamentals", return_value={"ORCL": (3e9, 104)} if listed else {}),
               patch("market_scan.read_url", return_value=json.dumps({"chart": {"result": [data]}})),
               patch("market_scan.time.time", return_value=(2+(n-1)*7+(0 if day is None else day-n))*86400), patch("market_scan.time.sleep")):
-            self.assertEqual(scan_market(self.db, once=True), 0)
+            self.assertEqual(scan_market(self.db, once=True), 1 if screener_error else 0)
         return load_account(self.db)
 
 

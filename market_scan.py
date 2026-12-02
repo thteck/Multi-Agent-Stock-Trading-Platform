@@ -248,11 +248,32 @@ def _scan_market(db, once, submit_paper, pool):
     migrate_screen(db)
     with db:
         db.execute("INSERT OR IGNORE INTO daily_market_scan(symbol) SELECT DISTINCT symbol FROM paper_account_bars")
+        # Every launch rechecks the complete eligible universe. Saved pattern evidence
+        # stays visible, but cannot trigger an order until its price scan is refreshed.
+        db.execute("UPDATE daily_market_scan SET checked=NULL")
     refreshed = 0
+    screen_ready = False
     started = int(time.time())
     execution_checked = 0
     worker_status(db, paper_execution="enabled" if submit_paper else "disabled",
                   execution_status="Paper execution starting." if submit_paper else "Paper submission disabled.")
+
+    def check_execution(*, force=False):
+        nonlocal execution_checked
+        if not submit_paper or (not force and time.time() - execution_checked < 30):
+            return
+        from execution import execute_pending
+        try:
+            result = execute_pending(db, allow_entries=screen_ready)
+            worker_status(db, execution_status=result)
+        except Exception as exc:
+            # Broker transport errors are redacted by the adapter. Continue discovery.
+            from alpaca import AlpacaError
+            message = str(exc) if isinstance(exc, AlpacaError) else type(exc).__name__
+            worker_status(db, execution_status=f"Paper execution unavailable: {message}")
+            print(f"Paper execution unavailable: {message}", flush=True)
+        execution_checked = time.time()
+
     while True:
         now = int(time.time())
         worker_status(db, heartbeat=now)
@@ -273,9 +294,11 @@ def _scan_market(db, once, submit_paper, pool):
                 worker_status(db, screen_source=source, screen_error="", screen_updated=now,
                               listed_count=len(symbols), fundamentals_count=len(symbols & fundamentals.keys()))
                 refreshed = now
+                screen_ready = True
                 eligible = db.execute(f"SELECT count(*) FROM daily_market_scan WHERE {ELIGIBLE}", screen_params(now)).fetchone()[0]
                 print(f"Scanning {eligible:,} eligible symbols from {len(symbols):,} listings", flush=True)
             except (HTTPException, OSError, ValueError, KeyError) as exc:
+                screen_ready = False
                 worker_status(db, screen_error=str(exc))
                 print(f"Listing refresh unavailable: {exc}", flush=True)
                 if not db.execute("SELECT 1 FROM daily_market_scan LIMIT 1").fetchone():
@@ -284,34 +307,30 @@ def _scan_market(db, once, submit_paper, pool):
                     time.sleep(60)
                     continue
                 refreshed = now-86400+600
-        if submit_paper and now - execution_checked >= 30:
-            from execution import execute_pending
-            try:
-                result = execute_pending(db)
-                worker_status(db, execution_status=result)
-            except Exception as exc:
-                # Broker transport errors are redacted by the adapter. Continue discovery.
-                from alpaca import AlpacaError
-                message = str(exc) if isinstance(exc, AlpacaError) else type(exc).__name__
-                worker_status(db, execution_status=f"Paper execution unavailable: {message}")
-                print(f"Paper execution unavailable: {message}", flush=True)
-            execution_checked = now
+        check_execution()
         since = reset_time(db)
+        cutoff = started if once else now - SCAN_INTERVAL
         rows = db.execute(f"""SELECT symbol,checked,strategy,eligible FROM
             (SELECT symbol,checked,strategy,({ELIGIBLE}) AS eligible FROM daily_market_scan) AS q
-            WHERE eligible OR EXISTS (SELECT 1 FROM paper_account_bars b WHERE b.symbol=q.symbol AND b.day>=?)
+            WHERE (eligible OR EXISTS (SELECT 1 FROM paper_account_bars b WHERE b.symbol=q.symbol AND b.day>=?))
+            AND (strategy IS NULL OR strategy!=? OR checked IS NULL OR checked<?)
             ORDER BY CASE WHEN strategy=? THEN 1 ELSE 0 END, checked,symbol LIMIT ?""",
-                         (*screen_params(now), since // 86400, selection.version, SCAN_WORKERS)).fetchall()
-        cutoff = started if once else now - SCAN_INTERVAL
-        rows = [row for row in rows if row[2] != selection.version or row[1] is None or row[1] < cutoff]
+                         (*screen_params(now), since // 86400, selection.version, cutoff,
+                          selection.version, SCAN_WORKERS)).fetchall()
         if not rows:
             if once:
-                return 0
+                check_execution(force=True)
+                return 0 if screen_ready else 1
             time.sleep(5 if submit_paper else 30)
             continue
         results = list(pool.map(lambda row: inspect_symbol(row, selection), rows))
         for row, result in zip(rows, results, strict=True):
             save_scan(db, row, result, selection)
+        # A short --once pass must execute newly saved setups before returning.
+        # Continuous scans also act as soon as a fresh setup is discovered.
+        if any(result[2] and any(e.get("kind") == "setup" for e in json.loads(result[2]).get("events", []))
+               for result in results):
+            check_execution(force=True)
         time.sleep(60 if any(r[5] for r in results) else .25)
 
 

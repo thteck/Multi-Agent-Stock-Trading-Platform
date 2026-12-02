@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 import alpaca
 import alpaca_execution as broker
+from entry_policy import entry_invalidation, max_entry_gap_pct
 from weekly import STRATEGY, monday
 from monitor import chart_url, parse_quote, stock_chart, stock_bars
 from signal_selection import market_selection, session_date
@@ -26,6 +27,12 @@ def initialise(db):
             client_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL,
             signal_time INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL,
             payload TEXT, broker_id TEXT, updated INTEGER NOT NULL)""")
+        # Old workers waited locally for pullbacks. These unsent setups now need
+        # normal validation for a resting limit; do not label them broker orders.
+        db.execute("""UPDATE alpaca_signal_orders SET detail=?
+            WHERE state='waiting' AND broker_id IS NULL AND payload IS NULL AND detail=?""",
+                   ("Awaiting validation for automatic limit submission.",
+                    "Waiting: price has not reached the pullback entry."))
 
 
 def decimal(value):
@@ -49,7 +56,7 @@ def record(db, client_id, account_id, symbol, stamp, state, detail, payload=None
             ON CONFLICT(client_id) DO UPDATE SET state=excluded.state,detail=excluded.detail,
             payload=COALESCE(excluded.payload,alpaca_signal_orders.payload),
             broker_id=COALESCE(excluded.broker_id,alpaca_signal_orders.broker_id),updated=excluded.updated
-            WHERE excluded.state NOT IN ('waiting','skipped') OR alpaca_signal_orders.state='waiting'""",
+            WHERE excluded.state NOT IN ('waiting','skipped','invalidated') OR alpaca_signal_orders.state='waiting'""",
                    (client_id, account_id, symbol, stamp, state, detail,
                     json.dumps(payload) if payload else None, broker_id, int(time.time())))
 
@@ -91,11 +98,14 @@ def order_payload(signal, symbol, client_id, account, positions, orders, observa
     price, opening, low, high = [observation[k] for k in ("price", "open", "low", "high")]
     if low <= stop or high >= target:
         return None, "Skipped: stop or target already touched before submission."
+    invalidation = entry_invalidation(entry, price)
+    if invalidation:
+        return None, invalidation
     if signal["entry_type"] == "pullback":
         if opening < floor or low < floor:
             return None, "Skipped: price broke below the entry range."
-        if price > entry:
-            return None, "Waiting: price has not reached the pullback entry."
+        # Submit the limit even above entry: Alpaca holds it until executable.
+        # Proximity, invalidation, cash and exposure gates still apply.
     elif signal["entry_type"] == "breakout":
         if opening > entry:
             return None, "Skipped: market opened above the breakout entry."
@@ -137,7 +147,7 @@ def reconcile(db, keys, account_id, is_open, session_day, lease):
     """Resolve ambiguous submissions without repeating POST; leave filled bracket protection alone."""
     unresolved = False
     records = db.execute("""SELECT client_id,symbol,signal_time,state,payload FROM alpaca_signal_orders
-        WHERE account_id=? AND state NOT IN ('waiting','skipped','filled','canceled','expired','rejected','replaced')""",
+        WHERE account_id=? AND state NOT IN ('waiting','skipped','invalidated','filled','canceled','expired','rejected','replaced')""",
                          (account_id,)).fetchall()
     for client_id, symbol, stamp, state, raw in records:
         renew_lease(db, lease)
@@ -160,13 +170,14 @@ def reconcile(db, keys, account_id, is_open, session_day, lease):
                 try:
                     observation = market_observation(symbol, time.time())
                     cancel_entry = (observation["low"] <= decimal(payload["stop_loss"]["stop_price"])
-                                    or observation["high"] >= decimal(payload["take_profit"]["limit_price"]))
+                                    or observation["high"] >= decimal(payload["take_profit"]["limit_price"])
+                                    or bool(entry_invalidation(payload["limit_price"], observation["price"])))
                 except (alpaca.AlpacaError, OSError, KeyError, TypeError, ValueError):
                     # Cancel an unfilled entry when its price cannot be monitored safely.
                     cancel_entry = True
             if cancel_entry and decimal(order.get("filled_qty")) == 0:
                 broker.cancel(keys, order["id"])
-                status, details = "cancel_pending", "Cancel requested for an unfilled entry: session ended or setup cannot be verified."
+                status, details = "cancel_pending", "Cancel requested for an unfilled entry: session ended, entry moved too far from price, or setup cannot be verified."
         record(db, client_id, account_id, symbol, stamp, status, details, broker_id=order["id"])
     return unresolved
 
@@ -179,7 +190,7 @@ def renew_lease(db, lease):
         raise alpaca.AlpacaError("Paper executor lease expired; another worker may have taken over.")
 
 
-def execute_pending(db):
+def execute_pending(db, *, allow_entries=True):
     """Serialize account sizing across workers sharing this database."""
     lease = uuid.uuid4().hex
     with db:
@@ -190,14 +201,15 @@ def execute_pending(db):
     if not claimed:
         return "Another worker is checking paper execution."
     try:
-        return _execute_pending(db, lease)
+        return _execute_pending(db, lease, allow_entries=allow_entries)
     finally:
         with db:
             db.execute("DELETE FROM alpaca_execution_lock WHERE id=1 AND owner=?", (lease,))
 
 
-def _execute_pending(db, lease):
+def _execute_pending(db, lease, *, allow_entries=True):
     from market_scan import ELIGIBLE, screen_params
+    max_entry_gap_pct()  # Report invalid configuration before inspecting or submitting orders.
     initialise(db)
     keys = alpaca.credentials()
     market_clock = broker.clock(keys)
@@ -211,6 +223,8 @@ def _execute_pending(db, lease):
     account_id = account["id"]
     if reconcile(db, keys, account_id, market_clock["is_open"], session_day, lease):
         return "Submission outcome unknown; new entries paused pending broker reconciliation."
+    if not allow_entries:
+        return "New paper entries paused until the market screen refresh succeeds."
     if (account.get("status") != "ACTIVE" or account.get("currency") != "USD"
             or any(account.get(k) is not False for k in ("trading_blocked", "account_blocked"))):
         return "Paper account is not active for trading."
@@ -264,8 +278,10 @@ def _execute_pending(db, lease):
             record(db, client_id, account_id, symbol, stamp, "waiting", "Waiting for valid, fresh market data.")
             continue
         if payload is None:
+            state = ("invalidated" if detail.startswith("Invalidated") else
+                     "skipped" if detail.startswith("Skipped") else "waiting")
             record(db, client_id, account_id, symbol, stamp,
-                   "skipped" if detail.startswith("Skipped") else "waiting", detail)
+                   state, detail)
             continue
         fresh_clock = broker.clock(keys)
         fresh_time = datetime.fromisoformat(fresh_clock["timestamp"].replace("Z", "+00:00"))

@@ -51,19 +51,19 @@ Run from the repository root with Python 3.11 or newer. The core uses the standa
 
 1. Start `python dashboard.py` and open http://127.0.0.1:8765. Select a ticker in **Market signals** to update its chart in place. The list retains its scroll position when selecting a ticker and when the page refreshes. Chart markers show the strategy replay for that stock.
 2. Run `python monitor.py` for market-wide discovery and local strategy replay. It records qualifying plans and subsequent completed daily bars in SQLite. Already tracked symbols continue receiving price updates if they leave the entry screen. The scanner continues to use Yahoo price history and Nasdaq listings/fundamentals.
-3. **Orders** at `/orders` shows Alpaca open orders. **Existing trades** at `/trades` shows Alpaca positions, cash, buying power and account equity. **Historical trades** at `/history` shows an expandable journal of completed stock trades, monthly results, win/loss statistics and P&L charts. Use the links inside the journal to browse older execution pages or return to the newest page. These pages refresh every minute and require the [Alpaca connection](docs/alpaca.md). The local simulator has its own orders, positions and trade journal at `/simulation/orders`, `/simulation/trades` and `/simulation/history`. The synthetic walkthrough is at `/?source=demo`.
+3. **Orders** at `/orders` shows all Alpaca orders, including filled buys and bracket legs, including pending entries, with links to older orders. **Existing trades** at `/trades` shows Alpaca positions, cash, buying power and account equity. **Historical trades** at `/history` shows an expandable journal of completed stock trades, monthly results, win/loss statistics and P&L charts. Use the links inside the journal to browse older execution pages or return to the newest page. These pages refresh every minute and require the [Alpaca connection](docs/alpaca.md). The local simulator has its own orders, positions and trade journal at `/simulation/orders`, `/simulation/trades` and `/simulation/history`. The synthetic walkthrough is at `/?source=demo`.
 4. For optional free-text routing, configure an installed local Ollama model via `DR1_LOCAL_MODEL` before starting the UI. Fixed report buttons work independently.
 5. Run `python -m unittest -v`. To replay your own daily bars, use `python paper.py bars.csv` with the header `time,open,high,low,close` and ISO dates in chronological order. The original annotated example runs with `python paper.py sample.csv`.
 
 ## Alpaca paper account
 
-The account pages use Alpaca paper data. Open `/trades` for balances and positions, `/orders` for open orders, and `/history` for the trade journal. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
+The account pages use Alpaca paper data. Open `/trades` for balances and positions, `/orders` for all broker orders, and `/history` for the trade journal. The Orders page shows one list of all broker orders, including pending entries, held bracket legs, filled buys and canceled orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
 
 To scan and automatically submit qualifying paper orders, run these in separate terminals from the repository root:
 
 ```powershell
 $env:DR1_SIGNAL_MODE = "rules"
-.\.venv\Scripts\python.exe monitor.py --submit-paper
+.\.venv\Scripts\python.exe monitor.py
 ```
 
 ```powershell
@@ -71,9 +71,11 @@ $env:DR1_SIGNAL_MODE = "rules"
 .\.venv\Scripts\python.exe dashboard.py
 ```
 
-Without `--submit-paper`, the monitor only scans and simulates. With it, the worker checks execution approximately every 30 seconds between stock requests. Only an unblocked setup confirmed on the preceding exchange session can open a new order. It must have 20 completed sessions averaging at least $10m of daily dollar volume, a fresh regular-session quote, a valid entry range, and at least 2R before the prior high. Orders are capped at 1% planned equity risk, 10% equity notional and available cash, with at most five held/ordered symbols. These are quality and exposure gates, not proof of profitability.
+Every launch of `monitor.py` refreshes the exchange listings and fundamentals, rescreens every eligible stock even if it was checked recently, and enables Alpaca paper submission by default. Saved scan results cannot trigger a new entry until rescanned. A failed market-screen refresh pauses new entries while existing orders are reconciled. The worker checks execution about every 30 seconds between requests and immediately after discovering setups. `--once` finishes a complete scan and a final execution check before exiting. Use `--no-submit-paper` for scanning and simulation only; `--submit-paper` remains a compatible explicit option. An individual `--symbol` replay never enables trading by default.
 
-The worker submits whole-share GTC limit brackets to the fixed Alpaca paper endpoint. It waits for the pullback or breakout trigger and never bids above the planned entry. The stop and target accompany the entry. The dashboard's **Alpaca paper execution** panel shows waiting, skipped and broker statuses. See [execution behavior and limitations](docs/alpaca.md#automatic-paper-execution) before comparing paper broker fills with the local daily simulation.
+Only an unblocked setup confirmed on the preceding exchange session can open a new order. It must have 20 completed sessions averaging at least $10m of daily dollar volume, a fresh regular-session quote, a valid entry range, and at least 2R before the prior high. The absolute gap between entry and current price, divided by current price, must be **at most 1%**. A larger gap permanently invalidates that setup; a later price recovery does not resubmit it. `DR1_MAX_ENTRY_GAP_PCT` configures this percentage and defaults to `1`. Orders are capped at 1% planned equity risk, 10% equity notional and available cash, with at most five held/ordered symbols. These are quality and exposure gates, not proof of profitability.
+
+The worker submits whole-share GTC limit brackets to the fixed Alpaca paper endpoint. A qualifying pullback signal submits its buy limit immediately, even while the market price is above entry within the 1% gap. Alpaca holds the unfilled limit until it can execute at the entry price or better; a fill is not guaranteed. Breakout entries still require their trigger. The worker never bids above the planned entry. The stop and target accompany the entry. Entirely unfilled entries are canceled if their gap exceeds the limit; partial and filled entries retain their protection. The dashboard's **Alpaca paper execution** panel shows waiting, invalidated, skipped and broker statuses. See [execution behavior and limitations](docs/alpaca.md#automatic-paper-execution) before comparing paper broker fills with the local daily simulation.
 
 ## Previous IBKR connection
 

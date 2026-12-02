@@ -69,6 +69,42 @@ class ScanTests(unittest.TestCase):
             with scanner_lock(path):
                 pass
 
+    def test_restart_rescreens_recent_symbols_and_one_pass_executes_new_results(self):
+        symbols = {'AAA', 'BBB', 'CCC', 'DDD', 'EEE'}
+        snapshots = []
+        def execution_check(db, *, allow_entries):
+            snapshots.append((allow_entries, db.execute(
+                'SELECT count(*) FROM daily_market_scan WHERE checked > 0').fetchone()[0]))
+            return 'Paper execution checked.'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'market.sqlite3'
+            with (patch('market_scan.universe', return_value=symbols) as listings,
+                  patch('market_scan.stock_fundamentals', return_value={s: (3e9, 100) for s in symbols}),
+                  patch('market_scan.inspect_symbol', return_value=('clear', None, None, [], None, False)) as inspect,
+                  patch('execution.execute_pending', side_effect=execution_check),
+                  patch('market_scan.time.time', return_value=1800000000), patch('market_scan.time.sleep')):
+                for _ in range(2):
+                    snapshots.clear()
+                    self.assertEqual(run_market(path, once=True, submit_paper=True), 0)
+                    self.assertEqual(snapshots[0], (True, 0))  # No saved result can execute at startup.
+                    self.assertEqual(snapshots[-1], (True, len(symbols)))
+                self.assertEqual(listings.call_count, 2)
+                self.assertEqual(inspect.call_count, 2 * len(symbols))
+
+    def test_cached_screen_cannot_enable_new_entries_after_refresh_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'market.sqlite3'
+            with (patch('market_scan.universe', return_value={'AAA'}),
+                  patch('market_scan.stock_fundamentals', return_value={'AAA': (3e9, 100)}),
+                  patch('market_scan.inspect_symbol', return_value=('clear', None, None, [], None, False)),
+                  patch('market_scan.time.time', return_value=1800000000), patch('market_scan.time.sleep')):
+                self.assertEqual(run_market(path, once=True), 0)
+                with (patch('market_scan.universe', side_effect=OSError('offline')),
+                      patch('execution.execute_pending', return_value='Paused') as execute):
+                    self.assertEqual(run_market(path, once=True, submit_paper=True), 1)
+                    self.assertTrue(execute.called)
+                    self.assertTrue(all(c.kwargs['allow_entries'] is False for c in execute.call_args_list))
+
     def test_total_feed_failure_is_saved_for_dashboard(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"market.sqlite3"

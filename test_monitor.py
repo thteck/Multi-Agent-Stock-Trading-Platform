@@ -1,10 +1,18 @@
 import sqlite3
 import unittest
+from unittest.mock import patch
 
-from monitor import collect
+from monitor import collect, main
 
 
 class MonitorTests(unittest.TestCase):
+    def test_market_monitor_submits_by_default_with_explicit_scan_only_override(self):
+        for flags, enabled in (([], True), (['--submit-paper'], True), (['--no-submit-paper'], False)):
+            with (self.subTest(flags=flags), patch('sys.argv', ['monitor.py', '--once', *flags]),
+                  patch('market_scan.run_market', return_value=0) as run_market):
+                self.assertEqual(main(), 0)
+                run_market.assert_called_once_with('market.sqlite3', True, submit_paper=enabled)
+
     def test_completed_only_and_restart(self):
         with sqlite3.connect(":memory:") as db:
             rows = [[172800, 1, 4, 2, 3, 1], [86400, 2, 5, 3, 4, 1]]

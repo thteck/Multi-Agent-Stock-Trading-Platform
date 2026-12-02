@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 import alpaca
 import alpaca_execution as broker
 import execution
+from entry_policy import entry_invalidation, max_entry_gap_pct
 from dashboard import FIXTURE
 from weekly import STRATEGY
 from market_scan import evaluate
@@ -18,7 +19,7 @@ from signal_selection import market_selection
 
 class ExecutionTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict('os.environ', DR1_SIGNAL_MODE='rules'))
+        self.enterContext(patch.dict('os.environ', DR1_SIGNAL_MODE='rules', DR1_MAX_ENTRY_GAP_PCT='1'))
         self.now = datetime.fromisoformat('2026-11-30T10:00:00-05:00')
         self.enterContext(patch('execution.time.time', return_value=self.now.timestamp()))
         self.db = sqlite3.connect(':memory:')
@@ -60,6 +61,32 @@ class ExecutionTests(unittest.TestCase):
         execution.execute_pending(self.db)
         self.assertEqual(self.submit.call_count,1)
         self.cancel.assert_not_called()
+
+    def test_pullback_limit_is_submitted_before_price_reaches_entry(self):
+        self.observation.update(price=Decimal('104'), open=Decimal('104'), low=Decimal('103.75'), high=Decimal('104.20'))
+        self.assertIn('submitted 1', execution.execute_pending(self.db))
+        payload = self.submit.call_args.args[1]
+        self.assertLess(Decimal(payload['limit_price']), self.observation['low'])
+        self.assertEqual(payload['limit_price'], '103.33')
+        self.assertEqual(payload['type'], 'limit')
+        self.assertEqual(payload['order_class'], 'bracket')
+        # A still-unfilled broker limit remains resting on the next check.
+        self.lookup.return_value = self.order
+        execution.execute_pending(self.db)
+        self.submit.assert_called_once()
+        self.cancel.assert_not_called()
+
+    def test_legacy_local_pullback_wait_is_rechecked_for_broker_submission(self):
+        execution.initialise(self.db)
+        execution.record(self.db, self.client_id, self.account['id'], 'TEST', self.signal['time'],
+                         'waiting', 'Waiting: price has not reached the pullback entry.')
+        execution.initialise(self.db)
+        self.assertEqual(self.db.execute('SELECT detail FROM alpaca_signal_orders').fetchone()[0],
+                         'Awaiting validation for automatic limit submission.')
+        self.observation.update(price=Decimal('104'), high=Decimal('104.20'))
+        execution.execute_pending(self.db)
+        self.submit.assert_called_once()
+        self.assertEqual(self.db.execute('SELECT state FROM alpaca_signal_orders').fetchone()[0], 'accepted')
 
     def test_ambiguous_submission_never_reposts_and_blocks_new_entries(self):
         self.submit.side_effect = broker.PaperAPIError('timeout')
@@ -108,6 +135,38 @@ class ExecutionTests(unittest.TestCase):
         execution.execute_pending(self.db)
         self.submit.assert_not_called()
         self.assertEqual(self.db.execute('SELECT state FROM alpaca_signal_orders').fetchone()[0],'waiting')
+
+    def test_entry_more_than_one_percent_away_is_permanently_invalidated(self):
+        self.observation.update(price=Decimal('105'), high=Decimal('106'))
+        execution.execute_pending(self.db)
+        state, detail = self.db.execute('SELECT state,detail FROM alpaca_signal_orders').fetchone()
+        self.assertEqual(state, 'invalidated')
+        self.assertIn('maximum gap is 1%', detail)
+        self.observation.update(price=Decimal('103'), high=Decimal('104'))
+        execution.execute_pending(self.db)
+        self.submit.assert_not_called()
+        self.cancel.assert_not_called()
+
+    def test_unfilled_order_drifting_away_is_canceled_without_canceling_partial_protection(self):
+        execution.execute_pending(self.db)
+        self.lookup.return_value = self.order
+        self.observation.update(price=Decimal('105'), high=Decimal('106'))
+        execution.execute_pending(self.db)
+        self.cancel.assert_called_once()
+        self.lookup.return_value = dict(self.order, filled_qty='1', status='partially_filled')
+        execution.execute_pending(self.db)
+        self.assertEqual(self.cancel.call_count, 1)
+        self.assertEqual(self.submit.call_count, 1)
+
+    def test_failed_startup_screen_only_reconciles_existing_orders(self):
+        self.assertIn('screen refresh', execution.execute_pending(self.db, allow_entries=False))
+        self.submit.assert_not_called()
+        execution.execute_pending(self.db)
+        self.lookup.return_value = self.order
+        self.observation['low'] = Decimal('99')
+        execution.execute_pending(self.db, allow_entries=False)
+        self.cancel.assert_called_once()
+        self.assertEqual(self.submit.call_count, 1)
 
     def test_invalidated_pending_entry_is_canceled_but_filled_protection_is_left_alone(self):
         execution.execute_pending(self.db)
@@ -160,6 +219,21 @@ class ExecutionTests(unittest.TestCase):
 
 
 class TransportAndFeedTests(unittest.TestCase):
+    def test_entry_gap_uses_current_price_and_accepts_exactly_one_percent(self):
+        with patch.dict('os.environ', DR1_MAX_ENTRY_GAP_PCT='1'):
+            for entry in ('99', '100', '101'):
+                self.assertIsNone(entry_invalidation(entry, '100'))
+            for entry in ('98.9999', '101.0001'):
+                self.assertIn('Invalidated', entry_invalidation(entry, '100'))
+            for price in ('0', '-1', 'NaN', 'Infinity'):
+                with self.subTest(price=price), self.assertRaises(ValueError):
+                    entry_invalidation('100', price)
+        with patch.dict('os.environ', DR1_MAX_ENTRY_GAP_PCT='2'):
+            self.assertIsNone(entry_invalidation('101.5', '100'))
+        for value in ('0', '-1', 'NaN', 'Infinity', 'abc', '101'):
+            with patch.dict('os.environ', DR1_MAX_ENTRY_GAP_PCT=value), self.assertRaises(ValueError):
+                max_entry_gap_pct()
+
     def test_only_valid_paper_brackets_are_transmitted_and_errors_are_redacted(self):
         payload=dict(symbol='AAPL',qty='1',side='buy',type='limit',time_in_force='gtc',order_class='bracket',
                      limit_price='100.00',stop_loss={'stop_price':'99.00'},take_profit={'limit_price':'102.00'},

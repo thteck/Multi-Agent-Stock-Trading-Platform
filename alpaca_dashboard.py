@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
-from alpaca import AlpacaError, load_history, load_snapshot
+from alpaca import AlpacaError, load_history, load_orders, load_snapshot
 from journal_view import journal
 from trade_journal import broker_journal, broker_open_risk
 
@@ -106,19 +106,36 @@ def positions_table(positions, currency):
 
 
 ORDER_COLUMNS = (
-    ("symbol", "Symbol", text), ("submitted_at", "Submitted (UTC)", timestamp),
-    ("side", "Side", text), ("qty", "Quantity", amount), ("notional", "Notional", money),
+    ("symbol", "Asset", text), ("type", "Order type", text),
+    ("side", "Side", text), ("qty", "Quantity", amount),
     ("filled_qty", "Filled quantity", amount), ("filled_avg_price", "Average fill", money),
-    ("type", "Order type", text), ("order_class", "Order class", text),
-    ("time_in_force", "Duration", text), ("limit_price", "Limit price", money),
-    ("stop_price", "Stop price", money), ("status", "Status", text),
-    ("id", "Order ID", text), ("client_order_id", "Client order ID", text))
+    ("status", "Status", text), ("limit_price", "Limit price", money), ("stop_price", "Stop price", money),
+    ("submitted_at", "Submitted (UTC)", timestamp), ("filled_at", "Filled (UTC)", timestamp),
+    ("expires_at", "Expires (UTC)", timestamp), ("order_class", "Order class", text),
+    ("time_in_force", "Duration", text))
 
 
-def orders_table(orders, currency):
-    return table("Current orders", orders, ORDER_COLUMNS,
-                 "No open orders in this Alpaca paper account.",
-                 f"All open Alpaca orders, including bracket legs. Prices and notional amounts in {currency}.")
+def orders_table(orders, currency, status="open"):
+    title = {"all": "Broker orders", "open": "Open orders", "closed": "Closed orders"}[status]
+    return table(title, orders, ORDER_COLUMNS,
+                 f"No {'orders' if status == 'all' else status + ' orders'} in this Alpaca paper account.",
+                 f"Broker-reported orders, including pending buys and bracket legs, newest first. Prices in {currency}.")
+
+
+def orders_body(snapshot, order_token):
+    body = ('<div class="orders-toolbar">'
+            '<a href="https://app.alpaca.markets/account/orders" target="_blank" rel="noopener noreferrer">'
+            'Open Alpaca orders ↗</a></div>')
+    body += orders_table(snapshot["orders"], snapshot["account"]["currency"], "all")
+    links = []
+    if order_token:
+        links.append('<a href="/orders">Newest orders</a>')
+    if snapshot.get("next_order_token"):
+        query = urlencode(dict(order_token=snapshot["next_order_token"]))
+        links.append(f'<a href="/orders?{text(query)}">Older orders</a>')
+    if links:
+        body += '<nav class="order-pagination" aria-label="Order pages">' + ' · '.join(links) + '</nav>'
+    return body
 
 
 def history_body(history, snapshot, fill_token):
@@ -150,9 +167,9 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
     if section not in ("/alpaca", "/orders", "/trades", "/history"):
         raise ValueError("Unknown Alpaca account page")
     intro = ("<p>Source: Alpaca paper trading. Account values and activity are retrieved from your broker. "
-             "This page refreshes every minute. Automatic order submission is not enabled.</p>")
+             "This page refreshes every minute.</p>")
     try:
-        snapshot = load_snapshot()
+        snapshot = load_orders("all", order_token) if section == "/orders" else load_snapshot()
         history = load_history(fill_token=fill_token, order_token=order_token) if section == "/history" else None
     except AlpacaError as exc:
         heading = "<h1>Historical trades</h1>" if section == "/history" else ""
@@ -168,7 +185,9 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
         body += "<p role='status'>Alpaca reports a trading or account restriction.</p>"
     if section in ("/alpaca", "/trades"):
         body += balances(account) + positions_table(snapshot["positions"], currency)
-    if section in ("/alpaca", "/orders"):
+    if section == "/orders":
+        body += orders_body(snapshot, order_token)
+    if section == "/alpaca":
         body += orders_table(snapshot["orders"], currency)
         if snapshot.get("orders_truncated"):
             body += "<p role='status'>The broker order list is incomplete; more orders may exist in Alpaca.</p>"
