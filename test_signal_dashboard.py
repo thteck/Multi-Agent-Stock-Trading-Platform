@@ -23,6 +23,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.enterContext(patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")))
         self.load_watchlist = self.enterContext(patch("watchlist_dashboard.load_watchlist",
             return_value=dict(id="dr1", name="DR1", assets=[], symbols=[], exists=True)))
+        self.entry_orders = self.enterContext(patch("watchlist_dashboard._entry_orders", return_value={}))
 
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])
@@ -105,3 +106,18 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn('href="/?signal=MSFT" aria-current="true"', page)
         self.assertIn("Chart temporarily unavailable", page)
         self.assertIn("remains in the DR1 watchlist", page)
+
+    def test_rows_show_broker_buy_status_or_an_explicit_missing_order(self):
+        self.load_watchlist.return_value = dict(symbols=["AAPL", "BKNG", "MSFT"], exists=True)
+        self.entry_orders.return_value = {"AAPL": {"status": "accepted"}, "BKNG": {"status": "filled"}}
+        with patch("watchlist_dashboard.chart_data", return_value=(self.bars, None)):
+            page = scanner_page()
+            self.assertIn("2 of 3 tickers", page)
+            for status in ("Latest DR1 buy · Accepted", "Latest DR1 buy · Filled", "No DR1 buy order"):
+                self.assertIn(status, page)
+            self.assertNotIn("monitoring", page.lower())
+            self.entry_orders.side_effect = AlpacaError("offline")
+            page = scanner_page()
+        self.assertIn("Order status unavailable", page)
+        self.assertNotIn("No DR1 buy order", page)
+        self.assertIn('data-symbol="AAPL"', page)

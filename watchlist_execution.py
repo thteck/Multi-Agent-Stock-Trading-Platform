@@ -1,236 +1,281 @@
-"""Execute DR1 paper brackets with Alpaca as the durable order store.
-
-Unsent decisions live only in memory. Session price extremes reconstruct entry
-invalidations after a restart; deterministic broker client IDs identify orders.
-"""
-import re
+"""Submit confirmed DR1 entries to Alpaca paper and reconcile broker-owned brackets."""
 import threading
 import time
-from datetime import datetime, timedelta
+from uuid import UUID
+from datetime import datetime, timedelta, timezone
 
 import alpaca
 import alpaca_execution as broker
-from entry_policy import entry_invalidation, max_entry_gap_pct
-from execution import TERMINAL, decimal, identifier, market_observation, order_payload
-from market_scan import screen_limits
+from execution import MAX_POSITIONS, TERMINAL, decimal, identifier, occupied_symbols, order_payload
+from market_scan import SCAN_INTERVAL, screen_limits
 from signal_selection import market_selection, session_date
-from weekly import STRATEGY, monday
+from weekly import DAY, STRATEGY, monday
 
 
 def _clock(keys):
-    clock = broker.clock(keys)
     try:
-        now = datetime.fromisoformat(clock["timestamp"].replace("Z", "+00:00"))
-        if (now.tzinfo is None or abs(now.timestamp() - time.time()) > 120
-                or type(clock.get("is_open")) is not bool):
+        clock = broker.clock(keys)
+        stamp = clock["timestamp"]
+        now = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if now.tzinfo is None or abs(now.timestamp() - time.time()) > 120 or type(clock.get("is_open")) is not bool:
             raise ValueError()
-        return clock, now
+        return now, clock["is_open"]
     except (KeyError, TypeError, ValueError, AttributeError):
         raise alpaca.AlpacaError("Broker clock is stale or invalid.") from None
 
 
-def _identity(order, client_id):
-    if (not isinstance(order, dict) or not order.get("id")
-            or order.get("client_order_id") != client_id):
+def _sessions(keys, now, is_open):
+    # The weekly scanner releases Friday's candle on Saturday UTC. Use the
+    # exchange calendar for the actual final session, including holiday weeks.
+    start = datetime.fromtimestamp((monday(now.timestamp() + 2 * DAY) - 7) * DAY, timezone.utc).date()
+    end = start + timedelta(days=4)
+    today = now.date().isoformat()
+    days = broker.calendar(keys, start.isoformat(), today)
+    confirmation = max((d["date"] for d in days if start.isoformat() <= d["date"] <= end.isoformat()), default=None)
+    quote_session = max((d["date"] for d in days if d["date"] < today or
+                         (d["date"] == today and (is_open or now.strftime("%H:%M") >= d["close"]))), default=None)
+    return confirmation, quote_session
+
+
+def _distance(candidate, now, is_open, quote_session):
+    quote = candidate.get("quote") or {}
+    try:
+        stamp = quote["quote_time"]
+        price = decimal(quote["price"])
+        if (price <= 0 or quote["currency"] != "USD" or quote.get("symbol") != candidate["symbol"]
+                or stamp > now.timestamp() or session_date(stamp).isoformat() != quote_session
+                or (is_open and now.timestamp() - stamp > 2 * SCAN_INTERVAL)):
+            return None
+        return abs(decimal(candidate["evidence"]["entry"]) - price) / price
+    except (alpaca.AlpacaError, KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _active_account(account):
+    return (account.get("status") == "ACTIVE" and account.get("currency") == "USD"
+            and all(account.get(k) is False for k in ("trading_blocked", "account_blocked")))
+
+
+def _identity(order, client_id, symbol):
+    if (not isinstance(order, dict) or not order.get("id") or not order.get("status")
+            or not alpaca.is_dr1_entry(order) or order["client_order_id"] != client_id
+            or order.get("symbol") != symbol.replace("-", ".")):
         raise alpaca.AlpacaError("Broker order identity could not be verified.")
     return order
 
 
-def _nested_order(keys, order):
-    order_id = order.get("id", "")
-    if not isinstance(order_id, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", order_id):
-        raise alpaca.AlpacaError("Invalid broker order identifier.")
-    result = broker._request("/v2/orders/" + order_id + "?nested=true", keys)
-    _identity(result, order["client_order_id"])
-    if result["id"] != order_id:
-        raise alpaca.AlpacaError("Broker order identity could not be verified.")
-    return result
+def _confirmed(candidate, session, now, cap_floor, price_floor):
+    signal, stamp = candidate["evidence"], candidate["bar"]
+    return (isinstance(signal, dict) and stamp and signal.get("time") == stamp
+            and signal.get("strategy") == STRATEGY and session_date(stamp).isoformat() == session
+            and candidate.get("market_cap", 0) >= cap_floor and candidate.get("last_price", 0) >= price_floor
+            and decimal(signal.get("close", 0)) >= decimal(price_floor)
+            and 0 <= now - candidate.get("screened_at", 0) <= 2 * DAY
+            and 0 <= now - candidate.get("checked", 0) <= DAY
+            and any(e.get("kind") == "setup" and e.get("signal_time") == stamp and not e.get("blocked")
+                    for e in signal.get("events", [])))
 
 
-def _session_gap(signal, observation):
-    # A restored process can reconstruct any earlier gap breach from the day's
-    # extremes. This is deliberately stricter than sampled-current-price checks.
-    for point in ("low", "high", "price"):
-        reason = entry_invalidation(signal["entry"], observation[point])
-        if reason:
-            return reason + " The regular-session price range preserves this invalidation across restarts."
-    return None
+def _unreported_buys(acknowledged, snapshot):
+    """Reserve the part of each acknowledged entry missing from orders and positions."""
+    open_ids = {o.get("client_order_id") for o in snapshot["orders"]}
+    held = {p["symbol"]: decimal(p["qty"]) for p in snapshot["positions"]}
+    missing = []
+    for client_id, order in acknowledged.items():
+        if client_id not in open_ids:
+            shares = max(0, held.get(order["symbol"], 0))
+            if shares < decimal(order["qty"]):
+                missing.append(dict(order, filled_qty=str(shares)))
+    return missing
 
 
 class PaperExecutor:
-    """One account executor; the monitor serializes workers on this computer."""
+    """One account worker. Alpaca stores each order under an account/symbol/setup ID."""
 
-    def __init__(self):
+    def __init__(self, max_new_orders=None):
         self._records = {}
         self._account_id = None
         self._lock = threading.Lock()
+        self._orders_left = max_new_orders
 
     @property
     def decisions(self):
         return [dict(row) for row in sorted(self._records.values(),
                                            key=lambda row: (-row["updated"], row["symbol"]))]
 
-    def _record(self, client_id, symbol, state, detail, **extra):
-        previous = self._records.get(client_id, {})
-        self._records[client_id] = dict(previous, client_id=client_id, symbol=symbol,
-                                       state=state, detail=detail, updated=int(time.time()), **extra)
+    def has_entry(self, symbol, stamp):
+        row = self._records.get(identifier(self._account_id, symbol, stamp), {})
+        return bool(row.get("broker_id") and row["state"] not in ("unknown", "rejected", "canceled", "expired"))
 
-    def _reconcile(self, keys, snapshot, clock, now):
+    def entry_state(self, symbol, stamp):
+        return self._records.get(identifier(self._account_id, symbol, stamp), {}).get("state")
+
+    def _record(self, client_id, symbol, state, detail, broker_id=None):
+        self._records[client_id] = dict(client_id=client_id, symbol=symbol, state=state,
+                                        detail=detail, updated=int(time.time()), broker_id=broker_id)
+
+    def _record_order(self, order, client_id, symbol):
+        _identity(order, client_id, symbol)
+        self._record(client_id, symbol, order["status"], f"Alpaca: {order['status']}", order["id"])
+
+    def _reconcile(self, keys, snapshot):
+        orders = {o["client_order_id"]: o for o in snapshot["orders"] if alpaca.is_dr1_entry(o)}
         unresolved = False
-        orders = {order.get("client_order_id"): order for order in snapshot["orders"]
-                  if isinstance(order.get("client_order_id"), str)
-                  and re.fullmatch(r"dr1-[a-f0-9]{40}", order["client_order_id"])
-                  and order.get("side") == "buy" and order.get("order_class") == "bracket"}
         for client_id, row in list(self._records.items()):
-            if row["state"] in ("waiting", "skipped", "invalidated", *TERMINAL):
+            if client_id in orders or row["state"] in ("blocked", "deferred", "skipped", *TERMINAL):
                 continue
             order = broker.by_client_id(keys, client_id)
             if order is None:
-                self._record(client_id, row["symbol"], "unknown", "Submission outcome unknown; new entries paused.")
+                self._record(client_id, row["symbol"], "unknown", "Submission outcome unknown at Alpaca.")
                 unresolved = True
                 continue
-            orders[client_id] = _identity(order, client_id)
+            _identity(order, client_id, row["symbol"])
+            orders[client_id] = order
         for client_id, order in orders.items():
-            _identity(order, client_id)
-            symbol = order.get("symbol", self._records.get(client_id, {}).get("symbol", "")).replace(".", "-")
-            status = order.get("status", "unknown")
-            detail = f"Alpaca: {status}"
-            if status not in TERMINAL and decimal(order.get("filled_qty")) == 0:
-                cancel_entry = not clock["is_open"]
-                try:
-                    submitted = datetime.fromisoformat(order["submitted_at"].replace("Z", "+00:00"))
-                    cancel_entry = cancel_entry or submitted.tzinfo is None or submitted.astimezone(now.tzinfo).date() != now.date()
-                    if not cancel_entry:
-                        full = _nested_order(keys, order)
-                        # Refresh fill quantity immediately before deciding cancellation.
-                        if decimal(full.get("filled_qty")) != 0 or full.get("status") in TERMINAL:
-                            self._record(client_id, symbol, full.get("status", status), "Alpaca entry has filled or completed.")
-                            continue
-                        legs = full.get("legs") or []
-                        stop = next(decimal(leg["stop_price"]) for leg in legs
-                                    if leg.get("side") == "sell" and leg.get("stop_price"))
-                        target = next(decimal(leg["limit_price"]) for leg in legs
-                                      if leg.get("side") == "sell" and leg.get("type") == "limit")
-                        observation = market_observation(symbol, now.timestamp())
-                        cancel_entry = (observation["low"] <= stop or observation["high"] >= target
-                                        or bool(_session_gap({"entry": full["limit_price"]}, observation)))
-                except (alpaca.AlpacaError, OSError, KeyError, TypeError, ValueError, StopIteration):
-                    cancel_entry = True
-                if cancel_entry:
-                    # The parent may have filled during monitoring or while the
-                    # worker was offline. Recheck before canceling its remainder.
-                    latest = broker.by_client_id(keys, client_id)
-                    if latest is None:
-                        self._record(client_id, symbol, "unknown", "Cannot verify the entry before cancellation; new entries paused.")
-                        unresolved = True
-                        continue
-                    _identity(latest, client_id)
-                    if decimal(latest.get("filled_qty")) != 0 or latest.get("status") in TERMINAL:
-                        self._record(client_id, symbol, latest.get("status", status), "Alpaca entry has filled or completed.")
-                        continue
-                    broker.cancel(keys, order["id"])
-                    status, detail = "cancel_pending", "Cancel requested for an unfilled entry: session ended or setup cannot be verified."
-            self._record(client_id, symbol, status, detail, broker_id=order["id"])
-            if (status not in TERMINAL and order.get("side") == "buy"
-                    and not any(item.get("id") == order["id"] for item in snapshot["orders"])):
-                snapshot["orders"] = [*snapshot["orders"], order]
-        return unresolved
+            self._record_order(order, client_id, order["symbol"].replace(".", "-"))
+        if unresolved:
+            return None
+        return orders
 
-    def execute(self, candidates, *, allow_entries=True):
+    def _reserve(self, keys, order, snapshot, acknowledged):
+        """A just-filled buy can precede its position in the account snapshot."""
+        if order["status"] in TERMINAL:
+            if decimal(order.get("filled_qty", 0)) <= 0:
+                return
+            if order["symbol"].replace(".", "-") in occupied_symbols(snapshot["positions"], snapshot["orders"]):
+                return
+            # A long-closed bracket must release its slot. Read its exit legs
+            # when the parent has a fill but the snapshot shows no exposure.
+            order_id = str(UUID(order["id"]))
+            full = broker._request("/v2/orders/" + order_id + "?nested=true", keys)
+            _identity(full, order["client_order_id"], order["symbol"])
+            if full["id"] != order["id"]:
+                raise alpaca.AlpacaError("Broker order identity could not be verified.")
+            legs = full.get("legs") or []
+            closed = sum(decimal(leg.get("filled_qty", 0)) for leg in legs
+                         if leg.get("side") == "sell" and leg.get("symbol", order["symbol"]) == order["symbol"])
+            if closed >= decimal(order["filled_qty"]):
+                return
+            order = dict(order, qty=order["filled_qty"])
+        acknowledged[order["client_order_id"]] = order
+
+    def execute(self, candidates, *, allow_entries=True, watchlist=()):
         with self._lock:
-            return self._execute(candidates, allow_entries=allow_entries)
+            return self._execute(candidates, allow_entries, watchlist)
 
-    def _execute(self, candidates, *, allow_entries):
-        max_entry_gap_pct()
+    def _execute(self, candidates, allow_entries, watchlist):
         keys = alpaca.credentials()
-        clock, now = _clock(keys)
         snapshot = alpaca.fetch_snapshot(keys)
         account = snapshot["account"]
         if self._account_id != account["id"]:
             self._records.clear()
             self._account_id = account["id"]
-        if self._reconcile(keys, snapshot, clock, now):
-            return "Submission outcome unknown; new entries paused pending broker reconciliation."
+        known = self._reconcile(keys, snapshot)
+        if known is None:
+            return "Submission outcome unknown. New entries paused pending broker reconciliation."
         if not allow_entries:
             return "New paper entries paused until market screening and the DR1 watchlist are available."
-        if (account.get("status") != "ACTIVE" or account.get("currency") != "USD"
-                or any(account.get(k) is not False for k in ("trading_blocked", "account_blocked"))):
+        if not _active_account(account):
             return "Paper account is not active for trading."
-        if not clock["is_open"]:
-            return "Paper execution enabled; waiting for the next regular market session."
         if market_selection().version != STRATEGY:
             return "Paper execution requires DR1 rules mode."
-        session_day = now.date().isoformat()
-        days = broker.calendar(keys, (now.date() - timedelta(days=14)).isoformat(), session_day)
-        dates = sorted(day["date"] for day in days)
-        if not dates or dates[-1] != session_day or len(dates) < 2:
-            raise alpaca.AlpacaError("Cannot verify the preceding market session.")
-        cap_floor, price_floor = screen_limits()
-        considered = submitted = 0
-        acknowledged = []
-        for candidate in sorted(candidates, key=lambda candidate: candidate["symbol"]):
-            symbol, stamp, signal = candidate["symbol"], candidate["bar"], candidate["evidence"]
-            if (not stamp or not isinstance(signal, dict)
-                    or candidate.get("market_cap", 0) < cap_floor or candidate.get("last_price", 0) < price_floor
-                    or candidate.get("screened_at", 0) < now.timestamp() - 2 * 86400
-                    or candidate.get("checked", 0) < now.timestamp() - 86400
-                    or decimal(signal.get("close", 0)) < decimal(price_floor)
-                    or session_date(stamp).isoformat() != dates[-2] or signal.get("time") != stamp
-                    or monday(stamp) != monday(now.timestamp()) - 7 or signal.get("strategy") != STRATEGY):
-                continue
-            setup = next((event for event in signal.get("events", []) if event.get("kind") == "setup"
-                          and event.get("signal_time") == stamp), None)
-            if not setup or setup.get("blocked"):
-                continue
-            considered += 1
+        if not candidates:
+            return "No confirmed setups to submit."
+        now, is_open = _clock(keys)
+        session, quote_session = _sessions(keys, now, is_open)
+        cap, price = screen_limits()
+        eligible = [c for c in candidates if _confirmed(c, session, now.timestamp(), cap, price)]
+        acknowledged = {}
+        pending = []
+        for candidate in eligible:
+            symbol, stamp = candidate["symbol"], candidate["bar"]
             client_id = identifier(account["id"], symbol, stamp)
-            if self._records.get(client_id, {}).get("state", "waiting") != "waiting":
+            state = self.entry_state(symbol, stamp)
+            if state in ("skipped", "rejected", "canceled", "expired", "replaced"):
                 continue
-            prior = broker.by_client_id(keys, client_id)
-            if prior:
-                _identity(prior, client_id)
-                self._record(client_id, symbol, prior.get("status", "recovered"),
-                             "Recovered existing Alpaca order; submission suppressed.", broker_id=prior["id"])
+            prior = known.get(client_id) or broker.by_client_id(keys, client_id)
+            if prior is not None:
+                self._record_order(prior, client_id, symbol)
+                known[client_id] = prior
+                continue
+            if state == "filled":
+                raise alpaca.AlpacaError("Cannot verify a previously filled DR1 entry.")
+            pending.append(candidate)
+        for prior in known.values():
+            self._reserve(keys, prior, snapshot, acknowledged)
+        missing = _unreported_buys(acknowledged, snapshot)
+        occupied = occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing])
+        ranked = []
+        missing_quotes = []
+        for candidate in pending:
+            symbol = candidate["symbol"]
+            client_id = identifier(account["id"], symbol, candidate["bar"])
+            if self._orders_left == 0:
+                self._record(client_id, symbol, "deferred", "One-pass submission limit reached.")
+                continue
+            if symbol in occupied or len(occupied) >= MAX_POSITIONS:
+                self._record(client_id, symbol, "deferred", "Existing symbol exposure or all five slots are occupied.")
+                continue
+            gap = _distance(candidate, now, is_open, quote_session)
+            if gap is None:
+                missing_quotes.append(symbol)
+                self._record(client_id, symbol, "blocked", "Current regular-session price unavailable.")
+            else:
+                ranked.append((gap, symbol, client_id, candidate))
+        if missing_quotes:
+            return "Cannot rank confirmed entries until prices are available for " + ", ".join(sorted(missing_quotes)) + "."
+        submitted = 0
+        for gap, symbol, client_id, candidate in sorted(ranked, key=lambda r: (r[0], r[1])):
+            if self._orders_left == 0:
+                self._record(client_id, symbol, "deferred", "One-pass submission limit reached.")
+                continue
+            missing = _unreported_buys(acknowledged, snapshot)
+            occupied = occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing])
+            if symbol in occupied or len(occupied) >= MAX_POSITIONS:
+                self._record(client_id, symbol, "deferred", "Existing symbol exposure or all five slots are occupied.")
                 continue
             info = broker.asset(keys, symbol.replace("-", "."))
             if (not info or info.get("status") != "active" or info.get("tradable") is not True
                     or info.get("class") != "us_equity"):
                 self._record(client_id, symbol, "skipped", "Asset is not an active tradable US equity.")
                 continue
-            try:
-                observation = market_observation(symbol, now.timestamp())
-                gap = _session_gap(signal, observation)
-                payload, detail = ((None, gap) if gap else order_payload(
-                    signal, symbol, client_id, account, snapshot["positions"], snapshot["orders"], observation))
-            except (alpaca.AlpacaError, OSError, ValueError, KeyError, TypeError):
-                self._record(client_id, symbol, "waiting", "Waiting for valid, fresh market data.")
-                continue
+            payload, detail = order_payload(candidate["evidence"], symbol, client_id, account, snapshot["positions"],
+                                            snapshot["orders"], broker_entry=True, unreported=missing)
             if payload is None:
-                state = "invalidated" if detail.startswith("Invalidated") else "skipped" if detail.startswith("Skipped") else "waiting"
+                state = "skipped" if detail.startswith("Skipped") else "blocked"
                 self._record(client_id, symbol, state, detail)
                 continue
-            fresh_clock, fresh_time = _clock(keys)
-            close = datetime.fromisoformat(fresh_clock["next_close"].replace("Z", "+00:00"))
-            if (not fresh_clock["is_open"] or fresh_time.date().isoformat() != session_day
-                    or (close - fresh_time).total_seconds() < 60):
-                return "Waiting: market closed or within one minute of closing; no new entries."
             self._record(client_id, symbol, "submitting", "Submission in progress.")
+            if self._orders_left is not None:
+                self._orders_left -= 1
             try:
-                order = _identity(broker.submit(keys, payload), client_id)
-                self._record(client_id, symbol, order.get("status", "accepted"),
-                             "Paper bracket submitted to Alpaca.", broker_id=order["id"])
-                submitted += 1
-                acknowledged.append(dict(payload, id=order["id"], filled_qty="0"))
-                snapshot = alpaca.fetch_snapshot(keys)
-                account = snapshot["account"]
-                # Reserve the acknowledged order even if the account snapshot is
-                # briefly behind the POST response.
-                for pending in acknowledged:
-                    if (not any(item.get("client_order_id") == pending["client_order_id"] for item in snapshot["orders"])
-                            and not any(item.get("symbol") == pending["symbol"] for item in snapshot["positions"])):
-                        snapshot = dict(snapshot, orders=[*snapshot["orders"], pending])
+                order = broker.submit(keys, payload)
+                self._record_order(order, client_id, symbol)
             except alpaca.AlpacaError as exc:
-                state = "rejected" if getattr(exc, "status", None) in (400, 401, 403) else "unknown"
-                self._record(client_id, symbol, state, str(exc))
-                return f"Paper submission {state}; awaiting Alpaca reconciliation."
-        return f"Paper execution checked {considered} current setups; submitted {submitted} new brackets."
+                status = getattr(exc, "status", None)
+                if status in (401, 429):
+                    self._record(client_id, symbol, "blocked", str(exc))
+                    return f"Paper submission paused. {exc}"
+                if status == 422:
+                    # A duplicate client ID also returns 422. Recover its actual
+                    # order before treating a validation failure as a rejection.
+                    prior = broker.by_client_id(keys, client_id)
+                    if prior is not None:
+                        self._record_order(prior, client_id, symbol)
+                        self._reserve(keys, prior, snapshot, acknowledged)
+                        continue
+                if status in (400, 403, 422):
+                    self._record(client_id, symbol, "rejected", str(exc))
+                    continue
+                self._record(client_id, symbol, "unknown", str(exc))
+                return f"{symbol} submission outcome unknown. New entries paused pending Alpaca reconciliation."
+            submitted += 1
+            acknowledged[client_id] = dict(payload, id=order["id"], filled_qty="0")
+            self._records[client_id]["detail"] = f"Alpaca: {order['status']}. Entry distance {100 * gap:.3f}%."
+            snapshot = alpaca.fetch_snapshot(keys)
+            account = snapshot["account"]
+            if account["id"] != self._account_id:
+                raise alpaca.AlpacaError("Paper account changed during order submission.")
+            if not _active_account(account):
+                return "Paper account is not active for trading."
+        return f"Paper execution checked {len(eligible)} confirmed setups and submitted {submitted} new brackets."

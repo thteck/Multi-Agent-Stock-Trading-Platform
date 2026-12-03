@@ -12,7 +12,7 @@ class MonitorTests(unittest.TestCase):
                   patch('sqlite3.connect', side_effect=AssertionError('Default monitor must not open SQLite')),
                   patch('watchlist_monitor.run_watchlist', return_value=0) as run_watchlist):
                 self.assertEqual(main(), 0)
-                run_watchlist.assert_called_once_with(True, submit_paper=enabled)
+                run_watchlist.assert_called_once_with(True, submit_paper=enabled, watchlist_only=False, max_new_orders=None)
 
     def test_completed_only_and_restart(self):
         with sqlite3.connect(":memory:") as db:

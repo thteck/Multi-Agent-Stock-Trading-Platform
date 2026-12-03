@@ -117,20 +117,27 @@ def main():
     parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
     parser.add_argument("--db", default="market.sqlite3", help="Database for the optional --symbol local replay only")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--watchlist-only", action="store_true",
+                        help="Check only the saved Alpaca DR1 watchlist, without discovering new symbols")
+    parser.add_argument("--max-new-orders", type=int, choices=range(1, 6), metavar="1-5",
+                        help="Cap paper order submissions during a single --once pass")
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--submit-paper", dest="submit_paper", action="store_true", default=None,
                            help="Submit qualifying DR1 signals to Alpaca paper trading (default for market scans)")
     execution.add_argument("--no-submit-paper", dest="submit_paper", action="store_false",
                            help="Rescreen and simulate without submitting Alpaca orders")
     args = parser.parse_args()
+    if args.max_new_orders is not None and (not args.once or args.symbol or args.submit_paper is False):
+        parser.error("--max-new-orders requires a single paper execution pass with --once")
     if args.symbol is None:
         from watchlist_monitor import run_watchlist
-        from entry_policy import max_entry_gap_pct
         try:
-            max_entry_gap_pct()
-            return run_watchlist(args.once, submit_paper=args.submit_paper is not False)
+            return run_watchlist(args.once, submit_paper=args.submit_paper is not False,
+                                 watchlist_only=args.watchlist_only, max_new_orders=args.max_new_orders)
         except (RuntimeError, ValueError) as exc:
             parser.exit(1, f"{exc}\n")
+    if args.watchlist_only:
+        parser.error("--watchlist-only and --symbol select different stock lists")
     if args.submit_paper:
         parser.error("--submit-paper requires the market-wide scanner (omit --symbol)")
     db = sqlite3.connect(args.db)

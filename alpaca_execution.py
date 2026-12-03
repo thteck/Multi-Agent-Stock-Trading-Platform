@@ -1,6 +1,7 @@
 """Narrow authenticated transport for DR1 paper orders; never uses a live host."""
 import json
 import re
+from http.client import HTTPException
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
@@ -28,7 +29,7 @@ def _request(path, keys, *, method="GET", payload=None, missing_ok=False):
         if missing_ok and exc.code == 404:
             return None
         raise PaperAPIError(f"Alpaca paper API returned HTTP {exc.code}.", exc.code) from None
-    except (URLError, TimeoutError, OSError):
+    except (HTTPException, URLError, TimeoutError, OSError):
         raise PaperAPIError("Cannot reach Alpaca paper API; order outcome may be unknown.") from None
     except (ValueError, UnicodeError):
         raise PaperAPIError("Alpaca paper API returned an invalid response.") from None
@@ -67,7 +68,11 @@ def submit(keys, payload):
     fields = {"symbol", "qty", "side", "type", "time_in_force", "order_class", "limit_price",
               "take_profit", "stop_loss", "client_order_id", "extended_hours"}
     try:
-        if (set(payload) != fields or payload["side"] != "buy" or payload["type"] != "limit"
+        if payload["type"] == "stop_limit":
+            fields.add("stop_price")
+            if Decimal(str(payload["stop_price"])) != Decimal(str(payload["limit_price"])):
+                raise ValueError()
+        if (set(payload) != fields or payload["side"] != "buy" or payload["type"] not in ("limit", "stop_limit")
                 or payload["order_class"] != "bracket" or payload["time_in_force"] != "gtc"
                 or payload["extended_hours"] is not False
                 or not re.fullmatch(r"[A-Z]{1,6}(?:\.[A-Z])?", payload["symbol"])

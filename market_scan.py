@@ -177,10 +177,12 @@ def scan_sessions(bars, now, price_floor=None, *, symbol=None, selection=None):
     return quiet_state, latest, annotated, matches
 
 
-def latest_event(quiet_state, latest, annotated, matches):
+def latest_event(quiet_state, latest, annotated, matches, *, setup_only=False):
     if not matches:
         return quiet_state, latest, None
     events = session_events(replay(annotated), matches, latest)
+    if setup_only:
+        events = [e for e in events if e["kind"] == "setup" and not e["blocked"]]
     if not events:
         return quiet_state, latest, None
     signal_time = primary_event(events)["signal_time"]
@@ -334,7 +336,7 @@ def _scan_market(db, once, submit_paper, pool):
         time.sleep(60 if any(r[5] for r in results) else .25)
 
 
-def inspect_symbol(row, selection):
+def inspect_symbol(row, selection, *, setup_only=False):
     """Fetch and evaluate off the database thread; publishing remains single-writer."""
     from monitor import chart_url, parse_quote, stock_bars
     symbol, _, _, eligible = row
@@ -355,7 +357,8 @@ def inspect_symbol(row, selection):
         current_week = bar is not None and monday(bar) == monday(now + 2*DAY) - 7
         state = "insufficient" if len(weeks) < BASE_BARS + 2 else "clear"
         if current_week:
-            state, bar, evidence = latest_event(state, bar, weekly, matches if eligible else [])
+            state, bar, evidence = latest_event(state, bar, weekly, matches if eligible else [],
+                                                setup_only=setup_only)
         else:
             state, evidence = "insufficient", None
         # Preserve daily prices for the shared account, with new instructions only

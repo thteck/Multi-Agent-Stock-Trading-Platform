@@ -247,8 +247,13 @@ class TransportAndFeedTests(unittest.TestCase):
         request=opener.open.call_args.args[0]
         self.assertEqual(request.full_url,'https://paper-api.alpaca.markets/v2/orders')
         self.assertEqual(request.method,'POST')
+        with patch('alpaca_execution._request') as post:
+            broker.submit(('key','secret'),dict(payload, type='stop_limit', stop_price='100.00'))
+            self.assertEqual(post.call_args.kwargs['payload']['limit_price'], '100.00')
         for change in ({'side':'sell'},{'type':'market'},{'qty':'0.5'},{'time_in_force':'day'},
-                       {'take_profit':{'limit_price':'101'}},{'symbol':'https://example.com'}):
+                       {'take_profit':{'limit_price':'101'}},{'symbol':'https://example.com'},
+                       {'type':'stop_limit'},{'type':'stop_limit','stop_price':'99.90'},
+                       {'stop_price':'100.00'}):
             with patch('alpaca_execution.build_opener') as build,self.assertRaises(alpaca.AlpacaError):
                 broker.submit(('key','secret'),dict(payload,**change))
             build.assert_not_called()

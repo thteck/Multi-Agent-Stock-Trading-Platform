@@ -51,7 +51,7 @@ def cursor(value):
 def validate_request(path):
     parts = urlsplit(path)
     allowed = {"/v2/account": set(), "/v2/positions": set(),
-               "/v2/orders": {"status", "limit", "nested", "direction", "before_order_id"},
+               "/v2/orders": {"status", "limit", "nested", "direction", "before_order_id", "symbols", "side"},
                "/v2/account/activities/FILL": {"direction", "page_size", "page_token"}}
     try:
         params = parse_qs(parts.query, strict_parsing=True, keep_blank_values=True)
@@ -61,6 +61,9 @@ def validate_request(path):
         values = {k: v[0] for k, v in params.items()}
         if parts.path == "/v2/orders":
             if (values.get("status") not in ("open", "closed", "all") or values.get("nested", "false") != "false"
+                    or values.get("side", "buy") != "buy"
+                    or ("symbols" in values and not all(re.fullmatch(r"[A-Z]{1,6}(?:\.[A-Z])?", s)
+                                                        for s in values["symbols"].split(",")))
                     or not 1 <= int(values.get("limit", "100")) <= 500):
                 raise ValueError()
         if parts.path.endswith("/FILL") and not 1 <= int(values.get("page_size", "100")) <= 100:
@@ -98,11 +101,46 @@ def rows(value, label, *, ids=False):
     return value
 
 
-def order_page(keys, status, limit, token=None):
+def order_page(keys, status, limit, token=None, *, buy_symbols=()):
     params = dict(status=status, limit=limit, nested="false", direction="desc")
+    if buy_symbols:
+        params.update(symbols=",".join(buy_symbols), side="buy")
     if cursor(token):
         params["before_order_id"] = token
     return rows(get("/v2/orders?" + urlencode(params), keys), "orders", ids=True)
+
+
+def is_dr1_entry(order):
+    return (order.get("side") == "buy" and order.get("order_class") == "bracket"
+            and isinstance(order.get("client_order_id"), str)
+            and re.fullmatch(r"dr1-[a-f0-9]{40}", order["client_order_id"]) is not None)
+
+
+def latest_dr1_entries(keys, symbols):
+    """Find the latest actual DR1 buy per watchlist symbol, including terminal orders."""
+    entries = {}
+    broker_symbols = sorted({s.replace("-", ".") for s in symbols})
+    for start in range(0, len(broker_symbols), 50):
+        group = broker_symbols[start:start+50]
+        remaining = set(group)
+        token = None
+        seen = set()
+        while remaining:
+            orders = order_page(keys, "all", 500, token, buy_symbols=group)
+            for order in orders:
+                symbol = order.get("symbol")
+                if symbol in remaining and is_dr1_entry(order):
+                    if not order.get("status"):
+                        raise AlpacaError("Alpaca returned a DR1 order without a status.")
+                    entries[symbol.replace(".", "-")] = order
+                    remaining.remove(symbol)
+            if len(orders) < 500 or not remaining:
+                break
+            token = orders[-1]["id"]
+            if token in seen or len(seen) >= 19:
+                raise AlpacaError("Unable to retrieve the complete DR1 buy order history.")
+            seen.add(token)
+    return entries
 
 
 def open_orders(keys):

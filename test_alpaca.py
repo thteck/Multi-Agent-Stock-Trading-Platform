@@ -80,6 +80,21 @@ class AlpacaTests(unittest.TestCase):
                     self.assertRaises(alpaca.AlpacaError):
                 alpaca.open_orders(('key', 'secret'))
 
+    def test_watchlist_status_uses_latest_strategy_parent_even_on_older_pages(self):
+        parent = dict(side="buy", order_class="bracket", symbol="BRK.B", status="filled",
+                      id="entry", client_order_id="dr1-" + "a"*40)
+        first = [dict(parent, id=str(i), client_order_id="manual") for i in range(500)]
+        first[0] = dict(parent, symbol="AAPL", status="new", id="newest")
+        first[1] = dict(parent, symbol="AAPL")
+        first[2] = dict(parent, side="sell", status="held")
+        with patch('alpaca.get', side_effect=[first, [parent]]) as get:
+            entries = alpaca.latest_dr1_entries(("key", "secret"), ["AAPL", "BRK-B", "MISSING"])
+        self.assertEqual({s:o["id"] for s,o in entries.items()}, {"AAPL":"newest", "BRK-B":"entry"})
+        params = parse_qs(urlsplit(get.call_args.args[0]).query)
+        self.assertEqual(params["side"], ["buy"])
+        self.assertEqual(params["symbols"], ["AAPL,BRK.B,MISSING"])
+        self.assertEqual(params["before_order_id"], ["499"])
+
     def test_partial_open_order_result_is_not_returned_on_later_page_failure(self):
         first = [dict(id=f'order-{i}') for i in range(500)]
         with patch('alpaca.get', side_effect=[first, alpaca.AlpacaError('offline')]), \

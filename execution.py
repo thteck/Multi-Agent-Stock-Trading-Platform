@@ -83,64 +83,88 @@ def market_observation(symbol, now):
     return dict(price=price, open=opening, low=low, high=high)
 
 
-def order_payload(signal, symbol, client_id, account, positions, orders, observation):
-    """Return a bracket or a human-readable reason. This is execution gating, not a return forecast."""
+def _legacy_entry_check(entry_type, stop, entry, target, floor, observation):
+    """Intraday entry rules used by the optional SQLite worker."""
+    price, opening, low, high = [observation[k] for k in ("price", "open", "low", "high")]
+    if low <= stop or high >= target:
+        return "Skipped: stop or target already touched before submission."
+    invalidation = entry_invalidation(entry, price)
+    if invalidation:
+        return invalidation
+    if entry_type == "pullback":
+        if opening < floor or low < floor:
+            return "Skipped: price broke below the entry range."
+    else:
+        if opening > entry:
+            return "Skipped: market opened above the breakout entry."
+        if high < entry:
+            return "Waiting: breakout trigger has not been reached."
+        if price > entry:
+            return "Waiting: price exceeds the maximum entry; no chasing."
+    if price < floor:
+        return "Skipped: current price is below the entry range."
+    return None
+
+
+def _reserved_buys(orders):
+    reserved = Decimal(0)
+    for order in orders:
+        if order.get("side") == "buy":
+            remaining = max(Decimal(0), decimal(order.get("qty")) - decimal(order.get("filled_qty", 0)))
+            if remaining and not order.get("limit_price"):
+                return None
+            reserved += remaining * decimal(order.get("limit_price") or 0)
+    return reserved
+
+
+def occupied_symbols(positions, orders):
+    held = {p["symbol"].replace(".", "-") for p in positions if decimal(p.get("qty")) != 0}
+    return held | {o["symbol"].replace(".", "-") for o in orders}
+
+
+def order_payload(signal, symbol, client_id, account, positions, orders, observation=None, *,
+                  broker_entry=False, unreported=()):
+    """Size a whole-share bracket. Watchlist entries rest at the broker on confirmation."""
     if (signal.get("strategy") != STRATEGY or signal.get("reward_r") != 2
             or signal.get("liquidity_sessions", 0) < 20
             or decimal(signal.get("average_dollar_volume", 0)) < MIN_DOLLAR_VOLUME):
         return None, "Skipped: requires DR1 confirmation, 2R and 20-session average dollar volume of $10m."
+    entry_type = signal.get("entry_type")
+    if entry_type not in ("pullback", "breakout"):
+        return None, "Skipped: unsupported entry type."
     stop, entry, target, floor, peak = [decimal(signal.get(k)) for k in
                                        ("stop", "entry", "target", "entry_floor", "peak")]
     if (not 0 < stop < floor <= entry < target <= peak
             or target - entry < 2 * (entry - stop)
             or any(v != v.quantize(Decimal(".01")) for v in (stop, entry, target))):
         return None, "Skipped: invalid entry range or less than 2R before resistance."
-    price, opening, low, high = [observation[k] for k in ("price", "open", "low", "high")]
-    if low <= stop or high >= target:
-        return None, "Skipped: stop or target already touched before submission."
-    invalidation = entry_invalidation(entry, price)
-    if invalidation:
-        return None, invalidation
-    if signal["entry_type"] == "pullback":
-        if opening < floor or low < floor:
-            return None, "Skipped: price broke below the entry range."
-        # Submit the limit even above entry: Alpaca holds it until executable.
-        # Proximity, invalidation, cash and exposure gates still apply.
-    elif signal["entry_type"] == "breakout":
-        if opening > entry:
-            return None, "Skipped: market opened above the breakout entry."
-        if high < entry:
-            return None, "Waiting: breakout trigger has not been reached."
-        if price > entry:
-            return None, "Waiting: price exceeds the maximum entry; no chasing."
-    else:
-        return None, "Skipped: unsupported entry type."
-    if price < floor:
-        return None, "Skipped: current price is below the entry range."
-    held = {p["symbol"].replace(".", "-") for p in positions if decimal(p.get("qty")) != 0}
-    ordered = {o["symbol"].replace(".", "-") for o in orders}
-    if symbol in held | ordered:
+    if not broker_entry:
+        reason = _legacy_entry_check(entry_type, stop, entry, target, floor, observation)
+        if reason:
+            return None, reason
+    occupied = occupied_symbols(positions, (*orders, *unreported))
+    if symbol in occupied:
         return None, "Waiting: this symbol already has a position or open order."
-    if len(held | ordered) >= MAX_POSITIONS:
+    if len(occupied) >= MAX_POSITIONS:
         return None, "Waiting: five-symbol portfolio limit reached."
-    # Reserve cash for all outstanding buys, including unrelated manual orders.
-    reserved = Decimal(0)
-    for order in orders:
-        if order.get("side") == "buy":
-            remaining = max(Decimal(0), decimal(order.get("qty")) - decimal(order.get("filled_qty", 0)))
-            if remaining and not order.get("limit_price"):
-                return None, "Waiting: an existing uncapped buy prevents reliable cash sizing."
-            reserved += remaining * decimal(order.get("limit_price") or 0)
+    # Reported open buys already reduce Alpaca buying power. A buy that is
+    # still missing from the snapshot must also be reserved against that figure.
+    reserved, extra = _reserved_buys(orders), _reserved_buys(unreported)
+    if reserved is None or extra is None:
+        return None, "Waiting: an existing uncapped buy prevents reliable cash sizing."
     equity = decimal(account.get("equity"))
-    available = min(decimal(account.get("cash")) - reserved, decimal(account.get("buying_power")))
+    available = min(decimal(account.get("cash")) - reserved, decimal(account.get("buying_power"))) - extra
     quantity = int(min(equity * RISK_FRACTION / (entry - stop),
                        equity * POSITION_FRACTION / entry, available / entry))
     if quantity < 1:
         return None, "Waiting: insufficient cash or risk capacity for one share."
-    return dict(symbol=symbol.replace("-", "."), qty=str(quantity), side="buy", type="limit",
-                time_in_force="gtc", order_class="bracket", extended_hours=False,
-                limit_price=str(entry), take_profit=dict(limit_price=str(target)),
-                stop_loss=dict(stop_price=str(stop)), client_order_id=client_id), "Ready"
+    payload = dict(symbol=symbol.replace("-", "."), qty=str(quantity), side="buy", type="limit",
+                   time_in_force="gtc", order_class="bracket", extended_hours=False,
+                   limit_price=str(entry), take_profit=dict(limit_price=str(target)),
+                   stop_loss=dict(stop_price=str(stop)), client_order_id=client_id)
+    if broker_entry and entry_type == "breakout":
+        payload.update(type="stop_limit", stop_price=str(entry))
+    return payload, "Ready"
 
 
 def reconcile(db, keys, account_id, is_open, session_day, lease):
