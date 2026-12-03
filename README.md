@@ -1,4 +1,4 @@
-# Multi-Strategy Stock Trading Platform
+# Multi-Agent Stock Trading Platform
 
 Market signals uses the **DR1** watchlist in Alpaca paper trading as its saved shortlist. The default dashboard and monitor need no local database. The monitor creates DR1 if it is missing, adds newly shortlisted tickers, and continues monitoring existing members. Alpaca also stores orders, positions and executions; charts and scan results are rebuilt in memory.
 

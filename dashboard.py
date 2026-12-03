@@ -284,9 +284,9 @@ def layout(title, body, *, simulation=False):
                     + (f'<span>{label}</span>' if label else '') + '</div>')
     history_page = title == "Historical trade"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
-    <meta name="viewport" content="width=device-width"><title>{title} · Multi-Strategy Stock Trading Platform</title><style>{styles}
+    <meta name="viewport" content="width=device-width"><title>{title} · Multi-Agent Stock Trading Platform</title><style>{styles}
     header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
-    <header><div><strong>Multi-Strategy Stock Trading Platform</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
+    <header><div><strong>Multi-Agent Stock Trading Platform</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
     <main{' class="journal-page"' if history_page else ''}>{page_heading}{body}</main></html>"""
 
 
