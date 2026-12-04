@@ -1,4 +1,6 @@
 __pycache__/
+.env
+.env.*
 market.sqlite3*
 dr1_policy.json
 .venv/

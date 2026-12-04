@@ -37,10 +37,10 @@ class BrokerAccountRoutesTests(unittest.TestCase):
 
     def get(self, path):
         connection = Mock()
-        connection.makefile.return_value = BytesIO(f'GET {path} HTTP/1.0\r\n\r\n'.encode())
+        connection.makefile.return_value = BytesIO(f'GET {path} HTTP/1.0\r\nHost: localhost:8765\r\n\r\n'.encode())
         response = bytearray()
         connection.sendall.side_effect = response.extend
-        Handler(connection, ('127.0.0.1', 0), None)
+        Handler(connection, ('127.0.0.1', 0), unittest.mock.Mock(server_port=8765))
         headers, body = response.decode().split('\r\n\r\n', 1)
         self.assertIn('200 OK', headers)
         self.assertIn('Cache-Control: no-store', headers)

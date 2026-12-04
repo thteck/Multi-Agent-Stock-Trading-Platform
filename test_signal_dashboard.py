@@ -42,7 +42,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.load_watchlist.return_value = dict(id="dr1", name="DR1", assets=[],
                                                symbols=["MSFT", "BKNG"], exists=True)
         with (patch("sqlite3.connect", side_effect=AssertionError("Market page must not open SQLite")),
-              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence)) as chart):
+              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence, None)) as chart):
             for requested, expected in ((None, "BKNG"), ("MSFT", "MSFT"), ("ABSENT", "BKNG")):
                 with self.subTest(requested=requested):
                     page = scanner_page(requested)
@@ -64,7 +64,7 @@ class SignalDashboardTests(unittest.TestCase):
         cheap_bars = [[self.stamp, .50, .80, .65, .75, 1]]
         with (patch("sqlite3.connect", side_effect=AssertionError("No saved screen needed")),
               patch("market_scan.screen_limits", side_effect=AssertionError("Membership is not a new entry")),
-              patch("watchlist_dashboard.chart_data", return_value=(cheap_bars, None))):
+              patch("watchlist_dashboard.chart_data", return_value=(cheap_bars, None, None))):
             page = scanner_page("CHEAP")
         self.assertIn('data-symbol="CHEAP"', page)
         self.assertIn('data-symbol="OLD"', page)
@@ -88,7 +88,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.load_watchlist.side_effect = [dict(symbols=["BKNG"], exists=True),
                                           AlpacaError("offline <retry>")]
         with (patch("watchlist_dashboard.time.monotonic", return_value=30),
-              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence))):
+              patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence, None))):
             self.assertIn('data-symbol="BKNG"', scanner_page())
         with (patch("watchlist_dashboard.time.monotonic", return_value=60),
               patch("watchlist_dashboard.chart_data") as chart):
@@ -110,7 +110,7 @@ class SignalDashboardTests(unittest.TestCase):
     def test_rows_show_broker_buy_status_or_an_explicit_missing_order(self):
         self.load_watchlist.return_value = dict(symbols=["AAPL", "BKNG", "MSFT"], exists=True)
         self.entry_orders.return_value = {"AAPL": {"status": "accepted"}, "BKNG": {"status": "filled"}}
-        with patch("watchlist_dashboard.chart_data", return_value=(self.bars, None)):
+        with patch("watchlist_dashboard.chart_data", return_value=(self.bars, None, None)):
             page = scanner_page()
             self.assertIn("2 of 3 tickers", page)
             for status in ("Latest DR1 buy · Accepted", "Latest DR1 buy · Filled", "No DR1 buy order"):

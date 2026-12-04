@@ -12,6 +12,8 @@ from market_scan import continuous_tail, read_url, latest_event
 from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
 from signal_selection import market_selection
+from review_panel import render, script
+from strategy_review import compare
 from weekly import completed_weeks, price_rows
 
 
@@ -27,14 +29,18 @@ def _entry_orders(keys, symbols, minute):
 
 @lru_cache(maxsize=128)
 def chart_data(symbol, interval, version):
-    """Rebuild weekly evidence from prices; nothing is written to disk."""
+    """Use one price snapshot for the weekly chart and the strategy review."""
     now = time.time()
     payload = json.loads(read_url(chart_url(symbol, interval="1d", range="2y", includePrePost="false")))
     daily = continuous_tail(sorted((b for b in stock_bars(payload, symbol)
                                     if b[0] // 86400 < now // 86400), key=lambda b: b[0]))
     weeks = completed_weeks(daily, now)
+    try:
+        comparison = compare(symbol, daily, now)
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+        comparison = None
     if not weeks:
-        raise ValueError("No completed weekly candles available.")
+        return weeks, None, comparison
     annotated, matches = market_selection().scan(price_rows(weeks), symbol)
     evidence = None
     if matches:
@@ -45,23 +51,26 @@ def chart_data(symbol, interval, version):
         if raw:
             evidence = json.loads(raw)
             evidence["following_candles"] = [list(b[:5]) for b in weeks if b[0] > stamp]
-    return weeks, evidence
+    return weeks, evidence, comparison
 
 
 def selected_chart(symbol, selection):
     try:
-        weeks, evidence = chart_data(symbol, int(time.monotonic() // 900), selection.version)
+        weeks, evidence, comparison = chart_data(symbol, int(time.time() // 900), selection.version)
+        panel = render(comparison)
+        if not weeks:
+            return panel + '<section><p>No completed weekly candles available.</p></section>'
         if evidence:
-            return ('<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
+            return (panel + '<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
                     '<a href="/orders">View actual Alpaca orders</a>.</p>'
                     + signal_detail(symbol, weeks[-1][0], evidence))
         bars = [list(b[:5]) for b in weeks]
-        return (f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
+        return (panel + f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
                 f'<p>1 year · Weekly candles · Through {session_date(weeks[-1][0])}</p>'
                 '<p>No confirmed setup in the current chart window.</p>'
                 f'<div class="plot-scroll">{candlesticks(bars, [], 0, -1, interval="Weekly")}</div></section>')
     except (OSError, ValueError, KeyError, TypeError, IndexError):
-        return (f'<section><h2>{html.escape(symbol)}</h2><p>Chart temporarily unavailable. '
+        return (render(None) + f'<section><h2>{html.escape(symbol)}</h2><p>Chart temporarily unavailable. '
                 'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>')
 
 
@@ -116,6 +125,7 @@ def scanner_page(selected=None):
         if requested and requested not in symbols:
             detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
     return layout("Market signals", f'''{note}{selection_notice(selection)}
+    <p><a href="/review-demo">Explore the strategy review with fictional prices</a></p>
     <div class="signal-workspace"><section class="signal-list"><h2>DR1 watchlist <span>{len(symbols)}</span></h2>
     <div class="signal-scroll" tabindex="0" aria-label="DR1 watchlist">{''.join(rows) or '<p>No tickers to display.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
@@ -124,4 +134,4 @@ def scanner_page(selected=None):
     Each buy includes its take-profit and stop-loss. Alpaca activates the exits after the buy fills completely.</p>
     <p>The watchlist and displayed prices refresh every minute. Weekly charts refresh every 15 minutes.</p>
     <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>
-    {quote_script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
+    {quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')

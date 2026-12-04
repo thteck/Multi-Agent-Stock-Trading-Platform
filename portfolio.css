@@ -343,3 +343,21 @@ body:has(.journal-page) > header > div {
   }
 
 }
+.signal-workspace .strategy-panel {margin:14px 0}
+.strategy-panel {overflow-wrap:anywhere}
+.strategy-panel h3 {font-size:16px;margin:20px 0 8px}
+.strategy-panel p {margin:6px 0 12px;font-size:14px}
+.strategy-panel p:empty {display:none}
+.strategy-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:12px}
+.strategy-pair>div {padding:14px;background:#f3f6f9;border-radius:8px}
+.strategy-pair h3 {margin:0 0 8px;font-size:14px;color:#526574}
+.strategy-pair p:last-of-type:not(:empty) {padding-top:8px;border-top:1px solid #d8e0e7}
+.review-state {font-size:20px}
+.paper-decision {padding:14px 16px;border-left:4px solid #175d85;background:#eef5fb}
+.paper-decision p {margin-bottom:0}
+.ledger-review {margin:14px 0}
+.ledger-review summary {font-size:14px;font-weight:600;color:#165c85;cursor:pointer;padding:8px 0}
+.ledger-scroll {overflow:auto}
+.ledger-review li {margin-bottom:12px;font-size:14px}
+.strategy-panel small {display:block;color:#526574;margin-top:10px}
+.strategy-panel button {background:#175d85;color:white;border:none;border-radius:6px;padding:10px 16px;font:inherit;cursor:pointer}

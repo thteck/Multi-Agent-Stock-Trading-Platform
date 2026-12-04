@@ -268,6 +268,8 @@ def layout(title, body, *, simulation=False):
     refresh = '<meta http-equiv="refresh" content="60">'
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
+    if title == "Strategy review demo":
+        refresh = ""
     broker_links = ()
     if title == "IBKR paper":
         broker_links += (("/ibkr", "IBKR paper"),)
@@ -303,8 +305,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         self.log_message("portfolio request status=%s", code)
 
+    def local_page(self):
+        port = self.server.server_port
+        return (self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+                and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
+
+    def do_POST(self):
+        if self.path != "/strategy-review":
+            self.send_error(404)
+            return
+        if (not self.local_page()
+                or self.headers.get("Origin") != "http://" + self.headers["Host"]):
+            self.send_error(403)
+            return
+        from review_panel import request_review
+        result = request_review(self.headers.get("X-Strategy-Review"))
+        if result is None:
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode())
+
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path in ("/", "/review-demo") and not self.local_page():
+            self.send_error(403)
+            return
         if url.path in ("/market-quote", "/market-quotes.js"):
             try:
                 if url.path == "/market-quote":
@@ -332,12 +361,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return
-        if url.path not in ("/", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
+        if url.path not in ("/", "/review-demo", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
             self.send_error(404)
             return
         query = parse_qs(url.query)
         try:
-            if url.path == "/ibkr":
+            if url.path == "/review-demo":
+                from review_cases import demo
+                from review_panel import render, script
+                content = layout("Strategy review demo",
+                    '<p>This example uses fictional prices and requires no broker connection.</p>'
+                    + render(demo(), demo=True) + script(), simulation=True)
+            elif url.path == "/ibkr":
                 content = layout("IBKR paper", ibkr_overview())
             elif url.path in ACCOUNT_PAGES:
                 content = layout(ACCOUNT_PAGES[url.path], account_overview(url.path,
@@ -357,11 +392,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(content.encode())
 
 
 if __name__ == "__main__":
-    print("Open http://127.0.0.1:8765", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8765)
+    server = ThreadingHTTPServer(("127.0.0.1", parser.parse_args().port), Handler)
+    print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
+    server.serve_forever()

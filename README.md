@@ -2,6 +2,26 @@
 
 Market signals uses the **DR1** watchlist in Alpaca paper trading as its saved shortlist. The default dashboard and monitor need no local database. The monitor creates DR1 if it is missing, adds newly shortlisted tickers, and continues monitoring existing members. Alpaca also stores orders, positions and executions; charts and scan results are rebuilt in memory.
 
+## Strategy review pilot
+
+Run `python dashboard.py --port 8877` and open the [fictional example](http://127.0.0.1:8877/review-demo) or select a ticker on [Market signals](http://127.0.0.1:8877/). The example needs no broker. The comparison uses DR1 rules mode. It never submits orders or changes the separate monitor's policy.
+
+The four independent replays compare daily, weekly, either trigger, and daily with confirmation from the most recently completed week. Each starts with separate capital for this ticker, uses daily fills and excludes costs. Either trigger allows one pending entry or open position. Simultaneous triggers use the daily bracket once. Queue means eligible for simulation, with no guarantee of a fill. Daily evidence becomes available the next UTC day and weekly evidence on Saturday. These are assumed availability dates. The replay cannot distinguish a missing session from a holiday or reconstruct data revisions. Daily and weekly DR1 are related strategies.
+
+Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-6-luna`) in the dashboard process environment. A project-root `.env` also works, including quoted values and an optional `export` prefix. Environment values take precedence. Git ignores the file, but OneDrive can still sync it. Remove the key from both locations to disable new requests.
+
+With the dashboard open, a fresh queue or skip for the selected ticker automatically requests a review. Other states and the demo have a manual button. Each uncached team review can make three billable OpenAI Responses API calls. Only dated strategy evidence and the replay decision are sent. Tickers, account data and broker credentials are excluded. The reviewers classify the evidence and select details. Python checks their answers and renders the wording and figures locally. The optional cache lives under `%LOCALAPPDATA%/dr1` on Windows or `~/.cache/dr1`. The existing Ollama report selector is separate.
+
+Run `python evaluate_reviews.py` to preview four fictional cases offline. Add `--paid --limit 1` to compare one team and one single-agent review without caching (up to four calls per case). For historical cases supply `--csv prices.csv --as-of 2025-05-22` with ordered daily `time,open,high,low,close` rows and ISO dates. Repeat `--as-of` for more cutoffs. The cutoff day is excluded. Inspect validation failures, elapsed time and token usage. Supply `--rates INPUT OUTPUT` in USD per million tokens for an uncached cost estimate on successful reviews. This benchmark measures explanation accuracy, not trading performance.
+
+### OpenAI tracing
+
+Tracing is on by default for new dashboard and paid evaluation runs. Open **View trace on OpenAI** on the review panel, or find **DR1 strategy review** in [OpenAI Traces](https://platform.openai.com/traces) under the project that owns the API key. Each step includes the request and local validation. A failure ends the run at the affected role. The single-agent evaluation has its own workflow.
+
+The app sends a separate metadata-only trace with random IDs, workflow and role names, start and end times, and generic failure indicators. It omits prompts, answers, market and account data, and exception details. The model calls still receive the evidence described above with `store=false`. The exporter uses the OpenAI Agents SDK wire format directly and adds no dependency.
+
+Set `OPENAI_AGENTS_DISABLE_TRACING=1` in the process environment or project `.env` to stop new trace exports. Cached reviews reuse their original trace status. Older reviews have no trace. An upload failure leaves the review intact and never repeats a paid call. Acceptance confirms receipt only. Access depends on project permissions and retention settings. [OpenAI tracing documentation](https://openai.github.io/openai-agents-python/tracing/)
+
 ## Swing-trading policy
 
 The market scanner and stock chart use the last 52 completed trading weeks. Each candle uses the first open, highest high, lowest low and final close, dated at the last trading session of the week. The week becomes eligible on Saturday UTC. Daily prices supply the 20-session liquidity check and account marks. The worker ranks confirmed watchlist entries and submits the closest eligible setups to Alpaca paper whenever a trade slot is available.
