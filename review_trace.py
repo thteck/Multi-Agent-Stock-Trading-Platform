@@ -1,4 +1,4 @@
-"""Export only fixed role names, UTC timing, generated IDs and generic errors.
+"""Record role timing and generic errors for the review exporters.
 
 Wire format follows the OpenAI Agents SDK BackendSpanExporter and SpanImpl:
 https://openai.github.io/openai-agents-python/ref/tracing/processors/
@@ -29,6 +29,7 @@ class ReviewTrace:
                            workflow_name="DR1 strategy review" if mode == "team"
                            else "DR1 single analyst review")]
         self._status = None
+        self._usage = {}
 
     @contextmanager
     def step(self, name):
@@ -38,7 +39,9 @@ class ReviewTrace:
                     parent_id=None, started_at=_now(), error=None,
                     span_data=dict(type="agent", name=name, handoffs=[], tools=[], output_type=None))
         try:
-            yield
+            # Keep token counts separate from the OpenAI trace payload.
+            self._usage[span["id"]] = {}
+            yield self._usage[span["id"]]
         except BaseException:
             # Exceptions can include request content or credentials. Never serialize them.
             span["error"] = {"message": "Agent step failed.", "data": None}
@@ -46,6 +49,10 @@ class ReviewTrace:
         finally:
             span["ended_at"] = _now()
             self._data.append(span)
+
+    def export_langfuse(self, config, model):
+        from langfuse_trace import export
+        return export(config, model, self._data, self._usage)
 
     def finish(self, key):
         """Submit one batch, without retries or redirects. Never fail the review."""

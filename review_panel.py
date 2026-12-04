@@ -110,8 +110,8 @@ def render(comparison, *, demo=False):
         <p data-note="reviewer"></p><p role="status"></p>
         <button type="button" hidden>Explain with OpenAI</button>
         <noscript>Enable JavaScript to request an explanation.</noscript>
-        <small>Reviews share dated market evidence and the paper decision. The ticker and ledgers
-        stay local. When tracing is enabled, OpenAI also receives role names, timings and
-        success or failure for each step. Viewing a trace requires access to the OpenAI project
-        that ran the review. API charges may apply.</small>
+        <small>Reviews send dated market evidence and the paper decision to OpenAI. The ticker and
+        ledgers stay local. When enabled, OpenAI and Langfuse traces record role names, timings
+        and success or failure for each step. Langfuse also records the model and token counts.
+        Viewing a trace requires access to the corresponding project. API charges may apply.</small>
         </section>'''

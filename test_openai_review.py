@@ -28,6 +28,7 @@ def reply(key, model, prompt, data, fields):
 
 class OpenAIReviewTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(review, "langfuse_settings", return_value=None))
         self.tracing = self.enterContext(patch.object(review, "tracing_enabled", return_value=True))
         self.export = self.enterContext(patch.object(review.ReviewTrace, "finish", return_value={
             "trace_status": "accepted", "trace_id": "trace_" + "a" * 32}))

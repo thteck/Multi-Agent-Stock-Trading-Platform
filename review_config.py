@@ -1,10 +1,51 @@
-"""Read only OpenAI settings. Never source a shell file or set broker variables."""
+"""Read review and tracing settings. Never source a shell file or set broker variables."""
 import os
 from pathlib import Path
 import re
 
 ENV = Path(__file__).resolve().with_name(".env")
 DEFAULT_MODEL = "gpt-6-luna"
+
+
+def langfuse_settings():
+    """Return (HTTPS origin, public key, secret key) only for an enabled destination."""
+    values = {}
+    try:
+        lines = ENV.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        match = re.fullmatch(
+            r"\s*(?:export\s+)?(LANGFUSE_(?:BASE_URL|HOST|PUBLIC_KEY|SECRET_KEY|TRACING_ENABLED))\s*=(.*)",
+            line)
+        if match:
+            value = re.split(r"\s+#", match[2], maxsplit=1)[0].strip()
+            if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+                value = value[1:-1]
+            values[match[1]] = value
+
+    def get(*names, default=""):
+        # A process HOST overrides a file BASE_URL, including an explicit empty value.
+        for source in (os.environ, values):
+            for name in names:
+                if name in source:
+                    return source[name].strip()
+        return default
+
+    if get("LANGFUSE_TRACING_ENABLED", default="true").lower() not in ("true", "1", "yes", "on"):
+        return None
+    public = get("LANGFUSE_PUBLIC_KEY")
+    secret = get("LANGFUSE_SECRET_KEY")
+    if not all(re.fullmatch(r"[A-Za-z0-9_.-]+", key) for key in (public, secret)):
+        return None
+    origin = get("LANGFUSE_BASE_URL", "LANGFUSE_HOST")
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    host = re.fullmatch(rf"https://{label}(?:\.{label})*(?::([0-9]{{1,5}}))?/?", origin)
+    if not host or (host[1] and not 1 <= int(host[1]) <= 65535):
+        return None
+    return origin.rstrip("/"), public, secret
 
 
 def tracing_enabled():

@@ -14,7 +14,7 @@ import sqlite3
 from threading import BoundedSemaphore
 import time
 
-from review_config import settings, tracing_enabled
+from review_config import langfuse_settings, settings, tracing_enabled
 from review_trace import ReviewTrace
 
 
@@ -158,19 +158,27 @@ def generate(evidence, key, model, mode="team"):
     if mode not in ("single", "team"):
         raise ValueError("Unknown review mode")
     data = _public(evidence)
-    trace = ReviewTrace(mode) if tracing_enabled() else None
+    openai_tracing = tracing_enabled()
+    langfuse = langfuse_settings()
+    trace = ReviewTrace(mode) if openai_tracing or langfuse else None
 
     def finish():
-        if trace is None:
-            return {"trace_status": "disabled"}
-        try:
-            return trace.finish(key)
-        except Exception:
-            # Export failures must not invalidate successful, paid responses.
-            return {"trace_status": "unavailable"}
+        # Neither exporter may invalidate paid responses or block the other.
+        info = {"trace_status": "disabled"}
+        if openai_tracing:
+            try:
+                info.update(trace.finish(key))
+            except Exception:
+                info["trace_status"] = "unavailable"
+        if langfuse:
+            try:
+                info.update(trace.export_langfuse(langfuse, model))
+            except Exception:
+                info["langfuse_status"] = "unavailable"
+        return info
 
     try:
-        result = _generate(data, key, model, mode, trace.step if trace else nullcontext)
+        result = _generate(data, key, model, mode, trace.step if trace else lambda _: nullcontext())
     except Exception as error:
         error.trace_info = finish()
         raise
@@ -182,7 +190,7 @@ def _generate(data, key, model, mode, step):
     start = time.monotonic()
     result = dict(status="ready", model=model, input_tokens=0, output_tokens=0)
 
-    def ask(prompt, source, fields):
+    def ask(prompt, source, fields, counts):
         answer, usage = _request(key, model, prompt, source, fields)
         if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                 or any(not isinstance(answer[k], str) or answer[k] not in v
@@ -192,26 +200,28 @@ def _generate(data, key, model, mode, step):
             if not isinstance(usage, dict) or type(usage.get(field)) is not int or usage[field] < 0:
                 raise InvalidReview()
             result[field] += usage[field]
+        if counts is not None:
+            counts.update(input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"])
         return answer
 
     fields = dict(comparison=COMPARISONS, later=TIMING, lead=("timing", "comparison"))
     for frame in FRAMES:
         assigned = {frame: STATES, frame + "_detail": _details(data[frame])}
         if mode == "team":
-            with step(frame.title() + " Analyst"):
-                finding = ask(_ANALYSE, {frame: data[frame]}, assigned)
+            with step(frame.title() + " Analyst") as counts:
+                finding = ask(_ANALYSE, {frame: data[frame]}, assigned, counts)
                 result[frame] = _specialist(frame, data[frame], finding)
         else:
             fields.update(assigned)
-    with step("Strategy Reviewer" if mode == "team" else "Single Analyst"):
+    with step("Strategy Reviewer" if mode == "team" else "Single Analyst") as counts:
         if mode == "team":
             fields["analysts"] = ("supported", "unsupported")
             answer = ask(_REVIEW + " Check both analysts' claims against original evidence.",
-                         dict(data, analysts={f: result[f] for f in FRAMES}), fields)
+                         dict(data, analysts={f: result[f] for f in FRAMES}), fields, counts)
             if answer["analysts"] != "supported":
                 raise InvalidReview("status")
         else:
-            answer = ask(_ANALYSE + " " + _REVIEW, data, fields)
+            answer = ask(_ANALYSE + " " + _REVIEW, data, fields, counts)
             for frame in FRAMES:
                 result[frame] = _specialist(frame, data[frame], answer)
         result["reviewer"] = _reviewer(data, answer)

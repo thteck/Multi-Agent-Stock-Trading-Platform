@@ -1,19 +1,40 @@
 (() => {
+  const langfuseCloud = new Set([
+    "cloud.langfuse.com", "us.cloud.langfuse.com", "jp.cloud.langfuse.com", "hipaa.cloud.langfuse.com"
+  ]);
+
+  function traceLink(status, href, label) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = label;
+    status.append(" · ", link);
+  }
+
   function showTrace(status, result) {
     if (result.trace_status === "accepted" &&
         typeof result.trace_id === "string" && /^trace_[a-f0-9]{32}$/.test(result.trace_id)) {
-      const link = document.createElement("a");
-      link.href = "https://platform.openai.com/logs/trace?trace_id=" + result.trace_id;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = "View trace on OpenAI";
-      status.append(" · ", link);
+      traceLink(status, "https://platform.openai.com/logs/trace?trace_id=" + result.trace_id,
+                "View trace on OpenAI");
     } else if (result.trace_status === "disabled") {
-      status.append(" · Tracing was off for this run.");
+      status.append(" · OpenAI tracing was off for this run.");
     } else if (result.trace_status) {
       status.append(" · OpenAI trace unavailable.");
-    } else if (result.status === "ready") {
+    } else if (result.status === "ready" && !result.langfuse_status) {
       status.append(" · This cached review has no trace.");
+    }
+
+    const id = result.langfuse_trace_id;
+    if (result.langfuse_status === "accepted" &&
+        typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) {
+      if (langfuseCloud.has(result.langfuse_host)) {
+        traceLink(status, "https://" + result.langfuse_host + "/trace/" + id, "View trace on Langfuse");
+      } else {
+        status.append(" · Langfuse trace ID · " + id);
+      }
+    } else if (result.langfuse_status) {
+      status.append(" · Langfuse trace unavailable.");
     }
   }
 

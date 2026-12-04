@@ -20,7 +20,23 @@ Tracing is on by default for new dashboard and paid evaluation runs. Open **View
 
 The app sends a separate metadata-only trace with random IDs, workflow and role names, start and end times, and generic failure indicators. It omits prompts, answers, market and account data, and exception details. The model calls still receive the evidence described above with `store=false`. The exporter uses the OpenAI Agents SDK wire format directly and adds no dependency.
 
-Set `OPENAI_AGENTS_DISABLE_TRACING=1` in the process environment or project `.env` to stop new trace exports. Cached reviews reuse their original trace status. Older reviews have no trace. An upload failure leaves the review intact and never repeats a paid call. Acceptance confirms receipt only. Access depends on project permissions and retention settings. [OpenAI tracing documentation](https://openai.github.io/openai-agents-python/tracing/)
+Set `OPENAI_AGENTS_DISABLE_TRACING=1` in the process environment or project `.env` to stop new OpenAI trace exports. Cached reviews reuse their original trace status. Older reviews have no trace. An upload failure leaves the review intact and never repeats a paid call. Acceptance confirms receipt only. Access depends on project permissions and retention settings. [OpenAI tracing documentation](https://openai.github.io/openai-agents-python/tracing/)
+
+### Langfuse traces
+
+Set both Langfuse project keys and the HTTPS origin for their region in the project-root `.env` or the dashboard process environment. For a Japan Cloud project, use the following settings with your own keys.
+
+```dotenv
+LANGFUSE_HOST=https://jp.cloud.langfuse.com
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+```
+
+`LANGFUSE_BASE_URL` also works and takes precedence over `LANGFUSE_HOST` within the same source. Process values override file values. Set `LANGFUSE_TRACING_ENABLED=false` to disable Langfuse independently of OpenAI. Missing or invalid settings leave Langfuse off. Restart an existing dashboard after updating the code or process environment.
+
+After an uncached review, select **View trace on Langfuse** in the panel. For a custom host, look up the displayed trace ID in your project. Paid evaluations print the ID as `langfuse_trace_id`. Cached reviews keep their original trace links and are never backfilled. Offline previews and broker operations do not generate traces.
+
+Each review appears as one agent with a generation for each role that ran. Role timings include local validation. The trace includes the model, available input and output token counts, and generic failure indicators. It excludes prompts, answers, market and account data, and exception details. The exporter sends one [OpenTelemetry batch](https://langfuse.com/integrations/native/opentelemetry) without extra dependencies. A failed export leaves the review intact.
 
 ## Swing-trading policy
 

@@ -46,6 +46,8 @@ class PanelTests(unittest.TestCase):
         self.assertIn('data-auto="0"', page)
         self.assertIn("Viewing a trace requires access", page)
         self.assertIn("https://platform.openai.com/logs/trace?trace_id=", page)
+        self.assertIn("Langfuse also records the model and token counts", page)
+        self.assertIn("View trace on Langfuse", page)
         token = re.search(r'data-review="([^"]+)"', page)[1]
         headers = {"Origin": "http://" + host, "X-Strategy-Review": token}
         for override in ({"Origin": "null"}, {"X-Strategy-Review": "unknown"},
@@ -59,7 +61,9 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(json.loads(result), dict(status="pending"))
         explain.assert_called_once_with(demo()["evidence"])
         for state in ("ready", "invalid", "unavailable"):
-            explain.return_value = dict(status=state, trace_status="accepted", trace_id="trace_" + "a" * 32)
+            explain.return_value = dict(status=state, trace_status="accepted", trace_id="trace_" + "a" * 32,
+                                        langfuse_status="accepted", langfuse_trace_id="a" * 32,
+                                        langfuse_host="jp.cloud.langfuse.com")
             status, result = request("POST", "/strategy-review", headers)
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(result), explain.return_value)
