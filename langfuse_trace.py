@@ -23,8 +23,6 @@ def _attr(key, value):
 
 def export(config, model, data, usage):
     """No redirects or retries. The caller isolates failures from the review."""
-    origin, public, secret = config
-    host = urlsplit(origin).netloc.lower()
     run, *steps = data
     if not steps:
         return {"langfuse_status": "unavailable"}
@@ -50,7 +48,35 @@ def export(config, model, data, usage):
             child["attributes"].append(_attr("gen_ai.usage." + field, count))
         spans.append(child)
 
-    batch = {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "dr1.review"}, "spans": spans}]}]}
+    return _send(config, "dr1.review", trace_id, spans)
+
+
+def export_selector(config, mode, start, end, decisions):
+    """Fixed labels and opaque references only. No tickers, quotes or broker messages."""
+    trace_id = uuid4().hex
+    name = "DR1 trade selector · " + mode
+
+    def span(label, kind, begin):
+        return dict(traceId=trace_id, spanId=uuid4().hex[-16:], name=label, kind=1,
+                    startTimeUnixNano=str(int(begin * 10**9)), endTimeUnixNano=str(int(end * 10**9)),
+                    attributes=[_attr("langfuse.trace.name", name),
+                                _attr("langfuse.observation.type", kind)])
+
+    root = span(name, "agent", start)
+    spans = [root]
+    for ref, frame, state, reason in decisions:
+        child = span(frame.title() + " · " + state, "event", end)
+        child["parentSpanId"] = root["spanId"]
+        child["attributes"].extend([_attr("langfuse.observation.metadata.plan_id", ref),
+                                    _attr("langfuse.observation.metadata.reason", reason)])
+        spans.append(child)
+    return _send(config, "dr1.selector", trace_id, spans)
+
+
+def _send(config, scope, trace_id, spans):
+    origin, public, secret = config
+    host = urlsplit(origin).netloc.lower()
+    batch = {"resourceSpans": [{"scopeSpans": [{"scope": {"name": scope}, "spans": spans}]}]}
     auth = b64encode(f"{public}:{secret}".encode()).decode("ascii")
     with closing(HTTPSConnection(host, timeout=5)) as conn:
         conn.request("POST", "/api/public/otel/v1/traces", json.dumps(batch),

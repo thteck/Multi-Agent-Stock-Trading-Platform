@@ -1,4 +1,4 @@
-"""Alpaca watchlist membership with disposable, on-demand chart data."""
+"""Read-only daily and weekly plan snapshots and the separate Alpaca DR1 list."""
 import html
 import json
 import time
@@ -13,6 +13,8 @@ from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
 from signal_selection import market_selection
 from review_panel import render, script
+from selector_panel import selector_page, snapshot_note
+from selector_store import read_snapshot
 from strategy_review import compare
 from weekly import completed_weeks, price_rows
 
@@ -74,10 +76,32 @@ def selected_chart(symbol, selection):
                 'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>'), render(None)
 
 
-def scanner_page(selected=None):
+def scanner_page(selected=None, frame="all"):
     # Local import keeps the existing layout/quote components reusable.
-    from dashboard import layout, quote_panel, quote_script, selection_notice
+    from dashboard import layout, quote_script, selection_notice
+    try:
+        snapshot = read_snapshot()
+    except (OSError, ValueError):
+        snapshot = None
     selection = market_selection()
+    if snapshot and frame != "legacy":
+        if frame not in ("all", "daily", "weekly"):
+            frame = "all"
+        def simulation(symbol):
+            try:
+                comparison = chart_data(symbol, int(time.time() // 900), selection.version)[2]
+            except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+                comparison = None
+            return render(comparison, manual=True)
+        body = selector_page(snapshot, selected, frame, simulation)
+    else:
+        body = _legacy_page(selected, selection, snapshot)
+    return layout("Market signals", selection_notice(selection) + body +
+                  f'''{quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
+
+
+def _legacy_page(selected, selection, snapshot):
+    from dashboard import quote_panel
     error = None
     try:
         keys = alpaca.credentials()
@@ -99,7 +123,10 @@ def scanner_page(selected=None):
     rows = []
     for symbol in symbols:
         active = ' aria-current="true"' if symbol == selected else ''
-        query = html.escape(urlencode(dict(signal=symbol)), quote=True)
+        args = dict(signal=symbol)
+        if snapshot:
+            args["frame"] = "legacy"
+        query = html.escape(urlencode(args), quote=True)
         if order_error:
             status = "Order status unavailable"
         elif symbol in entries:
@@ -125,14 +152,15 @@ def scanner_page(selected=None):
         detail = f'<div class="signal-chart">{quote_panel([selected])}{chart}</div>{review}'
         if requested and requested not in symbols:
             detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
-    return layout("Market signals", f'''<div class="market-toolbar">{note}{selection_notice(selection)}
+    mode = (snapshot_note(snapshot) + '<p><a href="/">Open daily and weekly watchlists</a></p>' if snapshot
+            else '<p>Trade selector snapshot unavailable. Showing the original weekly DR1 list from Alpaca.</p>')
+    return f'''{mode}<div class="market-toolbar">{note}
     <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
-    <div class="signal-workspace"><section class="signal-list"><h2>DR1 watchlist <span>{len(symbols)}</span></h2>
+    <div class="signal-workspace"><section class="signal-list"><h2>Alpaca DR1 <span>{len(symbols)}</span></h2>
     <div class="signal-scroll" tabindex="0" aria-label="DR1 watchlist">{''.join(rows) or '<p>No tickers to display.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
     <section><h2>Alpaca paper orders</h2><p>Positions and working orders share five trade slots.
     Open slots go to the confirmed entries closest to their latest market price by percentage.
     Each buy includes its take-profit and stop-loss. Alpaca activates the exits after the buy fills completely.</p>
     <p>The watchlist and displayed prices refresh every minute. Weekly charts refresh every 15 minutes.</p>
-    <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>
-    {quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
+    <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>'''

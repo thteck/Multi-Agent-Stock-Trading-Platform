@@ -37,7 +37,8 @@ class MarketQuoteTests(unittest.TestCase):
                     self.assertEqual(latest_quote("AAPL"), dict(symbol="AAPL", source="unavailable"))
 
     def test_empty_watchlist_has_no_sample_quote_fallback(self):
-        with (patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")),
+        with (patch("watchlist_dashboard.read_snapshot", return_value=None),
+              patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")),
               patch("watchlist_dashboard._watchlist", return_value=dict(symbols=[], exists=True)),
               patch("dashboard._feed_quote") as quote):
             page = scanner_page()

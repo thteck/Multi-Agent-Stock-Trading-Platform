@@ -1,11 +1,12 @@
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from dashboard import FIXTURE
-from market_scan import inspect_symbol
+from market_scan import inspect_frames, inspect_symbol
 from signal_chart import signal_detail
-from signal_selection import market_selection
+from signal_selection import RULES, SignalSelection, market_selection
 from weekly import DAY, STRATEGY, completed_weeks
 
 
@@ -44,3 +45,52 @@ class WeeklyStrategyTests(unittest.TestCase):
         self.assertIn("1 year · Weekly candles",chart)
         self.assertEqual(chart.count("<g><title>"),52)
         self.assertNotIn("999.00", chart)
+
+
+class DualScanTests(unittest.TestCase):
+    def setUp(self):
+        candles = [(107,109,105,107)]*20 + list(FIXTURE[:7])
+        # One completed session per week gives both analysts the same signal.
+        stamps = [(8 + 7*i)*DAY for i in range(len(candles))]
+        self.friday = stamps[-1]
+        self.monday = self.friday + 3*DAY
+        stamps.append(self.monday)
+        candles.append((40,50,10,12))
+        self.average = sum(c[3] for c in candles[-21:-1]) * 100 / 20
+        raw = dict(meta=dict(symbol="TEST", currency="USD", instrumentType="EQUITY",
+                             regularMarketPrice=12, regularMarketTime=self.monday),
+                   timestamp=stamps, indicators={"quote":[dict(zip(("open","high","low","close"),zip(*candles)),
+                                                             volume=[100]*len(stamps))]})
+        self.read = self.enterContext(patch("market_scan.read_url", return_value=json.dumps({"chart":{"result":[raw]}})))
+        self.clock = self.enterContext(patch("market_scan.time.time", return_value=self.monday))
+        self.enterContext(patch("market_scan.screen_limits", return_value=(1, 5)))
+        self.selection = SignalSelection(STRATEGY, "")
+        self.row = ("TEST", None, None, True)
+
+    def test_one_fetch_separate_evidence_and_completed_liquidity(self):
+        frames = inspect_frames(self.row, self.selection)
+        self.read.assert_called_once()
+        for frame, version in (("daily", RULES.version), ("weekly", STRATEGY)):
+            state, bar, raw, _, quote, throttled = frames[frame]
+            self.assertEqual((state, bar, throttled), ("match", self.friday, False))
+            signal = json.loads(raw)
+            self.assertEqual(signal["strategy"], version)
+            self.assertEqual(signal["liquidity_sessions"], 20)
+            self.assertEqual(signal["average_dollar_volume"], self.average)
+            self.assertEqual([e["kind"] for e in signal["events"]], ["setup"])
+            self.assertEqual(quote["quote_time"], self.monday)
+        self.clock.return_value += DAY
+        frames = inspect_frames(self.row, self.selection)
+        self.assertEqual(frames["daily"][:3], ("clear", self.monday, None))
+        self.assertEqual(frames["weekly"][:2], ("match", self.friday))
+        self.assertEqual(json.loads(frames["weekly"][2])["average_dollar_volume"], self.average)
+
+    def test_no_signals_without_eligibility_or_rules_mode(self):
+        for eligible, selection in ((False, self.selection), (True, SignalSelection("inactive", ""))):
+            frames = inspect_frames((*self.row[:3], eligible), selection)
+            self.assertTrue(all(result[2] is None for result in frames.values()))
+
+    def test_rate_limit_is_reported_for_both_frames(self):
+        self.read.side_effect = HTTPError("", 429, "busy", {}, None)
+        for result in inspect_frames(self.row, self.selection).values():
+            self.assertEqual(result, ("unavailable", None, None, [], None, True))

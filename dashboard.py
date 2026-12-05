@@ -296,9 +296,9 @@ def selection_notice(selection):
     return "" if selection.version == RULES.version or not selection.status else f"<p>{html.escape(selection.status)}</p>"
 
 
-def scanner_page(selected=None):
+def scanner_page(selected=None, frame="all"):
     from watchlist_dashboard import scanner_page as watchlist_page
-    return watchlist_page(selected)
+    return watchlist_page(selected, frame)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -383,7 +383,7 @@ class Handler(BaseHTTPRequestHandler):
             elif "source" in query:
                 content = page(query["source"][0], query.get("q", ["performance"])[0], query.get("symbol", [None])[0])
             else:
-                content = scanner_page(query.get("signal",[None])[0])
+                content = scanner_page(query.get("signal", [None])[0], query.get("frame", ["all"])[0])
         except sqlite3.Error:
             self.send_error(503, "Candle store unavailable")
             return

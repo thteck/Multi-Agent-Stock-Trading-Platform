@@ -1,10 +1,13 @@
 from html.parser import HTMLParser
 import json
+import time
 import unittest
 from unittest.mock import patch
 
 from alpaca import AlpacaError
 from dashboard import FIXTURE, scanner_page
+from dr1 import STRATEGY as DAILY
+from review_cases import demo
 from weekly import STRATEGY
 from market_scan import evaluate
 from signal_chart import signal_detail
@@ -41,6 +44,7 @@ class WorkspaceParser(HTMLParser):
 
 class SignalDashboardTests(unittest.TestCase):
     def setUp(self):
+        self.snapshot = self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=None))
         self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.bars = [[i*86400, low, high, opening, close, 1000]
                      for i, (opening, high, low, close) in enumerate(FIXTURE[:7])]
@@ -64,6 +68,63 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertEqual(parents["strategy-panel"], parents["signal-chart"])
         self.assertIn("signal-chart", parents[symbol])
         self.assertIn("signal-chart", parents[chart_content])
+
+    def plans(self):
+        weekly = dict(symbol="BKNG", frame="weekly", bar=self.stamp, evidence=self.evidence,
+                      entry="103.33", stop="100.00", target="109.99", price="104", gap_pct=0.648,
+                      state="selected", detail="Closest eligible entry.", plan_id="f" * 16)
+        daily = dict(weekly, frame="daily", evidence=dict(self.evidence, strategy=DAILY),
+                     state="deferred", detail="Other plan chosen.")
+        self.snapshot.return_value = dict(updated=time.time(), mode="shadow", status="Scan complete",
+            plans=[daily, weekly, dict(daily, symbol="AAPL")],
+            removed=[dict(daily, symbol="OLD", removed_at=time.time(), detail="Price above threshold <test>")],
+            langfuse_trace_id="a" * 32, langfuse_host="jp.cloud.langfuse.com")
+        return self.snapshot.return_value
+
+    def test_merged_watchlist_keeps_both_plans_and_charts_the_selected_one(self):
+        self.plans()
+        with patch("watchlist_dashboard.chart_data", return_value=([], None, demo())):
+            page = scanner_page()
+        self.assertEqual(page.count('data-symbol="BKNG"'), 1)
+        self.assertIn("Both · Would select", page)
+        self.assertIn("Weekly candlesticks", page)
+        self.assertNotIn("Daily candlesticks", page)
+        self.assertIn("Show daily chart", page)
+        self.assertIn("Other plan chosen.", page)
+        self.assertIn("0.648% from entry", page)
+        self.assertIn("Shadow mode", page)
+        self.assertIn('data-auto="0"', page)
+        self.assertIn("https://jp.cloud.langfuse.com/trace/" + "a" * 32, page)
+        self.assertIn("Trace reference " + "f" * 16, page)
+        self.assertNotIn('data-symbol="OLD"', page)
+        self.assertIn("Price above threshold &lt;test&gt;", page)
+        self.load_watchlist.assert_not_called()
+
+    def test_frame_filter_and_outage_preserve_saved_candles_and_warn_when_stale(self):
+        snapshot = self.plans()
+        snapshot.update(updated=time.time() - 181, mode="paper", langfuse_host="attacker.invalid")
+        with patch("watchlist_dashboard.chart_data", side_effect=OSError("offline")):
+            daily = scanner_page("BKNG", "daily")
+            weekly = scanner_page("AAPL", "weekly")
+        self.assertIn("Daily candlesticks", daily)
+        self.assertIn("Show weekly chart", daily)
+        self.assertIn('href="/?frame=daily&amp;signal=BKNG" aria-current="true"', daily)
+        self.assertIn("Stale snapshot", daily)
+        self.assertIn("Paper mode", daily)
+        self.assertNotIn("attacker.invalid", daily)
+        self.assertNotIn('data-symbol="AAPL"', weekly)
+        self.assertNotIn("Price above threshold", weekly)
+        self.assertIn("Showing BKNG.", weekly)
+
+    def test_empty_selector_and_separate_alpaca_watchlist(self):
+        self.plans()["plans"] = []
+        self.assertIn("No active plans", scanner_page())
+        self.load_watchlist.assert_not_called()
+        self.load_watchlist.return_value["symbols"] = ["MSFT"]
+        with patch("watchlist_dashboard.chart_data", return_value=([], None, None)):
+            page = scanner_page(frame="legacy")
+        self.assertIn("Open daily and weekly watchlists", page)
+        self.assertIn('href="/?signal=MSFT&amp;frame=legacy" aria-current="true"', page)
 
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])

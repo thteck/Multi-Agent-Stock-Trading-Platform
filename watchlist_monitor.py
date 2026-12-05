@@ -21,15 +21,15 @@ def report(status, **values):
 
 
 @contextmanager
-def monitor_lock():
+def monitor_lock(port=8766):
     """One local watchlist executor; the OS releases this lock after a crash."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as lock:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
-            lock.bind(("127.0.0.1", 8766))
+            lock.bind(("127.0.0.1", port))
         except OSError:
-            raise RuntimeError("A watchlist monitor is already running, or local port 8766 is occupied.") from None
+            raise RuntimeError(f"A watchlist monitor is already running, or local port {port} is occupied.") from None
         yield
 
 

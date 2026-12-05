@@ -66,12 +66,22 @@
       const chart = next.getElementById("setup");
       if (!chart) throw Error("Missing chart");
       if (controller.signal.aborted) return;
+      // The member lists, mode and removal history must match the displayed decision.
+      if (chart.dataset.snapshot !== detail.dataset.snapshot) {
+        if (push) location.assign(url);
+        else location.reload();
+        return;
+      }
       if (push) {
         remember();
         history.pushState({tickerList: listPosition()}, "", url);
       }
       // Keep the list and its focused link mounted while replacing the selected chart.
       detail.replaceChildren(...chart.childNodes);
+      const tabs = next.querySelector(".watchlist-tabs");
+      if (tabs) document.querySelector(".watchlist-tabs").replaceWith(tabs);
+      const status = next.querySelector(".selector-status");
+      if (status) document.querySelector(".selector-status")?.replaceWith(status);
       detail.dispatchEvent(new Event("quotes-changed", {bubbles: true}));
       const selected = next.querySelector(".signal-row[aria-current]")?.dataset.symbol;
       for (const row of rows) {

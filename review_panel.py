@@ -88,16 +88,16 @@ def _ledgers(ledgers):
         {''.join(logs) or '<p>No signals in the replay window.</p>'}</details>'''
 
 
-def render(comparison, *, demo=False):
+def render(comparison, *, demo=False, manual=False):
     if comparison is None:
         return ('<section class="strategy-panel"><h2>Strategy review</h2>'
                 '<p>Data unavailable. Check the price feed and DR1 rule configuration.</p></section>')
     evidence = comparison["evidence"]
     decision = evidence["decision"]
-    auto = not demo and decision["action"] in ("Queue", "Skip")
+    auto = not (demo or manual) and decision["action"] in ("Queue", "Skip")
     return f'''<section class="strategy-panel" data-review="{_register(evidence)}" data-auto="{int(auto)}">
         <h2>{_e(evidence["symbol"])} · Strategy review</h2>
-        <p>Local paper simulation. This review cannot place orders. The Alpaca monitor uses weekly signals only.</p>
+        <p>Local paper simulation. This review cannot place orders or change the trade selector’s decision.</p>
         <div class="paper-decision"><strong>{_e(decision["action"])} · {_e(decision["available_date"])}</strong>
         <p>{_e(decision["reason"])}</p></div>
         <h3>Daily and weekly evidence</h3>

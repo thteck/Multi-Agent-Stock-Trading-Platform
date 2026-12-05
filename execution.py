@@ -11,7 +11,7 @@ import alpaca_execution as broker
 from entry_policy import entry_invalidation, max_entry_gap_pct
 from weekly import STRATEGY, monday
 from monitor import chart_url, parse_quote, stock_chart, stock_bars
-from signal_selection import market_selection, session_date
+from signal_selection import RULES, market_selection, session_date
 
 
 MIN_DOLLAR_VOLUME = 10_000_000
@@ -123,9 +123,10 @@ def occupied_symbols(positions, orders):
 
 
 def order_payload(signal, symbol, client_id, account, positions, orders, observation=None, *,
-                  broker_entry=False, unreported=()):
+                  broker_entry=False, unreported=(), daily=False):
     """Size a whole-share bracket. Watchlist entries rest at the broker on confirmation."""
-    if (signal.get("strategy") != STRATEGY or signal.get("reward_r") != 2
+    expected = RULES.version if daily and broker_entry else STRATEGY
+    if (signal.get("strategy") != expected or signal.get("reward_r") != 2
             or signal.get("liquidity_sessions", 0) < 20
             or decimal(signal.get("average_dollar_volume", 0)) < MIN_DOLLAR_VOLUME):
         return None, "Skipped: requires DR1 confirmation, 2R and 20-session average dollar volume of $10m."

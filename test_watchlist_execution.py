@@ -75,6 +75,104 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.lookup.side_effect = lambda keys, cid: accepted.get(cid)
         return accepted
 
+    def plan(self, symbol, frame, price, entry=100):
+        result = self.candidate_at(symbol, price, entry)
+        result["frame"] = frame
+        if frame == "daily":
+            result["evidence"]["strategy"] = execution.RULES.version
+        return result
+
+    def select(self, plans, **kwargs):
+        quotes = {p["symbol"]: p["quote"] for p in plans}
+        with patch.object(execution, "fetch_quote", side_effect=quotes.get):
+            return self.executor.select(plans, **kwargs)
+
+    def test_selector_cutoff_is_strict_independent_and_applies_when_paused(self):
+        plans = [self.plan("ONE", "daily", 102.01), self.plan("ONE", "weekly", 102.01, 102),
+                 self.plan("TWO", "daily", 102), self.plan("LOW", "daily", 90),
+                 self.plan("STALE", "weekly", 110)]
+        plans[0]["checked"] = 0
+        plans[-1]["quote"]["quote_time"] -= 121
+        rows = self.select(plans, allow_entries=False)
+        self.assertEqual([r["state"] for r in rows], ["removed"] + ["deferred"] * 4)
+        self.assertIsNone(rows[-1]["price"])
+        self.assertEqual(self.select(plans)[2]["state"], "selected")
+        self.submit.assert_not_called()
+        self.cancel.assert_not_called()
+
+    def test_shadow_selector_ranks_by_gap_over_entry_with_one_plan_and_slot(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in ("A", "B", "C", "D")]
+        plans = [self.plan("X", "weekly", 100.9), self.plan("X", "daily", 100.9, 101.8),
+                 self.plan("Y", "daily", 101)]
+        rows = self.select(plans)
+        self.assertEqual([r["state"] for r in rows], ["deferred", "selected", "deferred"])
+        self.assertAlmostEqual(rows[1]["gap_pct"], .9 / 101.8 * 100)
+        self.submit.assert_not_called()
+        self.assertEqual(self.executor.decisions, [])
+
+    def test_selector_tie_favors_earlier_confirmation_and_old_daily_expires(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in ("A", "B", "C", "D")]
+        plans = [self.plan("AAA", "weekly", 100), self.plan("ZZZ", "daily", 100)]
+        with patch.object(execution, "_sessions", return_value=(
+                {"weekly": "2026-11-25", "daily": "2026-11-25"},
+                dict(date="2026-11-30", open="09:30", close="16:00"))):
+            for plan in plans:
+                plan["bar"] -= 2 * execution.DAY
+                plan["evidence"]["time"] = plan["bar"]
+                for event in plan["evidence"]["events"]:
+                    event["signal_time"] = plan["bar"]
+            rows = self.select(plans)
+            self.assertEqual([r["state"] for r in rows], ["deferred", "selected"])
+        self.assertEqual(self.select(plans)[1]["state"], "removed")
+
+    def test_selector_rechecks_quote_and_exposure_before_post(self):
+        plan = self.plan("TEST", "daily", 101)
+        with patch.object(execution, "fetch_quote", side_effect=[
+                plan["quote"], dict(plan["quote"], price=102.01)]):
+            self.assertEqual(self.executor.select([plan], shadow=False)[0]["state"], "removed")
+        self.fetch.side_effect = [self.snapshot, dict(self.snapshot, positions=[dict(symbol="TEST", qty="1")])]
+        self.assertEqual(self.select([plan], shadow=False)[0]["state"], "skipped")
+        self.submit.assert_not_called()
+
+    def test_selector_keeps_daily_bracket_and_recovers_after_restart(self):
+        orders = self.use_paper_order_store()
+        plans = [self.plan("TEST", "weekly", 100.5, 99), self.plan("TEST", "daily", 100.5)]
+        rows = self.select(plans, shadow=False)
+        self.assertEqual([r["state"] for r in rows], ["deferred", "submitted"])
+        order, = orders.values()
+        self.assertNotEqual(order["client_order_id"], self.client_id)
+        self.assertEqual((order["limit_price"], order["stop_loss"]["stop_price"],
+                          order["take_profit"]["limit_price"]), ("100", "98", "104"))
+        self.executor = execution.PaperExecutor()
+        self.select(plans, shadow=False)
+        self.submit.assert_called_once()
+
+    def test_selector_does_not_submit_below_range_or_after_breakout(self):
+        plans = [self.plan("AAA", "weekly", 98.50), self.plan("BBB", "daily", 101)]
+        plans[1]["evidence"]["entry_type"] = "breakout"
+        self.assertEqual([r["state"] for r in self.select(plans, shadow=False)], ["deferred", "deferred"])
+        self.submit.assert_not_called()
+
+    def test_selector_pauses_after_ambiguous_post(self):
+        self.submit.side_effect = broker.PaperAPIError("private")
+        plans = [self.plan("AAA", "daily", 100), self.plan("BBB", "weekly", 101)]
+        for _ in range(2):
+            rows = self.select(plans, shadow=False)
+            self.assertEqual([row["state"] for row in rows], ["deferred", "deferred"])
+            self.assertNotIn("private", str(rows))
+        self.submit.assert_called_once()
+
+    def test_selector_uses_early_close_quote_and_utc_release(self):
+        now = datetime.fromisoformat("2026-11-27T19:30:00-05:00")
+        self.time.return_value = now.timestamp()
+        self.clock.return_value.update(timestamp=now.isoformat(), is_open=False)
+        plan = self.plan("AAA", "daily", 100)
+        plan.update(checked=now.timestamp(), screened_at=now.timestamp())
+        plan["quote"]["quote_time"] = int(now.replace(hour=13, minute=0).timestamp())
+        self.assertEqual(self.select([plan])[0]["state"], "selected")
+        plan["quote"]["quote_time"] -= 121
+        self.assertEqual(self.select([plan])[0]["state"], "deferred")
+
     def test_bracket_uses_existing_risk_limits_without_database(self):
         with patch("sqlite3.connect", side_effect=AssertionError("Database used")):
             self.assertIn("submitted 1", self.executor.execute([self.candidate]))

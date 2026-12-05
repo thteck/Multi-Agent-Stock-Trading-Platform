@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 from dr1 import BASE_BARS, CONFIRM_BARS, LOOKBACK, scan
 from paper import replay
 from portfolio import initialise_account, record_sessions, reset_time
-from signal_selection import configured_selection, market_selection, retain_orders
+from signal_selection import RULES, configured_selection, market_selection, retain_orders
 from weekly import completed_weeks, monday, price_rows, DAY, STRATEGY as WEEKLY_STRATEGY
 from market_fundamentals import yahoo_fundamentals
 
@@ -178,7 +178,7 @@ def scan_sessions(bars, now, price_floor=None, *, symbol=None, selection=None):
 
 
 def latest_event(quiet_state, latest, annotated, matches, *, setup_only=False):
-    if not matches:
+    if not matches or (setup_only and matches[-1]["time"] != latest):
         return quiet_state, latest, None
     events = session_events(replay(annotated), matches, latest)
     if setup_only:
@@ -336,11 +336,30 @@ def _scan_market(db, once, submit_paper, pool):
         time.sleep(60 if any(r[5] for r in results) else .25)
 
 
-def inspect_symbol(row, selection, *, setup_only=False):
-    """Fetch and evaluate off the database thread; publishing remains single-writer."""
+def _weekly_scan(daily, now, symbol, eligible, selection, floor, setup_only):
+    weeks = completed_weeks(daily, now)
+    weekly, matches = selection.scan(price_rows(weeks), symbol)
+    matches = [s for s in matches if Decimal(s["close"]) >= floor]
+    retain_orders(weekly, matches)
+    bar = weeks[-1][0] if weeks else None
+    state, evidence = "insufficient", None
+    if bar is not None and monday(bar) == monday(now + 2*DAY) - 7:
+        quiet = "insufficient" if len(weeks) < BASE_BARS + 2 else "clear"
+        state, bar, evidence = latest_event(quiet, bar, weekly, matches if eligible else [],
+                                            setup_only=setup_only)
+    # Legacy portfolio replay needs daily prices with the weekly instructions.
+    plans = {r["time"]: {k:v for k,v in r.items() if k.startswith("confirmed_")}
+             for r in weekly if r["confirmed_entry"]}
+    observed = price_rows(daily)
+    for row in observed:
+        row.update(plans.get(row["time"], {}))
+    return state, bar, evidence, observed
+
+
+def _inspect(row, selection, frames, setup_only):
     from monitor import chart_url, parse_quote, stock_bars
     symbol, _, _, eligible = row
-    observed, quote, throttled = [], None, False
+    quote = None
     try:
         url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
         payload = json.loads(read_url(url))
@@ -348,36 +367,45 @@ def inspect_symbol(row, selection, *, setup_only=False):
         bars = stock_bars(payload, symbol)
         now = time.time()
         daily = continuous_tail(sorted((b for b in bars if b[0] // DAY < now // DAY), key=lambda b: b[0]))
-        weeks = completed_weeks(daily, now)
-        weekly, matches = selection.scan(price_rows(weeks), symbol)
         floor = Decimal(str(screen_limits()[1]))
-        matches = [s for s in matches if Decimal(s["close"]) >= floor]
-        retain_orders(weekly, matches)
-        bar = weeks[-1][0] if weeks else None
-        current_week = bar is not None and monday(bar) == monday(now + 2*DAY) - 7
-        state = "insufficient" if len(weeks) < BASE_BARS + 2 else "clear"
-        if current_week:
-            state, bar, evidence = latest_event(state, bar, weekly, matches if eligible else [],
-                                                setup_only=setup_only)
-        else:
-            state, evidence = "insufficient", None
-        # Preserve daily prices for the shared account, with new instructions only
-        # on the final trading session of a confirmed week.
-        plans = {r["time"]: {k:v for k,v in r.items() if k.startswith("confirmed_")}
-                 for r in weekly if r["confirmed_entry"]}
-        observed = price_rows(daily)
-        for row in observed:
-            row.update(plans.get(row["time"], {}))
-        if evidence:
-            payload = json.loads(evidence)
-            completed = sorted((b for b in bars if b[0] <= bar), key=lambda b: b[0])[-20:]
-            payload["liquidity_sessions"] = len(completed)
-            payload["average_dollar_volume"] = sum(b[4] * b[5] for b in completed) / len(completed)
-            evidence = json.dumps(payload)
-    except (HTTPException, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
-        state, bar, evidence = "unavailable", None, None
+        if "daily" in frames and any(b[0] // DAY - monday(b[0]) >= 5 for b in daily):
+            raise ValueError("Unexpected weekend session")
+    except (HTTPException, OSError, ArithmeticError, ValueError, KeyError, TypeError, IndexError) as exc:
         throttled = isinstance(exc, HTTPError) and exc.code == 429
-    return state, bar, evidence, observed, quote, throttled
+        return {frame: ("unavailable", None, None, [], quote, throttled) for frame in frames}
+
+    results = {}
+    for frame in frames:
+        try:
+            if frame == "daily":
+                if not eligible or selection.version != WEEKLY_STRATEGY:
+                    results[frame] = ("clear", daily[-1][0] if daily else None, None, [], quote, False)
+                    continue
+                quiet, bar, observed, matches = scan_sessions(daily, now, floor, symbol=symbol, selection=RULES)
+                state, bar, evidence = latest_event(quiet, bar, observed, matches, setup_only=True)
+            else:
+                state, bar, evidence, observed = _weekly_scan(
+                    daily, now, symbol, eligible, selection, floor, setup_only)
+            if evidence:
+                signal = json.loads(evidence)
+                completed = [b for b in daily if b[0] <= bar][-20:]
+                signal["liquidity_sessions"] = len(completed)
+                signal["average_dollar_volume"] = sum(b[4] * b[5] for b in completed) / len(completed)
+                evidence = json.dumps(signal, allow_nan=False)
+            results[frame] = (state, bar, evidence, observed, quote, False)
+        except (ArithmeticError, ValueError, KeyError, TypeError, IndexError):
+            results[frame] = ("unavailable", None, None, [], quote, False)
+    return results
+
+
+def inspect_symbol(row, selection, *, setup_only=False):
+    """Legacy weekly scanner and portfolio replay."""
+    return _inspect(row, selection, ("weekly",), setup_only)["weekly"]
+
+
+def inspect_frames(row, selection):
+    """Independent daily and weekly setups from one snapshot of completed sessions."""
+    return _inspect(row, selection, ("daily", "weekly"), True)
 
 
 def save_scan(db, row, result, selection):

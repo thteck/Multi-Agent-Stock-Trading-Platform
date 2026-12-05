@@ -117,6 +117,8 @@ def main():
     parser.add_argument("--symbol", choices=WATCHLIST, help="Optional feed for an individual stock replay")
     parser.add_argument("--db", default="market.sqlite3", help="Database for the optional --symbol local replay only")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--selector", choices=("shadow", "paper"),
+                        help="Run the daily/weekly selector. Shadow never submits. Paper replaces weekly execution.")
     parser.add_argument("--watchlist-only", action="store_true",
                         help="Check only the saved Alpaca DR1 watchlist, without discovering new symbols")
     parser.add_argument("--max-new-orders", type=int, choices=range(1, 6), metavar="1-5",
@@ -127,11 +129,19 @@ def main():
     execution.add_argument("--no-submit-paper", dest="submit_paper", action="store_false",
                            help="Rescreen and simulate without submitting Alpaca orders")
     args = parser.parse_args()
+    if args.selector and (args.symbol or args.submit_paper is not None):
+        parser.error("--selector sets its own submission mode and cannot be combined with --symbol or submission flags")
+    if args.selector == "shadow" and args.max_new_orders is not None:
+        parser.error("Shadow mode cannot submit orders")
     if args.max_new_orders is not None and (not args.once or args.symbol or args.submit_paper is False):
         parser.error("--max-new-orders requires a single paper execution pass with --once")
     if args.symbol is None:
         from watchlist_monitor import run_watchlist
         try:
+            if args.selector:
+                from selector_monitor import run_selector
+                return run_selector(args.selector, once=args.once, watchlist_only=args.watchlist_only,
+                                    max_new_orders=args.max_new_orders)
             return run_watchlist(args.once, submit_paper=args.submit_paper is not False,
                                  watchlist_only=args.watchlist_only, max_new_orders=args.max_new_orders)
         except (RuntimeError, ValueError) as exc:

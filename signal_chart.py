@@ -27,7 +27,7 @@ def entry_label(entry_type):
     return "Pullback buy limit" if entry_type == "pullback" else "Buy trigger"
 
 
-def signal_detail(symbol, stamp, evidence):
+def signal_detail(symbol, stamp, evidence, *, plan=False):
     symbol = escape(symbol)
     if evidence.get("strategy") not in (STRATEGY, WEEKLY_STRATEGY):
         return f"<section><h2>{symbol}</h2><p>Awaiting evaluation under the current DR1 rules.</p></section>"
@@ -77,6 +77,8 @@ def signal_detail(symbol, stamp, evidence):
     else:
         terms = (f"The buy triggers one cent above the formation high. An open above the trigger cancels "
                  f"the order. The sell target is {REWARD_R} times the initial risk above entry.")
+    replay_terms = ("" if plan else
+                    f"<p>Entry is eligible from the next session. {terms} Both exits activate on the buy fill.</p>")
     return f"""<section class="chart-card"><div class="chart-head"><div><h2>{symbol}</h2>
     <p>{'1 year · Weekly candles' if evidence['strategy'] == WEEKLY_STRATEGY else 'Daily candles'} · Through {session_date(stamp)}</p></div>
     <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
@@ -86,7 +88,7 @@ def signal_detail(symbol, stamp, evidence):
     <div class="sl"><dt>Sell stop</dt><dd>${price(stop)}</dd></div>
     <div class="tp"><dt>Planned target</dt><dd>${price(target)}</dd></div></dl>
     <ul class="signal-events">{''.join(activity)}</ul>
-    <p>Entry is eligible from the next session. {terms} Both exits activate on the buy fill.</p>
+    {replay_terms}
     <details><summary>Why this setup qualified</summary>
     <p>The swing low of ${price(lp)} on {session_date(evidence['lp_time'])} held until the sweep on
     {session_date(evidence['sweep_time'])}. The final decline began at
