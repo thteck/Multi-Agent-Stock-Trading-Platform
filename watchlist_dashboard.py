@@ -140,11 +140,11 @@ def _legacy_page(selected, selection, snapshot):
         note = f'<p role="status">DR1 watchlist unavailable: {html.escape(error)}</p>'
         detail = '<section><h2>Watchlist unavailable</h2><p>Reconnect Alpaca to load the saved shortlist.</p></section>'
     elif not watchlist.get("exists"):
-        note = '<p>Start monitor.py to create the DR1 watchlist and discover qualifying symbols.</p>'
-        detail = '<section><h2>DR1 watchlist not created yet</h2></section>'
+        note = ''
+        detail = '<section><h2>No DR1 watchlist saved in Alpaca</h2></section>'
     elif not symbols:
-        note = '<p>DR1 is connected to Alpaca. Shortlisted tickers will appear here automatically.</p>'
-        detail = '<section><h2>No shortlisted symbols yet</h2><p>Run monitor.py to discover DR1 setups.</p></section>'
+        note = ''
+        detail = '<section><h2>Alpaca DR1 list is empty</h2></section>'
     else:
         note = (f'<p role="status">Alpaca order status unavailable. {html.escape(order_error)}</p>'
                 if order_error else f'<p>{len(entries)} of {len(symbols)} tickers have a DR1 buy order in Alpaca paper.</p>')
@@ -153,14 +153,14 @@ def _legacy_page(selected, selection, snapshot):
         if requested and requested not in symbols:
             detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
     mode = (snapshot_note(snapshot) + '<p><a href="/">Open daily and weekly watchlists</a></p>' if snapshot
-            else '<p>Trade selector snapshot unavailable. Showing the original weekly DR1 list from Alpaca.</p>')
-    return f'''{mode}<div class="market-toolbar">{note}
+            else '<p>Trade selector snapshot unavailable. Its current mode and decisions cannot be verified.</p>')
+    return f'''{mode}<p>Read-only Alpaca DR1 list. Membership cannot trigger an order.
+    Only the trade selector in paper mode can submit new orders.</p>
+    <div class="market-toolbar">{note}
     <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
     <div class="signal-workspace"><section class="signal-list"><h2>Alpaca DR1 <span>{len(symbols)}</span></h2>
     <div class="signal-scroll" tabindex="0" aria-label="DR1 watchlist">{''.join(rows) or '<p>No tickers to display.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
-    <section><h2>Alpaca paper orders</h2><p>Positions and working orders share five trade slots.
-    Open slots go to the confirmed entries closest to their latest market price by percentage.
-    Each buy includes its take-profit and stop-loss. Alpaca activates the exits after the buy fills completely.</p>
+    <section><h2>Alpaca paper orders</h2>
     <p>The watchlist and displayed prices refresh every minute. Weekly charts refresh every 15 minutes.</p>
     <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>'''

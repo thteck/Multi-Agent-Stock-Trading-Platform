@@ -2,18 +2,21 @@
 
 | Role | Observation and decision | Action and memory |
 |---|---|---|
-| Setup scanner | Identify an intact swing low, a majority flush with a setup-low close below the LP, and a later bullish reclaim in a sideways base. | Record the pivot, range high, flush origin, sweep, setup-low candle and its close, confirmation and exact order prices on the confirmation bar. |
+| Daily Analyst | Check completed daily candles against DR1. | Keep the confirmation evidence and entry, stop and target together on the local daily watchlist. |
+| Weekly Analyst | Aggregate completed weeks and run the same DR1 rules. | Maintain separate weekly plans, including when a ticker already has a daily plan. |
 | Paper simulator | Wait for the specified breakout or pullback on subsequent sessions. Size from the actual fill at 1% of equity, capped by available cash. | Record fills, cancellations, protective and profitable exits, including same-session exits. |
-| Alpaca paper executor | When explicitly enabled, check fresh DR1 setups, liquidity, session, prices, broker holdings and cash/risk limits. | Submit price-capped paper brackets, reconcile durable client IDs and cancel entirely unfilled stale entries. No language-model decisions. |
+| Trade Selector | Check the latest eligible session, fresh quotes, liquidity, price conditions, broker exposure and available funds. Rank eligible plans across both lists. | Submit at most one capped bracket per ticker in paper mode, the default. In shadow mode, record what would be selected. Removing a plan never cancels broker orders or closes positions. |
 | Analysis agent | Choose exposure or performance from the UI intent or an optional local classifier. | Read the ledger and calculate a bounded report. Empty history produces a no-trades message. |
 
-The orchestrator runs one scan, one simulation and one report per request. The scanner and simulator autonomously advance state on market observations. The detector uses explicit DR1 rules by default; the offline policy is optional and disabled unless RL mode is selected. The optional language model chooses a report and has no execution tool. The system prompt asks for exactly one report name. The user question is a separate message, truncated to 240 characters. A five-second timeout, invalid response or unavailable model selects the default performance report. The UI records which route was taken.
+The trade selector uses deterministic rules without language-model calls. Optional paid OpenAI reviews explain the separate strategy replay and have no execution authority. The replay interface also supports a local model that routes requests to a performance or exposure report. Its five-second timeout, invalid response or unavailability selects the default performance report.
 
 Communication for strategy replay is synchronous. A list of time/price dictionaries becomes annotated rows and signal evidence, then a portfolio dictionary, then a textual report with its underlying ledger. Symbol and candle time link each simulated order to its fills. SQLite retains local replay plans and observed prices. Explicit simulation requests reconstruct pending orders, holdings and closed trades across symbols. The main account pages instead retrieve Alpaca balances, positions, orders and execution history directly; they do not use the replay ledger or its performance reports. No conversational memory or recursive planning is required for the two replay intents.
 
 ## Market strategy timeframe
 
-The market scanner and selected-stock chart use up to 52 completed weekly candles. A five-bar base spans five weeks. The two- or three-bar confirmation deadline is measured in weeks. The chart labels candles with their final trading session, including holiday-shortened weeks. Simulated chart fills reflect weekly OHLC observations. The paper broker checks the first regular session of the following week and sizes orders using daily liquidity and current prices.
+The Daily Analyst checks completed daily bars from the next UTC day. The Weekly Analyst uses up to 52 completed weekly candles from Saturday UTC, each dated at its final trading session. The same five-bar base and confirmation window are measured in sessions or weeks respectively. The broker calendar determines the latest eligible confirmation on each timeframe.
+
+A fresh quote strictly more than 2% above entry removes that timeframe’s plan. A lower price or exactly 2% above entry never triggers this rule. Among eligible plans, the selector prefers the smallest absolute gap as a percentage of entry, breaking ties by earliest availability, ticker and timeframe. Agreement between the two analysts adds no priority. See [broker safeguards](alpaca.md#automatic-paper-execution). The following replay rules describe simulated fills.
 
 ## Daily DR1 rules
 

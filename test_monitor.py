@@ -10,9 +10,10 @@ class MonitorTests(unittest.TestCase):
         for flags, enabled in (([], True), (['--submit-paper'], True), (['--no-submit-paper'], False)):
             with (self.subTest(flags=flags), patch('sys.argv', ['monitor.py', '--once', *flags]),
                   patch('sqlite3.connect', side_effect=AssertionError('Default monitor must not open SQLite')),
-                  patch('watchlist_monitor.run_watchlist', return_value=0) as run_watchlist):
+                  patch('selector_monitor.run_selector', return_value=0) as run_selector):
                 self.assertEqual(main(), 0)
-                run_watchlist.assert_called_once_with(True, submit_paper=enabled, watchlist_only=False, max_new_orders=None)
+                run_selector.assert_called_once_with("paper" if enabled else "shadow", once=True,
+                                                     watchlist_only=False, max_new_orders=None)
 
     def test_completed_only_and_restart(self):
         with sqlite3.connect(":memory:") as db:

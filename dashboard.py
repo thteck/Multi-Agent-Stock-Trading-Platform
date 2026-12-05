@@ -1,4 +1,4 @@
-"""Local assessment UI. Start the collector separately with python monitor.py."""
+"""Local assessment UI for selector decisions, simulations and broker records."""
 import html
 import json
 import sqlite3

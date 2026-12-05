@@ -97,7 +97,8 @@ def render(comparison, *, demo=False, manual=False):
     auto = not (demo or manual) and decision["action"] in ("Queue", "Skip")
     return f'''<section class="strategy-panel" data-review="{_register(evidence)}" data-auto="{int(auto)}">
         <h2>{_e(evidence["symbol"])} · Strategy review</h2>
-        <p>Local paper simulation. This review cannot place orders or change the trade selector’s decision.</p>
+        <p>Local paper simulation. This review cannot place orders. Only the trade selector in paper mode
+        can submit new orders to Alpaca.</p>
         <div class="paper-decision"><strong>{_e(decision["action"])} · {_e(decision["available_date"])}</strong>
         <p>{_e(decision["reason"])}</p></div>
         <h3>Daily and weekly evidence</h3>

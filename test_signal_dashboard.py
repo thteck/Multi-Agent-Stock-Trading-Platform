@@ -93,6 +93,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn("Other plan chosen.", page)
         self.assertIn("0.648% from entry", page)
         self.assertIn("Shadow mode", page)
+        self.assertIn("New paper orders are disabled", page)
         self.assertIn('data-auto="0"', page)
         self.assertIn("https://jp.cloud.langfuse.com/trace/" + "a" * 32, page)
         self.assertIn("Trace reference " + "f" * 16, page)
@@ -111,6 +112,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn('href="/?frame=daily&amp;signal=BKNG" aria-current="true"', daily)
         self.assertIn("Stale snapshot", daily)
         self.assertIn("Paper mode", daily)
+        self.assertIn("Only the trade selector can submit daily or weekly plans", daily)
         self.assertNotIn("attacker.invalid", daily)
         self.assertNotIn('data-symbol="AAPL"', weekly)
         self.assertNotIn("Price above threshold", weekly)
@@ -124,6 +126,7 @@ class SignalDashboardTests(unittest.TestCase):
         with patch("watchlist_dashboard.chart_data", return_value=([], None, None)):
             page = scanner_page(frame="legacy")
         self.assertIn("Open daily and weekly watchlists", page)
+        self.assertIn("Membership cannot trigger an order", page)
         self.assertIn('href="/?signal=MSFT&amp;frame=legacy" aria-current="true"', page)
 
     def test_price_levels_and_signal_snapshot(self):
@@ -173,13 +176,14 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn('<svg class="candles"', page)
 
     def test_empty_and_missing_watchlists_do_not_invent_sample_tickers(self):
-        for exists, message in ((True, "No shortlisted symbols yet"), (False, "DR1 watchlist not created yet")):
+        for exists, message in ((True, "Alpaca DR1 list is empty"), (False, "No DR1 watchlist saved in Alpaca")):
             with self.subTest(exists=exists):
                 watchlist_dashboard._watchlist.cache_clear()
                 self.load_watchlist.return_value = dict(symbols=[], exists=exists)
                 with patch("watchlist_dashboard.chart_data") as chart:
                     page = scanner_page("AAPL")
                 self.assertIn(message, page)
+                self.assertNotIn("monitor.py", page)
                 self.assertNotIn('data-symbol="AAPL"', page)
                 self.assertNotIn('data-quote-symbol=', page)
                 chart.assert_not_called()
@@ -196,7 +200,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn("Watchlist unavailable", page)
         self.assertIn("offline &lt;retry&gt;", page)
         self.assertNotIn('data-symbol="BKNG"', page)
-        self.assertNotIn("No shortlisted symbols yet", page)
+        self.assertNotIn("Alpaca DR1 list is empty", page)
         chart.assert_not_called()
 
     def test_chart_outage_keeps_the_selected_broker_member(self):

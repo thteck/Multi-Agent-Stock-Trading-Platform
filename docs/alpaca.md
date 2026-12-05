@@ -1,12 +1,13 @@
 # Alpaca paper connection
 
-Market signals and all account pages read directly from Alpaca paper trading over HTTPS. Alpaca stores the **DR1** watchlist, orders, positions and executions; the default monitor and dashboard require no local database. TWS and an open Alpaca browser tab are not required. Starting `monitor.py` creates DR1 if needed, refreshes the market screen, scans eligible stocks and enables automatic DR1 paper brackets. Use `monitor.py --no-submit-paper` for shortlisting and monitoring without automatic order submission.
+**`python monitor.py` starts the trade selector in paper mode and can submit orders.** Only the selector has order-submission authority. Use `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper` to preview decisions without submitting. Either mode reads Alpaca paper data over HTTPS. The two analyst watchlists are local. Alpaca retains orders, positions and executions. Neither TWS nor an open Alpaca browser tab is required.
 
-| Page | Alpaca data |
+| Page | Data shown |
 |---|---|
-| `/` | DR1 watchlist membership and latest DR1 buy status per symbol, with Yahoo charts and prices |
+| `/` | Local All, Daily and Weekly watchlists, plan charts, decisions, removal history and latest Yahoo quotes |
+| `/?frame=legacy` | Read-only Alpaca DR1 membership and latest DR1 buy status per ticker |
 | `/trades` | Equity, cash, buying power and current positions |
-| `/orders` | One list of all broker orders, including pending buys, partially filled and filled orders, and held bracket legs; older-page navigation |
+| `/orders` | All broker orders, including pending buys, partial or complete fills and held bracket legs, with links to older pages |
 | `/history` | Expandable journal of completed stock trades, monthly summary, statistics and P&L charts |
 
 The former `/alpaca` overview URL redirects to `/trades`. The legacy account link `/?source=live` without a symbol also retrieves Alpaca data.
@@ -32,32 +33,38 @@ The Orders page reads Alpaca's `/v2/orders` with `status=all` and displays up to
 
 Execution snapshots retrieve open orders in batches of up to 500 until complete. A safety limit of 20 batches produces an explicit error if more records remain instead of silently truncating the list. Each journal page uses up to 100 Alpaca executions. Links inside the journal move to an older page or back to the newest one. The newest page uses current positions to reconcile quantities. The oldest page starts at zero holdings. On intermediate pages, the journal displays an empty state because holdings at either boundary are unknown.
 
-The scanner uses Yahoo/Nasdaq feeds. When Nasdaq fundamentals fail, it requests Yahoo quotes for every supported exchange listing in batches of 200, preserving full-market screening. Chart markers describe strategy replay; account pages describe Alpaca orders. Optional legacy SQLite replay remains available on `/simulation/orders`, `/simulation/trades` and `/simulation/history`; the default monitor does not update that local account. `monitor.py --symbol AAPL --db market.sqlite3` collects a legacy individual-stock replay, and the offline evaluator can read existing databases with `--screen-db`. `/?source=demo` remains the synthetic walkthrough. The previous IBKR adapter remains accessible at `/ibkr`; ordinary account pages do not contact it. Connection setup sends no test order.
+The analysts use Yahoo price history and a Nasdaq fundamentals screen, with a Yahoo fallback. Account pages describe Alpaca orders. The legacy weekly charts and `/simulation/orders`, `/simulation/trades` and `/simulation/history` describe replay. `monitor.py --symbol AAPL --db market.sqlite3` collects a legacy replay and `--screen-db` lets the offline evaluator read an existing database. `/?source=demo` remains the synthetic walkthrough. The optional IBKR adapter at `/ibkr` is read-only. Connection setup sends no test order.
 
 ## DR1 watchlist and orders
 
-The monitor reads DR1 from Alpaca and creates it if needed. The worker adds confirmed setups to the watchlist even while other trades occupy the account's five slots. Discovery-only mode (`--no-submit-paper`) saves confirmed setups directly. Existing members stay on the watchlist through quiet weeks. The monitor checks membership every minute, prioritizes saved members for scans every 15 minutes and retries failed additions.
+The Daily Analyst and Weekly Analyst each maintain one local list. **All** groups plans by ticker and charts the chosen plan when one wins. Use a timeframe tab to inspect either plan separately. Each card shows its decision, reason, entry, stop, target and available quote. A snapshot older than three minutes triggers a warning. The quote used for a decision can differ from the latest displayed price. Check `/orders` for actual order status and fills.
 
-Market signals shows the latest DR1 buy status per ticker, including filled buys. It displays a missing order when the broker history contains no DR1 buy for the symbol, and shows an unavailable status if the history request fails. Charts reconstruct strategy signals from price history. Use the Orders page for actual quantities, entry prices, exit legs and fills.
+The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard shows it if the local snapshot is unavailable. The monitor never creates it or synchronizes either analyst’s list to Alpaca.
+
+Selection uses DR1 rules without paid model calls. Optional [Langfuse tracing](../README.md#langfuse-traces) records changed decisions and opaque references. Tickers, quotes and broker data stay out of these traces. The optional OpenAI review describes a separate local simulation.
 
 ## Automatic paper execution
 
-The default worker scans in DR1 rules mode. A qualifying setup comes from the final exchange session of the latest completed trading week. It requires fresh fundamentals, a tradable US equity, 20 completed sessions averaging at least $10 million of dollar volume, and room for the planned 2R target. The worker checks the calendar for holiday weeks and ranks eligible entries for the available slots. It can submit outside regular trading hours using the latest regular-session price.
+A qualifying plan must come from the latest eligible exchange session on its timeframe. Daily bars become available on the next UTC day and weekly bars on Saturday UTC. The broker calendar handles holiday weeks. The selector requires DR1 rules mode, fresh fundamentals, a tradable US equity, 20 sessions averaging at least $10 million of daily dollar volume and room for the planned 2R target.
+
+The selector checks regular-session USD quotes between candle closes. During a session, a quote must be within 120 seconds of the broker clock. Outside market hours, it must be within 120 seconds of the latest session close. A valid closing quote can support an order outside market hours. Missing or stale quotes defer decisions.
+
+A fresh price **more than 2% above entry** removes that timeframe’s plan, even with a full account. For a $100 entry, $102.00 stays and $102.01 removes it. A lower price never triggers this cutoff. A newer completed candle, a setup that no longer qualifies or a failed eligibility threshold can retire a plan separately. Removal never cancels an order or closes a position.
 
 The worker sends a whole-share GTC buy bracket to the fixed paper endpoint. Pullbacks use a limit at the planned entry. Breakouts request a stop-limit with both trigger and maximum purchase price set to the planned entry. Each request includes the original protective stop and take-profit price. Alpaca handles the entry across sessions and activates the exits after the entry fills completely. A partial fill can temporarily lack active exits. A gap through a protective stop can increase the loss.
 
 The account has five trade slots. A symbol with a held position or outstanding buy occupies one slot, including buys just acknowledged by Alpaca. A partially filled entry and its position share the same slot. With one held symbol and no other outstanding buys, up to four slots are available.
 
-The worker ranks eligible symbols by absolute percentage distance from the planned entry, calculated as `100 × abs(entry - latest regular-session price) / latest regular-session price`. It tries the closest first and breaks ties alphabetically by ticker. Other confirmed setups remain candidates for later scans while they qualify. Each buy uses whole shares and limits planned risk to 1% of equity, purchase value to 10% of equity, and spending to available cash and buying power after outstanding buys.
+The selector ranks eligible plans by `100 × abs(price − entry) / entry` in ascending order. An exact tie favors the earlier confirmation availability time, then ticker and timeframe. It picks at most one complete plan per ticker. A pullback below the entry range or a breakout already at or above its trigger is deferred. The worker rechecks the quote, cutoff and account before submission. Price changes can require a new ranking. Each buy limits planned risk to 1% of equity, purchase value to 10% of equity and spending to available cash and buying power after outstanding buys.
 
-Each setup has a stable client order ID derived from the account, symbol and confirmation session. The worker checks that ID before submission and recovers existing orders, including fills, on restart. An ambiguous submission pauses additional entries until broker lookup resolves it. The worker reports rejections and other decisions by symbol. The dashboard reads order statuses from Alpaca.
+Client order IDs distinguish the account, ticker, confirmation date and timeframe. Weekly IDs remain compatible with previous submissions. The worker checks Alpaca before submission to recover existing orders, including fills. An ambiguous submission pauses further entries pending broker reconciliation.
 
-`python monitor.py --once --watchlist-only` runs one pass over the saved DR1 symbols and submits the closest eligible paper brackets that fit the available slots. Run it with the continuous worker stopped. `python monitor.py` also discovers new symbols. A failed screen or watchlist refresh pauses new entries. Accepted orders remain with Alpaca while the worker is stopped.
+`python monitor.py --once --watchlist-only` limits discovery and order eligibility to the existing Alpaca DR1 symbols for one pass. It can place paper orders. Add `--max-new-orders 4` to cap that paper pass at four or use `--selector shadow` without an order cap to preview it. A failed screen or unavailable required membership pauses new entries. Alpaca can still fill existing orders after the worker stops or switches to shadow mode.
 
-A loopback socket on port 8766 permits one watchlist monitor on this computer and is released on process exit. Run only one execution worker per Alpaca account. This lock does not coordinate workers on other computers or the legacy SQLite executor. Starting a second local watchlist monitor fails explicitly instead of allowing competing sizing.
+Both modes share a loopback lock on port 8766. Stop the worker before starting another pass or switching modes. The lock is released on exit and cannot coordinate other computers. Run only one worker per Alpaca account.
 
 Run `python -m unittest -v` for mocked execution tests. Tests never place broker orders. Actual submission occurs only for a qualifying setup while the enabled worker is running.
 
-References: [Authentication](https://docs.alpaca.markets/us/docs/authentication), [Account](https://docs.alpaca.markets/us/reference/getaccount-1), [Orders](https://docs.alpaca.markets/us/reference/getallorders-1), [Trade activities](https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1), [Watchlists](https://docs.alpaca.markets/docs/working-with-watchlists).
+Alpaca documents [authentication](https://docs.alpaca.markets/us/docs/authentication), [accounts](https://docs.alpaca.markets/us/reference/getaccount-1), [orders](https://docs.alpaca.markets/us/reference/getallorders-1), [trade activities](https://docs.alpaca.markets/us/reference/getaccountactivitiesbyactivitytype-1) and [watchlists](https://docs.alpaca.markets/docs/working-with-watchlists).
 
-Execution references: [Bracket behavior](https://docs.alpaca.markets/us/docs/orders-at-alpaca), [Create an order](https://docs.alpaca.markets/us/reference/postorder), [Trading calendar](https://docs.alpaca.markets/us/reference/legacycalendar).
+For execution details, see [bracket behavior](https://docs.alpaca.markets/us/docs/orders-at-alpaca), [order creation](https://docs.alpaca.markets/us/reference/postorder) and the [trading calendar](https://docs.alpaca.markets/us/reference/legacycalendar).

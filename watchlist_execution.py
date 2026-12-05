@@ -26,7 +26,7 @@ def _clock(keys):
         raise alpaca.AlpacaError("Broker clock is stale or invalid.") from None
 
 
-def _sessions(keys, now, is_open, *, dual=False):
+def _sessions(keys, now, is_open):
     # The weekly scanner releases Friday's candle on Saturday UTC. Use the
     # exchange calendar for the actual final session, including holiday weeks.
     start = datetime.fromtimestamp((monday(now.timestamp() + 2 * DAY) - 7) * DAY, timezone.utc).date()
@@ -36,26 +36,10 @@ def _sessions(keys, now, is_open, *, dual=False):
     confirmation = max((d["date"] for d in days if start.isoformat() <= d["date"] <= end.isoformat()), default=None)
     quote_session = max((d["date"] for d in days if d["date"] < today or
                          (d["date"] == today and (is_open or now.strftime("%H:%M") >= d["close"]))), default=None)
-    if not dual:
-        return confirmation, quote_session
     utc_day = now.astimezone(timezone.utc).date().isoformat()
     daily = max((d["date"] for d in days if d["date"] < utc_day), default=None)
     quoting = next((day for day in days if day["date"] == quote_session), None)
     return {"daily": daily, "weekly": confirmation}, quoting
-
-
-def _distance(candidate, now, is_open, quote_session):
-    quote = candidate.get("quote") or {}
-    try:
-        stamp = quote["quote_time"]
-        price = decimal(quote["price"])
-        if (price <= 0 or quote["currency"] != "USD" or quote.get("symbol") != candidate["symbol"]
-                or stamp > now.timestamp() or session_date(stamp).isoformat() != quote_session
-                or (is_open and now.timestamp() - stamp > 2 * SCAN_INTERVAL)):
-            return None
-        return abs(decimal(candidate["evidence"]["entry"]) - price) / price
-    except (alpaca.AlpacaError, KeyError, TypeError, ValueError, OverflowError, OSError):
-        return None
 
 
 def _active_account(account):
@@ -115,6 +99,13 @@ def _check_cutoff(row, price):
         row.update(state="removed", detail="Price is more than 2% above this entry.")
         return None
     return gap
+
+
+def _rank(row, gap):
+    """Timeframes become available on different UTC days in holiday weeks."""
+    frame, bar = row["frame"], row["bar"]
+    available = bar // DAY + 1 if frame == "daily" else monday(bar) + 5
+    return gap, available, row["symbol"], frame
 
 
 def _assess(row, candidate, price, sessions, now):
@@ -179,13 +170,6 @@ class PaperExecutor:
         return [dict(row) for row in sorted(self._records.values(),
                                            key=lambda row: (-row["updated"], row["symbol"]))]
 
-    def has_entry(self, symbol, stamp):
-        row = self._records.get(identifier(self._account_id, symbol, stamp), {})
-        return bool(row.get("broker_id") and row["state"] not in ("unknown", "rejected", "canceled", "expired"))
-
-    def entry_state(self, symbol, stamp):
-        return self._records.get(identifier(self._account_id, symbol, stamp), {}).get("state")
-
     def _record(self, client_id, symbol, state, detail, broker_id=None):
         self._records[client_id] = dict(client_id=client_id, symbol=symbol, state=state,
                                         detail=detail, updated=int(time.time()), broker_id=broker_id)
@@ -235,19 +219,19 @@ class PaperExecutor:
             order = dict(order, qty=order["filled_qty"])
         acknowledged[order["client_order_id"]] = order
 
-    def execute(self, candidates, *, allow_entries=True, watchlist=()):
-        with self._lock:
-            return self._execute(candidates, allow_entries, watchlist)
-
     def select(self, candidates, *, shadow=True, allow_entries=True):
         """Rank daily and weekly plans together. Shadow reservations are local to one pass."""
+        if type(shadow) is not bool or type(allow_entries) is not bool:
+            raise ValueError("Selector mode and entry permission must be explicit booleans.")
         with self._lock:
+            if not candidates:
+                return []
             keys = alpaca.credentials()
             symbols = sorted({c["symbol"] for c in candidates})
             with ThreadPoolExecutor(max_workers=4) as pool:
                 quotes = dict(zip(symbols, pool.map(fetch_quote, symbols)))
             now, is_open = _clock(keys)
-            sessions, quoting = _sessions(keys, now, is_open, dual=True)
+            sessions, quoting = _sessions(keys, now, is_open)
             decisions, ranked = [], []
             for c in candidates:
                 symbol, frame, bar = c["symbol"], c["frame"], c["bar"]
@@ -263,8 +247,7 @@ class PaperExecutor:
                     price = observed
                 gap = _assess(row, c, price, sessions, now)
                 if gap is not None:
-                    available = bar // DAY + 1 if frame == "daily" else monday(bar) + 5
-                    ranked.append((gap, available, symbol, frame, c, row))
+                    ranked.append((*_rank(row, gap), c, row))
             if ranked and allow_entries:
                 ranked.sort(key=lambda item: item[:4])
                 for *_, row in ranked:
@@ -336,7 +319,7 @@ class PaperExecutor:
                 if account["id"] != self._account_id or not _active_account(account):
                     return
                 now, is_open = _clock(keys)
-                sessions, quoting = _sessions(keys, now, is_open, dual=True)
+                sessions, quoting = _sessions(keys, now, is_open)
                 price = _selector_price(symbol, quote, now, is_open, quoting)
                 if price is not None:
                     if quote["quote_time"] < quotes[symbol]["quote_time"]:
@@ -351,11 +334,17 @@ class PaperExecutor:
                 updated = _assess(row, candidate, price, sessions, now)
                 if updated is None:
                     continue
-                overtaken = any(
-                    other["symbol"] == symbol and other["state"] == "deferred"
-                    and abs(price - decimal(other["entry"])) / decimal(other["entry"]) < updated
-                    for *_, other in pending[index + 1:])
-                if overtaken or (updated > gap and index + 1 < len(pending) and updated >= pending[index + 1][0]):
+                overtaken = False
+                for other_gap, _, _, other in pending[index + 1:]:
+                    if other["state"] != "deferred" or other["symbol"] in chosen:
+                        continue
+                    if other["symbol"] == symbol:
+                        entry = decimal(other["entry"])
+                        other_gap = abs(price - entry) / entry
+                    if _rank(other, other_gap) < _rank(row, updated):
+                        overtaken = True
+                        break
+                if overtaken:
                     for *_, deferred in pending[index:]:
                         if deferred["state"] == "deferred":
                             deferred["detail"] = "Entry prices moved. Waiting for a fresh ranking."
@@ -384,102 +373,6 @@ class PaperExecutor:
                 row.update(state="submitted", detail="Closest eligible entry for an available slot. Paper order submitted.")
             else:
                 row.update(state="skipped", detail="Order rejected or already recorded at Alpaca.")
-
-    def _execute(self, candidates, allow_entries, watchlist):
-        keys = alpaca.credentials()
-        snapshot = alpaca.fetch_snapshot(keys)
-        account = snapshot["account"]
-        if self._account_id != account["id"]:
-            self._records.clear()
-            self._account_id = account["id"]
-        known = self._reconcile(keys, snapshot)
-        if known is None:
-            return "Submission outcome unknown. New entries paused pending broker reconciliation."
-        if not allow_entries:
-            return "New paper entries paused until market screening and the DR1 watchlist are available."
-        if not _active_account(account):
-            return "Paper account is not active for trading."
-        if market_selection().version != STRATEGY:
-            return "Paper execution requires DR1 rules mode."
-        if not candidates:
-            return "No confirmed setups to submit."
-        now, is_open = _clock(keys)
-        session, quote_session = _sessions(keys, now, is_open)
-        cap, price = screen_limits()
-        eligible = [c for c in candidates if _confirmed(c, session, now.timestamp(), cap, price)]
-        acknowledged = {}
-        pending = []
-        for candidate in eligible:
-            symbol, stamp = candidate["symbol"], candidate["bar"]
-            client_id = identifier(account["id"], symbol, stamp)
-            state = self.entry_state(symbol, stamp)
-            if state in ("skipped", "rejected", "canceled", "expired", "replaced"):
-                continue
-            prior = known.get(client_id) or broker.by_client_id(keys, client_id)
-            if prior is not None:
-                self._record_order(prior, client_id, symbol)
-                known[client_id] = prior
-                continue
-            if state == "filled":
-                raise alpaca.AlpacaError("Cannot verify a previously filled DR1 entry.")
-            pending.append(candidate)
-        for prior in known.values():
-            self._reserve(keys, prior, snapshot, acknowledged)
-        missing = _unreported_buys(acknowledged, snapshot)
-        occupied = occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing])
-        ranked = []
-        missing_quotes = []
-        for candidate in pending:
-            symbol = candidate["symbol"]
-            client_id = identifier(account["id"], symbol, candidate["bar"])
-            if self._orders_left == 0:
-                self._record(client_id, symbol, "deferred", "One-pass submission limit reached.")
-                continue
-            if symbol in occupied or len(occupied) >= MAX_POSITIONS:
-                self._record(client_id, symbol, "deferred", "Existing symbol exposure or all five slots are occupied.")
-                continue
-            gap = _distance(candidate, now, is_open, quote_session)
-            if gap is None:
-                missing_quotes.append(symbol)
-                self._record(client_id, symbol, "blocked", "Current regular-session price unavailable.")
-            else:
-                ranked.append((gap, symbol, client_id, candidate))
-        if missing_quotes:
-            return "Cannot rank confirmed entries until prices are available for " + ", ".join(sorted(missing_quotes)) + "."
-        submitted = 0
-        for gap, symbol, client_id, candidate in sorted(ranked, key=lambda r: (r[0], r[1])):
-            if self._orders_left == 0:
-                self._record(client_id, symbol, "deferred", "One-pass submission limit reached.")
-                continue
-            missing = _unreported_buys(acknowledged, snapshot)
-            occupied = occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing])
-            if symbol in occupied or len(occupied) >= MAX_POSITIONS:
-                self._record(client_id, symbol, "deferred", "Existing symbol exposure or all five slots are occupied.")
-                continue
-            info = broker.asset(keys, symbol.replace("-", "."))
-            if (not info or info.get("status") != "active" or info.get("tradable") is not True
-                    or info.get("class") != "us_equity"):
-                self._record(client_id, symbol, "skipped", "Asset is not an active tradable US equity.")
-                continue
-            payload, detail = order_payload(candidate["evidence"], symbol, client_id, account, snapshot["positions"],
-                                            snapshot["orders"], broker_entry=True, unreported=missing)
-            if payload is None:
-                state = "skipped" if detail.startswith("Skipped") else "blocked"
-                self._record(client_id, symbol, state, detail)
-                continue
-            sent, pause = self._submit(keys, payload, client_id, symbol, gap, snapshot, acknowledged)
-            if pause:
-                return pause
-            if not sent:
-                continue
-            submitted += 1
-            snapshot = alpaca.fetch_snapshot(keys)
-            account = snapshot["account"]
-            if account["id"] != self._account_id:
-                raise alpaca.AlpacaError("Paper account changed during order submission.")
-            if not _active_account(account):
-                return "Paper account is not active for trading."
-        return f"Paper execution checked {len(eligible)} confirmed setups and submitted {submitted} new brackets."
 
     def _submit(self, keys, payload, client_id, symbol, gap, snapshot, acknowledged):
         self._record(client_id, symbol, "submitting", "Submission in progress.")

@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, screen_params, scanner_lock
+from market_scan import ELIGIBLE, evaluate, migrate_screen, positive_amount, refresh_screen, run_market, scan_market, screen_params, scanner_lock
 from dashboard import FIXTURE
 from dr1 import scan
 from weekly import STRATEGY
@@ -67,25 +67,27 @@ class ScanTests(unittest.TestCase):
             with scanner_lock(path):
                 pass
 
-    def test_restart_rescreens_recent_symbols_and_one_pass_executes_new_results(self):
+    def test_sqlite_execution_rejected_before_scanning_or_opening_database(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'market.sqlite3'
+            with self.assertRaisesRegex(ValueError, 'Only the Trade Selector'):
+                run_market(path, once=True, submit_paper=True)
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(ValueError, 'Only the Trade Selector'):
+                scan_market(None, once=True, submit_paper=True)
+
+    def test_restart_rescreens_recent_symbols_without_execution(self):
         symbols = {'AAA', 'BBB', 'CCC', 'DDD', 'EEE'}
-        snapshots = []
-        def execution_check(db, *, allow_entries):
-            snapshots.append((allow_entries, db.execute(
-                'SELECT count(*) FROM daily_market_scan WHERE checked > 0').fetchone()[0]))
-            return 'Paper execution checked.'
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'market.sqlite3'
             with (patch('market_scan.universe', return_value=symbols) as listings,
                   patch('market_scan.stock_fundamentals', return_value={s: (3e9, 100) for s in symbols}),
                   patch('market_scan.inspect_symbol', return_value=('clear', None, None, [], None, False)) as inspect,
-                  patch('execution.execute_pending', side_effect=execution_check),
+                  patch('execution.execute_pending') as execute,
                   patch('market_scan.time.time', return_value=1800000000), patch('market_scan.time.sleep')):
                 for _ in range(2):
-                    snapshots.clear()
-                    self.assertEqual(run_market(path, once=True, submit_paper=True), 0)
-                    self.assertEqual(snapshots[0], (True, 0))  # No saved result can execute at startup.
-                    self.assertEqual(snapshots[-1], (True, len(symbols)))
+                    self.assertEqual(run_market(path, once=True), 0)
+                execute.assert_not_called()
                 self.assertEqual(listings.call_count, 2)
                 self.assertEqual(inspect.call_count, 2 * len(symbols))
 
@@ -98,10 +100,9 @@ class ScanTests(unittest.TestCase):
                   patch('market_scan.time.time', return_value=1800000000), patch('market_scan.time.sleep')):
                 self.assertEqual(run_market(path, once=True), 0)
                 with (patch('market_scan.universe', side_effect=OSError('offline')),
-                      patch('execution.execute_pending', return_value='Paused') as execute):
-                    self.assertEqual(run_market(path, once=True, submit_paper=True), 1)
-                    self.assertTrue(execute.called)
-                    self.assertTrue(all(c.kwargs['allow_entries'] is False for c in execute.call_args_list))
+                      patch('execution.execute_pending') as execute):
+                    self.assertEqual(run_market(path, once=True), 1)
+                    execute.assert_not_called()
 
     def test_total_feed_failure_is_saved_in_legacy_worker_status(self):
         with tempfile.TemporaryDirectory() as directory:

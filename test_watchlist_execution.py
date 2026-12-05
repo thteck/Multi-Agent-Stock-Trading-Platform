@@ -24,7 +24,7 @@ class WatchlistExecutionTests(unittest.TestCase):
         _, _, raw = evaluate(bars, stamp+86400)
         self.signal = dict(json.loads(raw), strategy=STRATEGY, liquidity_sessions=20,
                            average_dollar_volume=20_000_000)
-        self.candidate = dict(symbol="TEST", bar=stamp, evidence=self.signal, market_cap=3e9,
+        self.candidate = dict(frame="weekly", symbol="TEST", bar=stamp, evidence=self.signal, market_cap=3e9,
                               last_price=104, screened_at=self.now.timestamp(), checked=self.now.timestamp(),
                               quote=dict(symbol="TEST", price=104, currency="USD", quote_time=int(self.now.timestamp())))
         self.account = dict(id="paper-account", status="ACTIVE", currency="USD", equity="100000", cash="100000",
@@ -46,7 +46,6 @@ class WatchlistExecutionTests(unittest.TestCase):
                                 [day for day in calendar if start <= day["date"] <= end]))
         self.enterContext(patch("watchlist_execution.broker.asset", return_value=dict(status="active", tradable=True, **{"class": "us_equity"})))
         self.lookup = self.enterContext(patch("watchlist_execution.broker.by_client_id", return_value=None))
-        self.quote = self.enterContext(patch("execution.market_observation", side_effect=AssertionError("Unexpected price poll")))
         self.submit = self.enterContext(patch("watchlist_execution.broker.submit", return_value=self.order))
         self.cancel = self.enterContext(patch("watchlist_execution.broker.cancel"))
         self.executor = execution.PaperExecutor()
@@ -134,6 +133,30 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.assertEqual(self.select([plan], shadow=False)[0]["state"], "skipped")
         self.submit.assert_not_called()
 
+    def test_price_recheck_that_changes_the_tie_winner_requires_a_new_ranking(self):
+        plans = [self.plan("TEST", "weekly", 99.9, 99), self.plan("TEST", "daily", 99.9, 101)]
+        plans[1]["evidence"]["entry_floor"] = "99.50"
+        quote = plans[0]["quote"]
+        with patch.object(execution, "fetch_quote", side_effect=[quote, dict(quote, price=99.99)]):
+            rows = self.executor.select(plans, shadow=False)
+        self.assertEqual([row["state"] for row in rows], ["deferred", "deferred"])
+        self.assertTrue(all("fresh ranking" in row["detail"] for row in rows))
+        self.submit.assert_not_called()
+
+    def test_fresh_analyst_quote_above_cutoff_survives_a_lower_selector_quote(self):
+        plan = self.plan("TEST", "weekly", 102.01)
+        with patch.object(execution, "fetch_quote", return_value=dict(plan["quote"], price=100)):
+            rows = self.executor.select([plan], shadow=False)
+        self.assertEqual(rows[0]["state"], "removed")
+        self.submit.assert_not_called()
+
+    def test_selector_is_the_only_entry_point_and_invalid_mode_cannot_submit(self):
+        self.assertFalse(hasattr(self.executor, "execute"))
+        for invalid in (None, "", 0):
+            with self.subTest(mode=invalid), self.assertRaises(ValueError):
+                self.select([self.candidate], shadow=invalid)
+        self.submit.assert_not_called()
+
     def test_selector_keeps_daily_bracket_and_recovers_after_restart(self):
         orders = self.use_paper_order_store()
         plans = [self.plan("TEST", "weekly", 100.5, 99), self.plan("TEST", "daily", 100.5)]
@@ -173,9 +196,12 @@ class WatchlistExecutionTests(unittest.TestCase):
         plan["quote"]["quote_time"] -= 121
         self.assertEqual(self.select([plan])[0]["state"], "deferred")
 
+    def paper(self, plans, **kwargs):
+        return self.select(plans, shadow=False, **kwargs)
+
     def test_bracket_uses_existing_risk_limits_without_database(self):
         with patch("sqlite3.connect", side_effect=AssertionError("Database used")):
-            self.assertIn("submitted 1", self.executor.execute([self.candidate]))
+            self.assertEqual(self.paper([self.candidate])[0]["state"], "submitted")
         payload = self.submit.call_args.args[1]
         self.assertEqual((payload["qty"], payload["limit_price"], payload["time_in_force"]), ("96", "103.33", "gtc"))
         self.assertEqual(payload["stop_loss"], {"stop_price": "100.00"})
@@ -183,14 +209,14 @@ class WatchlistExecutionTests(unittest.TestCase):
 
     def test_restart_recovers_closed_order_without_resubmission(self):
         self.lookup.return_value = dict(self.order, status="canceled")
-        self.assertIn("submitted 0", execution.PaperExecutor().execute([self.candidate]))
+        self.assertEqual(self.paper([self.candidate])[0]["state"], "skipped")
         self.submit.assert_not_called()
 
     def test_snapshot_lag_does_not_release_earlier_cash_reservations(self):
         self.account["cash"] = "11000"
         self.account["buying_power"] = "10000"
         accepted = self.use_paper_order_store()
-        self.executor.execute([self.candidate_at(s) for s in ("AAA", "BBB", "CCC")])
+        self.paper([self.candidate_at(s) for s in ("AAA", "BBB", "CCC")])
         self.assertTrue(accepted)
         committed = sum(Decimal(o["limit_price"]) * int(o["qty"]) for o in accepted.values())
         self.assertLessEqual(committed, Decimal(self.account["buying_power"]))
@@ -198,24 +224,23 @@ class WatchlistExecutionTests(unittest.TestCase):
 
     def test_ambiguous_post_never_repeats_and_blocks_other_entries(self):
         self.submit.side_effect = broker.PaperAPIError("timeout")
-        self.assertIn("unknown", self.executor.execute([self.candidate]))
-        self.assertIn("unknown", self.executor.execute([self.candidate, self.candidate_at("NEXT")]))
+        self.assertEqual(self.paper([self.candidate])[0]["state"], "deferred")
+        self.assertEqual(self.paper([self.candidate, self.candidate_at("NEXT")])[1]["state"], "deferred")
         self.submit.assert_called_once()
         self.lookup.return_value = self.order
-        self.executor.execute([self.candidate])
+        self.paper([self.candidate])
         self.submit.assert_called_once()
 
     def test_four_nearest_of_eleven_plus_held_never_exceed_five_across_passes_and_restart(self):
         self.snapshot["positions"] = [dict(symbol="LEGN", qty="17")]
         self.snapshot["orders"] = [dict(id="stop", symbol="LEGN", side="sell", status="held")]
-        specs = [("SMALL", 21, 20), ("TIEC", 102, 100), ("TIEB", 102, 100), ("NEAR", 120, 120),
-                 ("HIGH", 505, 500), ("TIEA", 102, 100), ("FARA", 130, 100), ("FARB", 130, 100),
+        specs = [("SMALL", 20.4, 20), ("TIEC", 101.5, 100), ("TIEB", 101.5, 100), ("NEAR", 120, 120),
+                 ("HIGH", 503, 500), ("TIEA", 101.5, 100), ("FARA", 130, 100), ("FARB", 130, 100),
                  ("FARC", 130, 100), ("FARD", 70, 100), ("FARE", 130, 100), ("LEGN", 100, 100)]
         candidates = [self.candidate_at(*spec) for spec in specs]
-        members = {c["symbol"] for c in candidates}
         accepted = self.use_paper_order_store()
-        self.executor.execute(candidates, watchlist=members)
-        # HIGH has a $5 gap, SMALL only $1, but HIGH is nearer in percentage terms.
+        self.paper(candidates)
+        # HIGH has a $3 gap, SMALL only $0.40, but HIGH is nearer in percentage terms.
         # The three TIE names share a price and entry. Only two slots remain.
         self.assertEqual([o["symbol"] for o in accepted.values()], ["NEAR", "HIGH", "TIEA", "TIEB"])
         # Alpaca acknowledges the buys by client ID before open orders show them.
@@ -224,38 +249,38 @@ class WatchlistExecutionTests(unittest.TestCase):
             if c["symbol"].startswith("FAR"):
                 c["quote"]["price"] = 100
         for executor in (self.executor, execution.PaperExecutor()):
-            executor.execute(candidates, watchlist=members)
+            self.executor = executor
+            self.paper(candidates)
             self.assertEqual(self.submit.call_count, 4)
-        self.quote.assert_not_called()
         self.cancel.assert_not_called()
 
-    def test_one_new_slot_after_cancellation_uses_latest_percentage_to_current_price(self):
+    def test_one_new_slot_after_cancellation_uses_latest_percentage_to_entry(self):
         self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in ("ONE", "TWO", "THREE", "FOUR")]
         self.snapshot["orders"] = [dict(id="old", symbol="FIVE", side="buy", qty="1", limit_price="10")]
         accepted = self.use_paper_order_store()
-        candidates = [self.candidate_at("BELOW", 90, 100), self.candidate_at("ABOVE", 110.5, 100)]
-        self.executor.execute(candidates)
+        candidates = [self.candidate_at("BELOW", 99, 100), self.candidate_at("ABOVE", 101.01, 100)]
+        self.paper(candidates)
         self.submit.assert_not_called()
         self.snapshot["orders"] = []
-        self.executor.execute(candidates)
-        # Relative to their current prices ABOVE is 9.50% away and BELOW is 11.11% away.
-        self.assertEqual([o["symbol"] for o in accepted.values()], ["ABOVE"])
+        self.paper(candidates)
+        # Relative to entry, BELOW is 1.00% away and ABOVE is 1.01% away.
+        self.assertEqual([o["symbol"] for o in accepted.values()], ["BELOW"])
 
     def test_single_pass_submission_budget_is_shared_across_execution_checks(self):
-        executor = execution.PaperExecutor(max_new_orders=1)
+        self.executor = execution.PaperExecutor(max_new_orders=1)
         accepted = self.use_paper_order_store()
-        candidates = [self.candidate_at("NEAR", 103.33), self.candidate_at("FAR", 109)]
-        executor.execute(candidates)
-        executor.execute(candidates)
+        candidates = [self.candidate_at("NEAR", 103.33), self.candidate_at("FAR", 105)]
+        self.paper(candidates)
+        rows = self.paper(candidates)
         self.assertEqual([o["symbol"] for o in accepted.values()], ["NEAR"])
-        self.assertEqual(executor.entry_state("FAR", self.candidate["bar"]), "deferred")
+        self.assertEqual(rows[1]["state"], "deferred")
 
     def test_new_manual_exposure_can_consume_the_remaining_slots_before_next_post(self):
         initial = dict(self.snapshot, positions=[dict(symbol="LEGN", qty="1")])
         updated = dict(self.snapshot, positions=[dict(symbol=s, qty="1") for s in ("LEGN", "ONE", "TWO", "THREE")])
         self.fetch.side_effect = lambda keys: updated if self.submit.called else initial
         accepted = self.use_paper_order_store()
-        self.executor.execute([self.candidate_at(s) for s in ("AAA", "BBB", "CCC", "DDD")])
+        self.paper([self.candidate_at(s) for s in ("AAA", "BBB", "CCC", "DDD")])
         self.assertEqual([o["symbol"] for o in accepted.values()], ["AAA"])
 
     def test_manual_buys_sell_exits_and_positions_count_once_per_broker_symbol(self):
@@ -264,10 +289,10 @@ class WatchlistExecutionTests(unittest.TestCase):
                                    dict(id="entry", symbol="MAN", side="buy", qty="1", filled_qty="0", limit_price="50"),
                                    dict(id="exit", symbol="EXIT", side="sell", qty="1", status="new")]
         accepted = self.use_paper_order_store()
-        self.executor.execute([self.candidate_at(s) for s in ("BRK-B", "EXIT", "MAN", "NEW", "SHORT", "ZZZ")])
+        self.paper([self.candidate_at(s) for s in ("BRK-B", "EXIT", "MAN", "NEW", "SHORT", "ZZZ")])
         self.assertEqual([o["symbol"] for o in accepted.values()], ["NEW"])
 
-    def test_ranking_pauses_if_any_eligible_candidate_lacks_a_comparable_quote(self):
+    def test_only_plans_with_valid_quotes_can_take_a_slot(self):
         self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in ("ONE", "TWO", "THREE", "FOUR")]
         missing = self.candidate_at("MISSING")
         missing["quote"] = None
@@ -276,8 +301,10 @@ class WatchlistExecutionTests(unittest.TestCase):
         other_currency["quote"]["currency"] = "EUR"
         for bad in (missing, invalid, other_currency):
             with self.subTest(symbol=bad["symbol"]):
-                execution.PaperExecutor().execute([bad, self.candidate_at("GOOD")])
-                self.submit.assert_not_called()
+                self.executor = execution.PaperExecutor()
+                self.use_paper_order_store()
+                rows = self.paper([bad, self.candidate_at("GOOD")])
+                self.assertEqual([r["state"] for r in rows], ["deferred", "submitted"])
 
     def test_filled_entry_reserves_a_slot_until_nested_exits_account_for_the_position(self):
         self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in ("ONE", "TWO", "THREE", "FOUR")]
@@ -289,21 +316,22 @@ class WatchlistExecutionTests(unittest.TestCase):
         full = dict(prior, legs=[stop, target])
         candidates = [self.candidate, self.candidate_at("AAA")]
         with patch("watchlist_execution.broker._request", return_value=full) as nested:
-            self.executor.execute(candidates)
+            self.paper(candidates)
             nested.assert_called_with("/v2/orders/" + prior["id"] + "?nested=true", ("key", "secret"))
             self.submit.assert_not_called()
             target.update(status="filled", filled_qty="96")
             stop.update(status="canceled")
-            self.executor.execute(candidates)
+            self.paper(candidates)
         self.assertEqual([o["symbol"] for o in accepted.values()], ["TEST", "AAA"])
 
     def test_filled_buy_counts_and_no_duplicate_for_existing_exposure(self):
         self.lookup.return_value = dict(self.order, status="filled")
-        self.executor.execute([self.candidate])
-        self.assertTrue(self.executor.has_entry("TEST", self.candidate["bar"]))
+        self.paper([self.candidate])
+        self.assertEqual(self.executor.decisions[0]["state"], "filled")
         self.lookup.return_value = None
         self.snapshot["positions"] = [dict(symbol="TEST", qty="1")]
-        execution.PaperExecutor().execute([self.candidate])
+        self.executor = execution.PaperExecutor()
+        self.paper([self.candidate])
         self.submit.assert_not_called()
 
     def test_broker_owns_entries_and_exits_across_closes_and_data_outages(self):
@@ -311,31 +339,29 @@ class WatchlistExecutionTests(unittest.TestCase):
             self.snapshot["orders"] = [dict(self.order, status=state, submitted_at="2026-11-27T10:00:00-05:00"),
                                        dict(self.order, side="sell", status="held")]
             executor = execution.PaperExecutor()
-            executor.execute([], allow_entries=False)
-            self.assertEqual([row["state"] for row in executor.decisions], [state])
+            self.assertEqual(executor.select([], shadow=False, allow_entries=False), [])
         self.cancel.assert_not_called()
         self.clock.assert_not_called()
-        self.quote.assert_not_called()
 
     def test_breakout_has_broker_trigger_and_a_hard_entry_cap(self):
         self.signal["entry_type"] = "breakout"
-        self.executor.execute([self.candidate])
+        self.candidate["quote"]["price"] = 103
+        self.paper([self.candidate])
         payload = self.submit.call_args.args[1]
         self.assertEqual((payload["type"], payload["stop_price"], payload["limit_price"]),
                          ("stop_limit", self.signal["entry"], self.signal["entry"]))
         self.assertEqual(payload["order_class"], "bracket")
-        self.quote.assert_not_called()
 
     def test_rejection_does_not_prevent_other_symbols_and_duplicate_id_recovers(self):
         self.submit.side_effect = [broker.PaperAPIError("Invalid bracket", 422), self.order]
-        self.executor.execute([self.candidate_at("AAA"), self.candidate])
+        self.paper([self.candidate_at("AAA"), self.candidate])
         self.assertEqual({r["symbol"]: r["state"] for r in self.executor.decisions},
                          {"AAA": "rejected", "TEST": "accepted"})
         self.lookup.side_effect = [None, self.order]
         self.submit.side_effect = broker.PaperAPIError("Duplicate client ID", 422)
-        executor = execution.PaperExecutor()
-        executor.execute([self.candidate])
-        self.assertTrue(executor.has_entry("TEST", self.candidate["bar"]))
+        self.executor = execution.PaperExecutor()
+        self.paper([self.candidate])
+        self.assertEqual(self.executor.decisions[0]["broker_id"], self.order["id"])
 
     def test_prices_can_be_submitted_at_weekend_or_midweek_after_market_close(self):
         for stamp, close in (("2026-11-28T12:00:00-05:00", "2026-11-27T13:00:00-05:00"),
@@ -343,32 +369,33 @@ class WatchlistExecutionTests(unittest.TestCase):
             now = datetime.fromisoformat(stamp).timestamp()
             self.time.return_value = now
             self.clock.return_value.update(timestamp=stamp, is_open=False)
-            self.assertIn("submitted 1", execution.PaperExecutor().execute(
+            self.executor = execution.PaperExecutor()
+            rows = self.paper(
                 [dict(self.candidate, checked=now, screened_at=now,
-                      quote=dict(self.candidate["quote"], quote_time=int(datetime.fromisoformat(close).timestamp())))]))
-        self.quote.assert_not_called()
+                      quote=dict(self.candidate["quote"], quote_time=int(datetime.fromisoformat(close).timestamp())))])
+            self.assertEqual(rows[0]["state"], "submitted")
 
     def test_unavailable_screen_and_expired_fundamentals_do_not_enter(self):
-        self.executor.execute([self.candidate], allow_entries=False)
-        self.executor.execute([dict(self.candidate, screened_at=0)])
-        self.executor.execute([dict(self.candidate, checked=0)])
-        self.executor.execute([dict(self.candidate, market_cap=1)])
+        self.paper([self.candidate], allow_entries=False)
+        self.paper([dict(self.candidate, screened_at=0)])
+        self.paper([dict(self.candidate, checked=0)])
+        self.paper([dict(self.candidate, market_cap=1)])
         self.submit.assert_not_called()
 
     def test_unsupported_asset_and_blocked_signal_do_not_enter(self):
         candidate = copy.deepcopy(self.candidate)
         candidate["evidence"]["events"][0]["blocked"] = "another order"
-        self.executor.execute([candidate])
+        self.paper([candidate])
         self.submit.assert_not_called()
 
     def test_stale_clock_and_previous_confirmation_week_do_not_enter(self):
         self.clock.return_value["timestamp"] = "2026-11-30T09:00:00-05:00"
         with self.assertRaisesRegex(alpaca.AlpacaError, "clock"):
-            self.executor.execute([self.candidate])
+            self.paper([self.candidate])
         later = datetime.fromisoformat("2026-12-07T10:00:00-05:00")
         self.clock.return_value["timestamp"] = later.isoformat()
         self.time.return_value = later.timestamp()
-        self.executor.execute([dict(self.candidate, checked=later.timestamp(), screened_at=later.timestamp())])
+        self.paper([dict(self.candidate, checked=later.timestamp(), screened_at=later.timestamp())])
         self.submit.assert_not_called()
 
 

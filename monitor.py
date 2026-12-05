@@ -118,7 +118,7 @@ def main():
     parser.add_argument("--db", default="market.sqlite3", help="Database for the optional --symbol local replay only")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--selector", choices=("shadow", "paper"),
-                        help="Run the daily/weekly selector. Shadow never submits. Paper replaces weekly execution.")
+                        help="Run the daily/weekly selector in paper (default) or read-only shadow mode.")
     parser.add_argument("--watchlist-only", action="store_true",
                         help="Check only the saved Alpaca DR1 watchlist, without discovering new symbols")
     parser.add_argument("--max-new-orders", type=int, choices=range(1, 6), metavar="1-5",
@@ -136,14 +136,11 @@ def main():
     if args.max_new_orders is not None and (not args.once or args.symbol or args.submit_paper is False):
         parser.error("--max-new-orders requires a single paper execution pass with --once")
     if args.symbol is None:
-        from watchlist_monitor import run_watchlist
+        from selector_monitor import run_selector
+        mode = args.selector or ("shadow" if args.submit_paper is False else "paper")
         try:
-            if args.selector:
-                from selector_monitor import run_selector
-                return run_selector(args.selector, once=args.once, watchlist_only=args.watchlist_only,
-                                    max_new_orders=args.max_new_orders)
-            return run_watchlist(args.once, submit_paper=args.submit_paper is not False,
-                                 watchlist_only=args.watchlist_only, max_new_orders=args.max_new_orders)
+            return run_selector(mode, once=args.once, watchlist_only=args.watchlist_only,
+                                max_new_orders=args.max_new_orders)
         except (RuntimeError, ValueError) as exc:
             parser.exit(1, f"{exc}\n")
     if args.watchlist_only:

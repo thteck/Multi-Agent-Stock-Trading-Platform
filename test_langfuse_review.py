@@ -27,6 +27,20 @@ class LangfuseReviewTests(unittest.TestCase):
     def generate(self, mode="team"):
         return review.generate(evidence(), "private-model-key", "gpt-6-luna", mode)
 
+    def test_selector_exports_decisions_as_events_without_model_calls(self):
+        from langfuse_trace import export_selector
+        result = export_selector(review.langfuse_settings(), "paper", 100, 101, [
+            ("a" * 16, "daily", "removed", "Price is more than 2% above this entry."),
+            ("b" * 16, "weekly", "deferred", "All five trade slots are occupied.")])
+        root, daily, weekly = self.spans()
+        self.assertEqual(root["traceId"], result["langfuse_trace_id"])
+        self.assertEqual(daily["parentSpanId"], root["spanId"])
+        self.assertEqual(weekly["parentSpanId"], root["spanId"])
+        self.assertEqual(attributes(daily)["langfuse.observation.type"], {"stringValue": "event"})
+        self.assertEqual(attributes(weekly)["langfuse.observation.metadata.plan_id"],
+                         {"stringValue": "b" * 16})
+        self.model.assert_not_called()
+
     def spans(self):
         method, path, body, headers = self.conn.request.call_args.args
         self.assertEqual((method, path), ("POST", "/api/public/otel/v1/traces"))

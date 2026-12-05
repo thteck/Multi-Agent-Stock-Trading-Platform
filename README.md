@@ -1,6 +1,8 @@
 # Multi-Agent Stock Trading Platform
 
-Market signals uses the **DR1** watchlist in Alpaca paper trading as its saved shortlist. The default dashboard and monitor need no local database. The monitor creates DR1 if it is missing, adds newly shortlisted tickers, and continues monitoring existing members. Alpaca also stores orders, positions and executions; charts and scan results are rebuilt in memory.
+The **Daily Analyst** and **Weekly Analyst** run DR1 rules and maintain separate local watchlists. The **Trade Selector** compares eligible plans across both lists and is the only component that can submit Alpaca paper orders. It makes no paid model calls. Alpaca retains orders, positions and executions.
+
+**`python monitor.py` enables automatic paper orders by default.** To see what the selector would choose without placing orders, run `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper`. Both modes need [Alpaca paper access](docs/alpaca.md) to check the account and calendar. Run `python dashboard.py` separately and open [Market signals](http://127.0.0.1:8765/).
 
 ## Strategy review pilot
 
@@ -10,7 +12,7 @@ The four independent replays compare daily, weekly, either trigger, and daily wi
 
 Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-6-luna`) in the dashboard process environment. A project-root `.env` also works, including quoted values and an optional `export` prefix. Environment values take precedence. Git ignores the file, but OneDrive can still sync it. Remove the key from both locations to disable new requests.
 
-With the dashboard open, a fresh queue or skip for the selected ticker automatically requests a review. Other states and the demo have a manual button. Each uncached team review can make three billable OpenAI Responses API calls. Only dated strategy evidence and the replay decision are sent. Tickers, account data and broker credentials are excluded. The reviewers classify the evidence and select details. Python checks their answers and renders the wording and figures locally. The optional cache lives under `%LOCALAPPDATA%/dr1` on Windows or `~/.cache/dr1`. The existing Ollama report selector is separate.
+In the selector view, expand **Separate simulation and OpenAI review** and click **Explain with OpenAI** to request a paid review. The fictional demo also requires a click. In the original read-only Alpaca DR1 view, a fresh simulated queue or skip can automatically request a review. Each uncached team review can make three billable OpenAI Responses API calls. The model receives dated evidence and the replay decision, excluding tickers, account data and broker credentials. Python validates its answers and renders the wording locally. The review cache lives under `%LOCALAPPDATA%/dr1` or `~/.cache/dr1`.
 
 Run `python evaluate_reviews.py` to preview four fictional cases offline. Add `--paid --limit 1` to compare one team and one single-agent review without caching (up to four calls per case). For historical cases supply `--csv prices.csv --as-of 2025-05-22` with ordered daily `time,open,high,low,close` rows and ISO dates. Repeat `--as-of` for more cutoffs. The cutoff day is excluded. Inspect validation failures, elapsed time and token usage. Supply `--rates INPUT OUTPUT` in USD per million tokens for an uncached cost estimate on successful reviews. This benchmark measures explanation accuracy, not trading performance.
 
@@ -24,7 +26,7 @@ Set `OPENAI_AGENTS_DISABLE_TRACING=1` in the process environment or project `.en
 
 ### Langfuse traces
 
-Set both Langfuse project keys and the HTTPS origin for their region in the project-root `.env` or the dashboard process environment. For a Japan Cloud project, use the following settings with your own keys.
+Set both Langfuse project keys and the HTTPS origin for their region in the project-root `.env` or the relevant process environment. The monitor exports selector traces and the dashboard exports optional review traces. For a Japan Cloud project, use the following settings with your own keys.
 
 ```dotenv
 LANGFUSE_HOST=https://jp.cloud.langfuse.com
@@ -34,15 +36,17 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 `LANGFUSE_BASE_URL` also works and takes precedence over `LANGFUSE_HOST` within the same source. Process values override file values. Set `LANGFUSE_TRACING_ENABLED=false` to disable Langfuse independently of OpenAI. Missing or invalid settings leave Langfuse off. Restart an existing dashboard after updating the code or process environment.
 
-After an uncached review, select **View trace on Langfuse** in the panel. For a custom host, look up the displayed trace ID in your project. Paid evaluations print the ID as `langfuse_trace_id`. Cached reviews keep their original trace links and are never backfilled. Offline previews and broker operations do not generate traces.
+The selector sends a trace when its decision list changes. Choose **View selector trace on Langfuse** and match a plan’s opaque trace reference on the dashboard. The trace includes mode, timing, timeframe, state and reason, excluding tickers, prices, account details and credentials. Selector tracing needs no OpenAI key. A trace failure does not change any trading decision.
+
+After an uncached AI review, select **View trace on Langfuse** in the review panel. For a custom host, look up the displayed trace ID in your project. Paid evaluations print `langfuse_trace_id`. Cached reviews keep their original links. Offline previews do not generate traces.
 
 Each review appears as one agent with a generation for each role that ran. Role timings include local validation. The trace includes the model, available input and output token counts, and generic failure indicators. It excludes prompts, answers, market and account data, and exception details. The exporter sends one [OpenTelemetry batch](https://langfuse.com/integrations/native/opentelemetry) without extra dependencies. A failed export leaves the review intact.
 
 ## Swing-trading policy
 
-The market scanner and stock chart use the last 52 completed trading weeks. Each candle uses the first open, highest high, lowest low and final close, dated at the last trading session of the week. The week becomes eligible on Saturday UTC. Daily prices supply the 20-session liquidity check and account marks. The worker ranks confirmed watchlist entries and submits the closest eligible setups to Alpaca paper whenever a trade slot is available.
+Both analysts use the same daily price feed. The Daily Analyst checks completed sessions from the next UTC day. The Weekly Analyst groups sessions into up to 52 completed weeks, eligible from Saturday UTC. A weekly candle uses the first open, highest high, lowest low and last close, dated at the final trading session of the week. The selector checks the broker calendar, including holiday weeks.
 
-The weekly long DR1 setup requires a sideways base and a majority flush below an intact swing low (LP). A weekly candle at the lowest price of the setup must close strictly below the LP. A later bullish execution formation must close back at or above the LP to confirm. At confirmation the scanner uses the course's entry range and risk worksheet to record a buy, protective stop and target on a US$0.01 paper tick.
+On either timeframe, the long DR1 setup requires a sideways base and a majority flush below an intact swing low (LP). A candle at the lowest price of the setup must close strictly below the LP. A later bullish formation must close back at or above the LP to confirm. Each plan keeps its own entry, protective stop and target. The following fill rules apply to local replay.
 
 | Order | Local replay rule |
 |---|---|
@@ -54,7 +58,7 @@ In the synthetic walkthrough, the LP is $101.00. The setup-low candle trades dow
 
 ## Reinforcement learning and validation
 
-The scanner now defaults to DR1 rules; reinforcement learning is disabled. The legacy daily offline evaluator supports `DR1_SIGNAL_MODE=rl`. Selecting that mode pauses the weekly market strategy because its policy was trained on daily candles. It estimates the average after-cost reward for submitting a plan, grouped by breakout or pullback and by confirmation on the second or third session of the sweep. Skipping earns zero. A group must have at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
+The selector requires DR1 rules mode. Setting `DR1_SIGNAL_MODE=rl` pauses new selections on both timeframes. The optional policy used for legacy daily research estimates after-cost reward by entry type and confirmation timing. Skipping earns zero. Each group needs at least 12 settled training examples and positive estimated reward. Cancelled orders contribute zero. Training excludes outcomes still open at the cutoff.
 
 To train and test against prices fetched directly from Yahoo, choose a fixed list. The optional `--screen-db` command can sample an existing legacy stock-screen database; the default monitor no longer creates that file.
 
@@ -77,18 +81,18 @@ The scanner and local simulator use completed daily bars and exclude the current
 
 ## Market-wide opportunity scanner
 
-The default signal universe requires a market capitalisation of at least US$2 billion and a share price of at least US$10. The worker joins exchange listings with Nasdaq's bulk stock-screener snapshot daily. Both the screener price and the signal-day close must meet the price floor. New orders require complete fundamentals retrieved within the past 48 hours. A screen failure pauses new entries while existing DR1 members remain available for monitoring. Set `DR1_MIN_MARKET_CAP_USD` and `DR1_MIN_SHARE_PRICE_USD` in the monitor environment to change the cutoffs.
+The default universe requires market capitalisation of at least US$2 billion and a share price of at least US$10. The monitor checks exchange listings against a Nasdaq screen daily. Both the screener price and the confirmation close must meet the price floor. New orders require fundamentals retrieved within the past 48 hours. A screen failure pauses new entries. Set `DR1_MIN_MARKET_CAP_USD` and `DR1_MIN_SHARE_PRICE_USD` in the monitor environment to change the cutoffs.
 
-If Nasdaq fundamentals are unavailable, the worker requests Yahoo quotes for every supported exchange listing in batches of 200. The public quote service uses an anonymous session held in memory; no personal Yahoo login is needed. The full set is refreshed only after every batch succeeds. Missing or unsupported equity fundamentals still exclude a stock. The terminal reports screening progress, monitored symbols, watchlist sync errors and paper execution status.
+If Nasdaq fundamentals are unavailable, the worker requests Yahoo quotes for supported listings in batches of 200. It refreshes the full set only after every batch succeeds. Missing or unsupported fundamentals exclude a stock. The terminal reports screening and selector status.
 
-Run `python monitor.py` and `python dashboard.py` in separate terminals, then open [Market signals](http://127.0.0.1:8765/). The page reads the DR1 watchlist from Alpaca and refreshes its membership and selected stock's regular-session USD price every minute. Each quote carries the provider's observation time, including after the market closes. Weekly chart data is rebuilt on demand and cached in memory for 15 minutes. An empty or unavailable watchlist has an explicit state; it does not fall back to a local shortlist.
+[Market signals](http://127.0.0.1:8765/) shows **All**, **Daily** and **Weekly**. All shows a ticker once and keeps both plans separate. Select a ticker to see its saved confirmation chart, decision and reason. The quote at decision may differ from the latest displayed regular-session quote. Check the mode and update time. The page refreshes every minute and warns when a snapshot is over three minutes old.
 
-The worker refreshes the exchange listings daily, screens supported USD equities and builds the latest 52 completed weekly candles. The worker saves confirmed setups to DR1, including those deferred by the five-trade limit. Discovery-only mode also saves qualifying setups there. The watchlist keeps previous members and reflects manual edits in Alpaca. Existing members receive priority for price-history checks every 15 minutes. Failed watchlist additions are retried.
+The monitor writes both lists, decisions and 30 days of removals to `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. This file contains symbols, prices and chart evidence. On restart, active plans need a fresh scan. A removed confirmation cannot return when the price retreats. The [original Alpaca DR1 list](http://127.0.0.1:8765/?frame=legacy) is read-only and is shown when no selector snapshot exists.
 
 Run from the repository root with Python 3.11 or newer. The core uses the standard library.
 
-1. Start `python dashboard.py` and open http://127.0.0.1:8765. Select a ticker in **Market signals** to update its chart in place. The list retains its scroll position when selecting a ticker and when the page refreshes. Chart markers show the strategy replay for that stock.
-2. Run `python monitor.py` for market-wide discovery, DR1 watchlist monitoring and qualifying automatic paper orders. No SQLite file is opened in this default flow. Already shortlisted symbols remain monitored if they leave the entry screen. Yahoo price history and Nasdaq listings/fundamentals remain the market data feeds.
+1. Start `python dashboard.py`. The dashboard displays results and cannot submit orders.
+2. Start `python monitor.py --selector shadow` for a preview or `python monitor.py` for automatic paper orders. Stop the worker before switching modes. No SQLite database is required for the selector.
 3. **Orders** at `/orders` shows all Alpaca orders, including filled buys and bracket legs, including pending entries, with links to older orders. **Existing trades** at `/trades` shows Alpaca positions, cash, buying power and account equity. **Historical trades** at `/history` shows an expandable journal of completed stock trades, monthly results, win/loss statistics and P&L charts. Use the links inside the journal to browse older execution pages or return to the newest page. These pages refresh every minute and require the [Alpaca connection](docs/alpaca.md). The local simulator has its own orders, positions and trade journal at `/simulation/orders`, `/simulation/trades` and `/simulation/history`. The synthetic walkthrough is at `/?source=demo`.
 4. For optional free-text routing, configure an installed local Ollama model via `DR1_LOCAL_MODEL` before starting the UI. Fixed report buttons work independently.
 5. Run `python -m unittest -v`. To replay your own daily bars, use `python paper.py bars.csv` with the header `time,open,high,low,close` and ISO dates in chronological order. The original annotated example runs with `python paper.py sample.csv`.
@@ -97,7 +101,7 @@ Run from the repository root with Python 3.11 or newer. The core uses the standa
 
 The account pages use Alpaca paper data. Open `/trades` for balances and positions, `/orders` for all broker orders, and `/history` for the trade journal. The Orders page shows one list of all broker orders, including pending entries, held bracket legs, filled buys and canceled orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
 
-To scan and automatically submit qualifying paper orders, run these in separate terminals from the repository root:
+To scan and automatically submit qualifying paper orders, run the following commands in separate terminals from the repository root.
 
 ```powershell
 $env:DR1_SIGNAL_MODE = "rules"
@@ -109,15 +113,17 @@ $env:DR1_SIGNAL_MODE = "rules"
 .\.venv\Scripts\python.exe dashboard.py
 ```
 
-The default worker refreshes listings and fundamentals, scans for weekly confirmations and submits paper brackets. To process just the saved symbols once, run `python monitor.py --once --watchlist-only` with the continuous worker stopped. Add `--max-new-orders 4` to cap that pass at four new submissions. Both paths recover orders by client ID and count an existing fill for the same setup. Use `--no-submit-paper` for discovery alone. The legacy `--symbol` replay uses its own local database.
+`--selector paper` explicitly selects the default. `--selector shadow` and `--no-submit-paper` each disable submission. `--watchlist-only` restricts discovery and order eligibility to members of the existing Alpaca DR1 list. It never creates or edits that list. `python monitor.py --once --watchlist-only --max-new-orders 4` can submit up to four new paper orders in one pass. The legacy `--symbol` option is a local replay.
 
-The latest completed week's unblocked setup supplies the entry, stop and target. An eligible setup requires 20 completed sessions averaging at least $10m of daily dollar volume and room for at least 2R before the prior high. The paper account can have up to five active trade symbols. A held position or an outstanding buy reserves one slot for its symbol, including during a partial fill. With one position and no other reservations, the worker can submit four new buys.
+Each plan must come from the latest eligible candle on its timeframe. It needs 20 completed sessions averaging at least $10m of daily dollar volume and room for 2R before the prior high. Positions and working buys reserve up to five symbols, counting a partially filled buy and its position once.
 
-The worker ranks eligible entries by `abs(planned entry - latest regular-session price) / latest regular-session price`, smallest first, with alphabetical ticker order breaking ties. The remaining setups can qualify in later scans when slots open. Each selected order uses whole shares, with planned risk capped at 1% of account equity and purchase value capped at 10% of equity and available funds after outstanding buy reservations.
+A fresh quote **strictly more than 2% above entry** removes just that plan, even if no slots are free. At a $100 entry, $102.00 stays and $102.01 removes it. A drop never triggers this rule. A newer candle or loss of eligibility can retire a plan separately. Removal never cancels a working order or closes a position.
 
-Pullbacks submit a GTC buy limit. Breakouts request a GTC buy stop-limit with both trigger and purchase cap at the planned entry. Both requests include the original take-profit and stop-loss. Alpaca handles fills and activates the exits after the buy fully fills. The market signals page displays the latest DR1 buy status per symbol, and `/orders` displays the broker's order history. See [paper execution](docs/alpaca.md#automatic-paper-execution).
+The selector ranks eligible plans by `100 × abs(price − entry) / entry`. Smaller gaps win. Ties favor the earlier confirmation availability time, then ticker and timeframe. At most one plan per ticker wins. Stale quotes and unmet entry conditions defer a plan. The selector rechecks the price and account before submission. Proximity does not predict profitability.
 
-Alpaca stores the watchlist and submitted orders. Deterministic account/symbol/session client IDs and broker lookup prevent resubmitting an existing setup. Unsent decisions and market caches are ephemeral. A loopback socket on port 8766 permits one watchlist monitor on this computer and releases automatically when it exits. Run only one execution worker per account; this local lock does not coordinate other computers.
+Whole-share orders cap planned risk at 1% of equity and purchase value at 10% of equity and available funds after reservations. Pullbacks use a GTC buy limit. Breakouts use a GTC stop-limit capped at the trigger. Each request includes that plan’s original target and stop. Alpaca activates exits after the buy fills completely. See [paper execution](docs/alpaca.md#automatic-paper-execution).
+
+Stable client IDs distinguish daily and weekly confirmations and preserve compatibility with existing weekly orders. The worker checks Alpaca before submission. Both modes share a loopback lock on port 8766, released on exit. Run only one worker per account across computers. Existing broker orders can still fill while the worker is stopped or in shadow mode.
 
 ## Previous IBKR connection
 

@@ -33,9 +33,9 @@ def snapshot_note(snapshot):
     stamp = datetime.fromtimestamp(updated, timezone.utc).strftime("%d %b %Y %H:%M:%S UTC")
     warning = ("" if 0 <= time.time() - updated <= 180 else
                '<strong class="negative">Stale snapshot · Check the selector before relying on these decisions.</strong> ')
-    mode = ('<strong>Shadow mode</strong> · The selector cannot submit orders. '
-            'The separate weekly monitor may still place Alpaca paper orders.' if snapshot["mode"] == "shadow" else
-            '<strong>Paper mode</strong> · The selector can submit daily or weekly plans to Alpaca paper.')
+    mode = ('<strong>Paper mode</strong> · Only the trade selector can submit daily or weekly plans to Alpaca paper.'
+            if snapshot["mode"] == "paper" else
+            '<strong>Shadow mode</strong> · New paper orders are disabled. Existing orders and positions remain at Alpaca.')
     return (f'<div class="selector-status" role="status">{mode}<br>{warning}'
             f'Updated {stamp} · {escape(snapshot["status"])}{_trace(snapshot)}</div>')
 
@@ -140,7 +140,7 @@ def selector_page(snapshot, selected, frame, simulation):
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     return f'''{snapshot_note(snapshot)}
-        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=legacy">Original Alpaca DR1 list</a></p>
+        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a></p>
         <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
         <div class="signal-workspace"><section class="signal-list"><h2>Watchlists</h2>
         <nav class="watchlist-tabs" aria-label="Analyst watchlists">{''.join(tabs)}</nav>

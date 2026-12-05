@@ -1,6 +1,5 @@
 """Two rule-based analysts and one account-wide trade selector."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import time
 
 from alpaca import AlpacaError
@@ -21,7 +20,7 @@ class SelectorMonitor(WatchlistMonitor):
     def __init__(self, mode, watchlist_only, max_new_orders):
         if mode not in ("shadow", "paper"):
             raise ValueError("Unknown selector mode.")
-        super().__init__(submit_paper=False, watchlist_only=watchlist_only)
+        super().__init__(watchlist_only=watchlist_only)
         self.mode = mode
         self.selector = PaperExecutor(max_new_orders)
         self.lists = Watchlists(read_snapshot())
@@ -96,7 +95,8 @@ class SelectorMonitor(WatchlistMonitor):
         # Commit removal IDs before any optional telemetry request.
         write_snapshot(snapshot)
         self.publish_trace(snapshot, now)
-        report("selector", mode=self.mode, plans=len(candidates), detail=status)
+        report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=status,
+               submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))
 
     def publish_trace(self, snapshot, start):
         # Details originate from fixed selector rules, never broker error bodies.
@@ -118,10 +118,8 @@ class SelectorMonitor(WatchlistMonitor):
 
 
 def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None):
-    # A shadow worker can coexist with the original weekly worker. Paper
-    # execution must hold BOTH locks, including the original account lock.
-    with (monitor_lock(8767), monitor_lock() if mode == "paper" else nullcontext(),
-          ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool):
+    # Both modes share the same watchlists and must have a single writer.
+    with monitor_lock(), ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
         worker = SelectorMonitor(mode, watchlist_only, max_new_orders)
         while True:
             now = time.time()
