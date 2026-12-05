@@ -1,3 +1,4 @@
+from html.parser import HTMLParser
 import json
 import unittest
 from unittest.mock import patch
@@ -8,6 +9,34 @@ from weekly import STRATEGY
 from market_scan import evaluate
 from signal_chart import signal_detail
 import watchlist_dashboard
+
+
+class WorkspaceParser(HTMLParser):
+    """Track column ancestry without depending on whitespace or attribute order."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.parents = []
+        self.elements = []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        name = attrs.get("id") or attrs.get("class")
+        if name in ("signal-list", "setup", "signal-chart", "strategy-panel", "candles"):
+            self.elements.append((name, self.parents.copy()))
+        if "data-quote-symbol" in attrs:
+            self.elements.append((attrs["data-quote-symbol"], self.parents.copy()))
+        if tag in ("div", "section"):
+            self.parents.append(name)
+
+    def handle_endtag(self, tag):
+        if tag in ("div", "section"):
+            self.parents.pop()
+
+    def handle_data(self, text):
+        if "Chart temporarily unavailable" in text:
+            self.elements.append(("unavailable", self.parents.copy()))
 
 
 class SignalDashboardTests(unittest.TestCase):
@@ -24,6 +53,17 @@ class SignalDashboardTests(unittest.TestCase):
         self.load_watchlist = self.enterContext(patch("watchlist_dashboard.load_watchlist",
             return_value=dict(id="dr1", name="DR1", assets=[], symbols=[], exists=True)))
         self.entry_orders = self.enterContext(patch("watchlist_dashboard._entry_orders", return_value={}))
+
+    def assert_workspace(self, page, symbol, chart_content):
+        # Both selected-ticker columns must refresh together inside #setup.
+        elements = WorkspaceParser(page).elements
+        self.assertEqual([name for name, _ in elements],
+                         ["signal-list", "setup", "signal-chart", symbol, chart_content, "strategy-panel"])
+        parents = dict(elements)
+        self.assertEqual(parents["signal-chart"][-1], "setup")
+        self.assertEqual(parents["strategy-panel"], parents["signal-chart"])
+        self.assertIn("signal-chart", parents[symbol])
+        self.assertIn("signal-chart", parents[chart_content])
 
     def test_price_levels_and_signal_snapshot(self):
         self.assertEqual(self.evidence["lp_time"], self.bars[1][0])
@@ -50,8 +90,7 @@ class SignalDashboardTests(unittest.TestCase):
                     self.assertIn('data-symbol="MSFT"', page)
                     self.assertIn(f'href="/?signal={expected}" aria-current="true"', page)
                     self.assertIn(f"<h2>{expected}</h2>", page)
-                    self.assertIn(f'data-quote-symbol="{expected}"', page)
-                    self.assertIn('<svg class="candles"', page)
+                    self.assert_workspace(page, expected, "candles")
                     self.assertIn("LP 101.00", page)
                     self.assertNotIn('data-symbol="ABSENT"', page)
                     self.assertEqual(chart.call_args.args[0], expected)
@@ -104,7 +143,7 @@ class SignalDashboardTests(unittest.TestCase):
         with patch("watchlist_dashboard.chart_data", side_effect=OSError("offline")):
             page = scanner_page("MSFT")
         self.assertIn('href="/?signal=MSFT" aria-current="true"', page)
-        self.assertIn("Chart temporarily unavailable", page)
+        self.assert_workspace(page, "MSFT", "unavailable")
         self.assertIn("remains in the DR1 watchlist", page)
 
     def test_rows_show_broker_buy_status_or_an_explicit_missing_order(self):

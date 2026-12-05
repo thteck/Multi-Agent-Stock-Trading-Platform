@@ -80,12 +80,12 @@ def signal_detail(symbol, stamp, evidence):
     return f"""<section class="chart-card"><div class="chart-head"><div><h2>{symbol}</h2>
     <p>{'1 year · Weekly candles' if evidence['strategy'] == WEEKLY_STRATEGY else 'Daily candles'} · Through {session_date(stamp)}</p></div>
     <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
-    <ul class="signal-events">{''.join(activity)}</ul>
     <p>{escape(evidence['confirmation'])} confirmed {session_date(evidence['time'])} · chart through {session_date(stamp)}</p>
     <div class="plot-scroll">{plot}</div><dl class="level-cards">
     <div class="buy"><dt>{buy_label}</dt><dd>${price(entry)}</dd></div>
     <div class="sl"><dt>Sell stop</dt><dd>${price(stop)}</dd></div>
     <div class="tp"><dt>Planned target</dt><dd>${price(target)}</dd></div></dl>
+    <ul class="signal-events">{''.join(activity)}</ul>
     <p>Entry is eligible from the next session. {terms} Both exits activate on the buy fill.</p>
     <details><summary>Why this setup qualified</summary>
     <p>The swing low of ${price(lp)} on {session_date(evidence['lp_time'])} held until the sweep on

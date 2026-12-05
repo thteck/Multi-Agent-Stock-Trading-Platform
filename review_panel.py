@@ -97,14 +97,15 @@ def render(comparison, *, demo=False):
     auto = not demo and decision["action"] in ("Queue", "Skip")
     return f'''<section class="strategy-panel" data-review="{_register(evidence)}" data-auto="{int(auto)}">
         <h2>{_e(evidence["symbol"])} · Strategy review</h2>
-        <p>Local paper simulation. These timeframes share DR1 rules. Agreement does not provide
-        independent confirmation. This review cannot place orders.</p>
-        <div class="strategy-pair">{_timeframe("daily", evidence)}{_timeframe("weekly", evidence)}</div>
-        <h3>Why was this entry taken or skipped?</h3>
-        <p>Either signal can queue an entry. Daily takes priority on a tie.
-        Only one pending entry or open position is allowed per ticker. A queued entry may never fill.</p>
+        <p>Local paper simulation. This review cannot place orders. The Alpaca monitor uses weekly signals only.</p>
         <div class="paper-decision"><strong>{_e(decision["action"])} · {_e(decision["available_date"])}</strong>
         <p>{_e(decision["reason"])}</p></div>
+        <h3>Daily and weekly evidence</h3>
+        <div class="strategy-pair">{_timeframe("daily", evidence)}{_timeframe("weekly", evidence)}</div>
+        <p>These timeframes share DR1 rules. Agreement does not provide independent confirmation.</p>
+        <h3>How the simulation decides</h3>
+        <p>Either signal can queue a simulated entry. Daily takes priority on a tie.
+        Only one pending entry or open position is allowed per ticker. A queued entry may never fill.</p>
         {_ledgers(comparison["ledgers"])}
         <h3>OpenAI review</h3>
         <p data-note="reviewer"></p><p role="status"></p>

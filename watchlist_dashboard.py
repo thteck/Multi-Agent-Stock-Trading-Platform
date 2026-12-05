@@ -59,19 +59,19 @@ def selected_chart(symbol, selection):
         weeks, evidence, comparison = chart_data(symbol, int(time.time() // 900), selection.version)
         panel = render(comparison)
         if not weeks:
-            return panel + '<section><p>No completed weekly candles available.</p></section>'
+            return '<section><p>No completed weekly candles available.</p></section>', panel
         if evidence:
-            return (panel + '<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
+            return ('<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
                     '<a href="/orders">View actual Alpaca orders</a>.</p>'
-                    + signal_detail(symbol, weeks[-1][0], evidence))
+                    + signal_detail(symbol, weeks[-1][0], evidence)), panel
         bars = [list(b[:5]) for b in weeks]
-        return (panel + f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
+        return (f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
                 f'<p>1 year · Weekly candles · Through {session_date(weeks[-1][0])}</p>'
                 '<p>No confirmed setup in the current chart window.</p>'
-                f'<div class="plot-scroll">{candlesticks(bars, [], 0, -1, interval="Weekly")}</div></section>')
+                f'<div class="plot-scroll">{candlesticks(bars, [], 0, -1, interval="Weekly")}</div></section>'), panel
     except (OSError, ValueError, KeyError, TypeError, IndexError):
-        return (render(None) + f'<section><h2>{html.escape(symbol)}</h2><p>Chart temporarily unavailable. '
-                'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>')
+        return (f'<section><h2>{html.escape(symbol)}</h2><p>Chart temporarily unavailable. '
+                'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>'), render(None)
 
 
 def scanner_page(selected=None):
@@ -121,11 +121,12 @@ def scanner_page(selected=None):
     else:
         note = (f'<p role="status">Alpaca order status unavailable. {html.escape(order_error)}</p>'
                 if order_error else f'<p>{len(entries)} of {len(symbols)} tickers have a DR1 buy order in Alpaca paper.</p>')
-        detail = quote_panel([selected]) + selected_chart(selected, selection)
+        chart, review = selected_chart(selected, selection)
+        detail = f'<div class="signal-chart">{quote_panel([selected])}{chart}</div>{review}'
         if requested and requested not in symbols:
             detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
-    return layout("Market signals", f'''{note}{selection_notice(selection)}
-    <p><a href="/review-demo">Explore the strategy review with fictional prices</a></p>
+    return layout("Market signals", f'''<div class="market-toolbar">{note}{selection_notice(selection)}
+    <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
     <div class="signal-workspace"><section class="signal-list"><h2>DR1 watchlist <span>{len(symbols)}</span></h2>
     <div class="signal-scroll" tabindex="0" aria-label="DR1 watchlist">{''.join(rows) or '<p>No tickers to display.</p>'}</div></section>
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>

@@ -343,7 +343,49 @@ body:has(.journal-page) > header > div {
   }
 
 }
-.signal-workspace .strategy-panel {margin:14px 0}
+/* Market signals uses the full screen. #setup stays intact for ticker changes. */
+main:has(.market-toolbar), header:has(+ main .market-toolbar) div {max-width:2000px}
+main:has(.market-toolbar) .page-heading {margin:18px 0 4px}
+main:has(.market-toolbar) h1 {font-size:32px}
+.market-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;margin-bottom:18px;font-size:14px}
+.market-toolbar p {margin:0}
+.market-toolbar a {margin-left:auto}
+.signal-workspace>div, .signal-chart, #setup>.strategy-panel {min-width:0}
+#setup {display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:16px}
+#setup>[role=status], #setup>:only-child {grid-column:1/-1}
+.signal-row {grid-template-columns:1fr;overflow-wrap:anywhere}
+.signal-row small:last-child {text-align:left}
+.signal-scroll>p {padding:0 18px}
+.signal-chart {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.signal-chart>p {font-size:13px;margin:0 4px}
+.signal-chart>section:first-child {display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;padding:12px 18px}
+.signal-chart>section:first-child h2 {font-size:14px;color:#526574;margin:0}
+.signal-chart>section:first-child dl {display:block;margin:0}
+.signal-chart>section:first-child dl div {display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;border:0;padding:0}
+.signal-chart>section:first-child dd {font-size:19px;margin:0}
+.signal-chart small {color:#526574}
+.signal-chart .chart-card {padding:clamp(14px,1.3vw,24px)}
+.signal-chart .chart-head {flex-wrap:wrap}
+.signal-chart .chart-card p {margin:6px 0 12px;font-size:14px}
+.signal-chart .candles {min-width:580px}
+.signal-chart .level-cards {overflow-wrap:anywhere}
+#setup .strategy-panel {padding:18px}
+#setup .strategy-pair>div {padding:12px}
+#setup .strategy-pair p {margin-bottom:0}
+@media(min-width:721px) {
+  .signal-workspace {grid-template-columns:clamp(185px,15vw,280px) minmax(0,1fr);align-items:start}
+  .signal-list {position:sticky;top:16px;contain:none;max-height:calc(100vh - 32px)}
+}
+@media(min-width:1100px) {
+  #setup {grid-template-columns:minmax(0,1fr) clamp(310px,27vw,540px)}
+  .signal-chart .candles {min-width:0}
+}
+@media(max-width:720px) {
+  .market-toolbar a {margin-left:0}
+  .signal-workspace {grid-template-columns:minmax(0,1fr)}
+  .signal-row {grid-template-columns:auto 1fr}
+  .signal-row small:last-child {text-align:right}
+}
 .strategy-panel {overflow-wrap:anywhere}
 .strategy-panel h3 {font-size:16px;margin:20px 0 8px}
 .strategy-panel p {margin:6px 0 12px;font-size:14px}
