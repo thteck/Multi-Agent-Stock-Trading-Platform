@@ -34,6 +34,14 @@ def signal_detail(symbol, stamp, evidence, *, plan=False):
     close, lp, entry, stop, target = (Decimal(evidence[k]) for k in ("close", "support", "entry", "stop", "target"))
     bars = evidence.get("candles", [])
     pivot = next((i for i, b in enumerate(bars) if b[0] == evidence["lp_time"]), None)
+    retest_time = evidence.get("lp_retest_time")
+    retest_note = ""
+    if retest_time is not None:
+        retest_note = (
+            f'<p><span aria-hidden="true" style="color:#7352aa">◯</span> '
+            f"Price rebounded from LP on {session_date(evidence['lp_departure_time'])}. "
+            f"The LP retest reached ${price(Decimal(evidence['lp_retest_low']))} on {session_date(retest_time)}.</p>"
+        )
     buy_label = entry_label(evidence["entry_type"])
     levels = [("Planned target", target, "#087451"), (buy_label, entry, "#175d85"),
               ("Sell stop", stop, "#b33746"), ("LP", lp, "#7352aa")]
@@ -46,9 +54,10 @@ def signal_detail(symbol, stamp, evidence, *, plan=False):
         fills = [("Buy", stamp, Decimal(event["price"]))]
     if pivot is not None and bars[-1][0] == evidence["time"]:
         interval = "Weekly" if evidence["strategy"] == WEEKLY_STRATEGY else "Daily"
-        plot = candlesticks(bars + evidence["following_candles"], levels, pivot, len(bars)-1, fills, interval)
+        plot = candlesticks(bars + evidence["following_candles"], levels, pivot, len(bars)-1, fills, interval,
+                            retest_time=retest_time)
     else:
-        plot = '<p class="chart-empty">Waiting for this signal’s daily candle snapshot.</p>'
+        plot = '<p class="chart-empty">Waiting for this signal’s candle snapshot.</p>'
     activity = []
     for event in evidence["events"]:
         amount = price(Decimal(event["price"]))
@@ -83,7 +92,7 @@ def signal_detail(symbol, stamp, evidence, *, plan=False):
     <p>{'1 year · Weekly candles' if evidence['strategy'] == WEEKLY_STRATEGY else 'Daily candles'} · Through {session_date(stamp)}</p></div>
     <div class="quote"><b>${price(close)}</b><small>Confirmation close</small></div></div>
     <p>{escape(evidence['confirmation'])} confirmed {session_date(evidence['time'])} · chart through {session_date(stamp)}</p>
-    <div class="plot-scroll">{plot}</div><dl class="level-cards">
+    <div class="plot-scroll">{plot}</div>{retest_note}<dl class="level-cards">
     <div class="buy"><dt>{buy_label}</dt><dd>${price(entry)}</dd></div>
     <div class="sl"><dt>Sell stop</dt><dd>${price(stop)}</dd></div>
     <div class="tp"><dt>Planned target</dt><dd>${price(target)}</dd></div></dl>
@@ -102,7 +111,7 @@ def signal_detail(symbol, stamp, evidence, *, plan=False):
     The sell stop is one cent below the setup low of ${price(Decimal(evidence['swing_low']))}.</p></details></section>"""
 
 
-def candlesticks(bars, levels, pivot, confirmation=None, fills=(), interval="Daily"):
+def candlesticks(bars, levels, pivot, confirmation=None, fills=(), interval="Daily", *, retest_time=None):
     if confirmation is None:
         confirmation = len(bars)-1
     left, right, top, bottom = 54, 520, 22, 250
@@ -138,6 +147,11 @@ def candlesticks(bars, levels, pivot, confirmation=None, fills=(), interval="Dai
                      f'<path d="M{start:.2f} {h:.2f}H{right+3}L{right+12} {label:.2f}h5" fill="none" stroke="{color}" stroke-dasharray="3 2"/>'
                      f'<text x="{right+20}" y="{label+4:.2f}" style="fill:{color};font-weight:650">{name} {price(val)}</text>')
     indices = {b[0]: i for i, b in enumerate(bars)}
+    if retest_time in indices:
+        i = indices[retest_time]
+        x, h = left+(i+0.5)*dx, y(bars[i][1])
+        chart.append(f'<circle cx="{x:.2f}" cy="{h:.2f}" r="4" fill="white" stroke="#7352aa" stroke-width="2">'
+                     f'<title>LP retest {session_date(retest_time)} at ${price(bars[i][1])}</title></circle>')
     for side, stamp, value in fills:
         x, h = left+(indices[stamp]+0.5)*dx, y(value)
         offset, color = (9, "#175d85") if side == "Buy" else (-9, "#93324a")

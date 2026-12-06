@@ -11,7 +11,7 @@ from dr1 import Candle, bullish_bar, execution, long_plan, scan
 BASE = FIXTURE[:5]
 SWEEP, PIN = FIXTURE[5:7]
 # With a higher pre-sweep peak, the same EXE has room for its breakout target.
-BREAKOUT = [*FIXTURE[:3], (106, 115, 104, 107), *FIXTURE[4:]]
+BREAKOUT = [*FIXTURE[:4], (103, 115, 103, 104), *FIXTURE[5:]]
 
 
 def daily_rows(candles):
@@ -22,13 +22,60 @@ def daily_rows(candles):
 
 @patch.dict("os.environ", DR1_SIGNAL_MODE="rules")
 class DR1Tests(unittest.TestCase):
+    def test_retest_zone_and_rebound_boundaries(self):
+        # Median pivot range $5, so the zone ends at $101.50 and
+        # the first rebound must close at least $2.50 above LP.
+        for low, close, qualifies in [(101, 103.50, True), (101.50, 104, True),
+                                      (101.51, 105, False), (101.50, 103.49, False),
+                                      (100.99, 104, False)]:
+            with self.subTest(low=low, close=close):
+                rows = daily_rows([*BASE[:2], (104,108,102,close), (106,108,low,103),
+                                   BASE[4], SWEEP, PIN])
+                signals = scan(rows)[1]
+                self.assertEqual(bool(signals), qualifies)
+                if qualifies:
+                    signal, = signals
+                    self.assertEqual(signal["support"], "101.00")
+                    self.assertEqual(signal["lp_retest_low"], f"{low:.2f}")
+                    for i, field in enumerate(("lp_time", "lp_departure_time", "lp_retest_time"), 1):
+                        self.assertEqual(signal[field], rows[i]["time"])
+
+    def test_multi_bar_retest_records_lowest_touch_without_moving_lp(self):
+        rows = daily_rows([*BASE[:3], (106,108,101.50,103), (103,107,101.25,103),
+                           BASE[4], SWEEP, PIN])
+        signal, = scan(rows)[1]
+        self.assertEqual((signal["support"], signal["lp_retest_low"], signal["lp_retest_time"]),
+                         ("101.00", "101.25", rows[4]["time"]))
+
+    def test_sweep_can_immediately_follow_a_retest_that_closes_at_lp(self):
+        rows = daily_rows([*BASE[:3], (106,110,104,107), (106,108,101,101), SWEEP, PIN])
+        signal, = scan(rows)[1]
+        self.assertEqual((signal["lp_departure_time"], signal["lp_retest_time"], signal["sweep_time"]),
+                         (rows[2]["time"], rows[4]["time"], rows[5]["time"]))
+
+    def test_v_and_distinct_retest_required_before_sweep(self):
+        for index, replacement in [
+            (0, (104,107,102,103.49)),  # Shallow approach.
+            (2, (104,108,102,103.49)),  # Shallow first rebound.
+            (2, (104,108,101.50,106)),  # Never left the zone before retesting.
+            (3, (106,108,103,103)),     # No second touch.
+        ]:
+            with self.subTest(replacement=replacement):
+                candles = list(FIXTURE)
+                candles[index] = replacement
+                self.assertFalse(scan(daily_rows(candles))[1])
+        for opening in (102, 104):  # Either pivot candle colour qualifies.
+            candles = list(FIXTURE)
+            candles[1] = (opening,106,101,103)
+            self.assertEqual(len(scan(daily_rows(candles))[1]), 1)
+
     def test_known_entry_and_exit_with_no_repainting(self):
         rows = daily_rows(FIXTURE)
         bars, signals = scan(rows)
         self.assertEqual(len(signals), 1)
         signal = signals[0]
         self.assertEqual((signal["lp_time"], signal["peak_time"], signal["sweep_time"]),
-                         (rows[1]["time"], rows[3]["time"], rows[5]["time"]))
+                         (rows[1]["time"], rows[4]["time"], rows[5]["time"]))
         self.assertEqual((signal["swing_low_time"], signal["swing_low_close"], signal["time"]),
                          (rows[5]["time"], "100.50", rows[6]["time"]))
         self.assertEqual((signal["midpoint"], signal["confirmation"], signal["entry_floor"], signal["entry_ceiling"],
@@ -47,12 +94,12 @@ class DR1Tests(unittest.TestCase):
         self.assertEqual(scan(daily_rows(old_proxy_match))[1], [])
 
     def test_sideways_and_majority_are_separate_requirements(self):
-        trend = [(105,107,102,102), (103,106,101,103), (104,108,102,104),
-                 (106,110,104,106), (106,108,103,107)]
+        trend = [(105,107,102,104), (103,106,101,104), (104,108,102,105),
+                 (106,110,101,106), (106,108,103,107)]
         self.assertEqual(scan(daily_rows([*trend, SWEEP, PIN]))[1], [])
         for lower_high in (109, 110.5):
             # X=101, Y=120. The final bounce starts below or at their midpoint.
-            base = [*FIXTURE[:2], (105,120,104,106), (106,115,104,107),
+            base = [*FIXTURE[:2], (105,120,104,106), (106,115,101,107),
                     (106,108,102,103), (103,lower_high,103,104)]
             self.assertEqual(scan(daily_rows([*base, SWEEP, PIN]))[1], [])
 
@@ -115,7 +162,7 @@ class DR1Tests(unittest.TestCase):
                 self.assertEqual(bullish_bar(Candle.from_row(daily_rows([values])[0]), Decimal(normal)), expected)
 
     def test_force_strike_recovers_inside_mother_after_inside_bar(self):
-        bars = [*FIXTURE[:3], (106,122,104,107), (106,114,104.2,105),
+        bars = [*FIXTURE[:3], (106,122,101,107), (106,114,104.2,105),
                 (104.5,106.5,99,100), (102.4,106,100.9,104.35)]
         signal, = scan(daily_rows(bars))[1]
         self.assertEqual((signal["confirmation"], signal["formation_start"], signal["formation_low"],
@@ -157,13 +204,13 @@ class DR1Tests(unittest.TestCase):
         self.assertEqual(long_plan(odd_cent, odd_cent.low, Decimal(120))["entry_floor"], "102.51")
 
     def test_first_exe_without_room_consumes_the_setup(self):
-        rows = daily_rows([*FIXTURE[:2], (104,107.3,102,106), (106,107.4,104,107),
-                           (106,107.2,103,104), SWEEP, PIN, (101.9,102.2,100.05,102.10)])
+        rows = daily_rows([*FIXTURE[:2], (104,107.3,102,106), (106,107.1,101,107),
+                           (106,107.4,103,104), SWEEP, PIN, (101.9,102.2,100.05,102.10)])
         self.assertEqual(scan(rows)[1], [])
 
     def test_a_reclaimed_pivot_with_no_room_does_not_hide_an_eligible_one(self):
-        rows = daily_rows([*BASE, (104,106,102.5,104), (104.5,107,103,106),
-                           (106,106.5,103.5,104), (104.5,106,103,104), SWEEP, PIN])
+        rows = daily_rows([*BASE, (104,106,102,104), (104.5,107,103,106),
+                           (105,105.5,102,104), (104.5,106,103,104), SWEEP, PIN])
         signal, = scan(rows)[1]
         self.assertEqual((signal["lp_time"], signal["entry"], signal["target"]),
                          (rows[1]["time"], "103.33", "109.99"))

@@ -5,11 +5,13 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from statistics import median
 
 
-STRATEGY = "dr1-daily-v6"
+STRATEGY = "dr1-daily-v8"
 LOOKBACK = 252
 BASE_BARS = 5
 CONFIRM_BARS = 3  # Count the first sweep as session one.
 TICK = Decimal("0.01")
+LP_TOUCH_FRACTION = Decimal("0.10")
+LP_REBOUND_FRACTION = Decimal("0.50")
 REWARD_R = 2
 
 
@@ -93,6 +95,33 @@ def execution(bars, sweep_index=0):
 
 
 @dataclass(frozen=True)
+class SupportTest:
+    departure: int
+    touch: int
+
+
+def support_test(bars, pivot, sweep):
+    """Find a rebound and the lowest subsequent held touch before the sweep."""
+    lp = bars[pivot].low
+    typical = median(b.span for b in bars[pivot-1:pivot+2])
+    zone_top = lp + typical * LP_TOUCH_FRACTION
+    move = max(TICK, typical * LP_REBOUND_FRACTION)
+    if bars[pivot-1].close < lp + move:
+        return None
+    departure = touch = None
+    for j in range(pivot+1, sweep):
+        bar = bars[j]
+        if bar.low <= zone_top:
+            # The scan retires a pivot on its first undercut. Keep the
+            # lowest touch if support is tested over several bars.
+            if departure is not None and (touch is None or bar.low < bars[touch].low):
+                touch = j
+        elif departure is None and bar.close >= lp + move:
+            departure = j
+    return SupportTest(departure, touch) if touch is not None else None
+
+
+@dataclass(frozen=True)
 class Sweep:
     pivot: int
     index: int
@@ -101,6 +130,7 @@ class Sweep:
     midpoint: Decimal
     origin: Decimal
     origin_time: str | int
+    test: SupportTest
 
 
 def majority_sweep(bars, pivot):
@@ -108,6 +138,9 @@ def majority_sweep(bars, pivot):
     i = len(bars) - 1
     base = bars[pivot-1:i]
     if len(base) < BASE_BARS:
+        return None
+    test = support_test(bars, pivot, i)
+    if test is None:
         return None
     # Sideways convention: net displacement is at most half the close-to-close path.
     travel = sum(abs(b.close - a.close) for a, b in zip(base, base[1:]))
@@ -129,7 +162,7 @@ def majority_sweep(bars, pivot):
     if current.open > origin:
         origin, origin_time = current.open, current.time
     if origin > midpoint:
-        return Sweep(pivot, i, peak, peak_time, midpoint, origin, origin_time)
+        return Sweep(pivot, i, peak, peak_time, midpoint, origin, origin_time, test)
     return None
 
 
@@ -166,6 +199,9 @@ def confirm(bars, setup, low_bar, name, formation):
         return None
     return dict(strategy=STRATEGY, time=bar.time, close=str(bar.close),
                 support=str(lp.low), lp_time=lp.time, peak=str(setup.peak),
+                lp_departure_time=bars[setup.test.departure].time,
+                lp_retest_time=bars[setup.test.touch].time,
+                lp_retest_low=str(bars[setup.test.touch].low),
                 peak_time=setup.peak_time, midpoint=str(setup.midpoint),
                 flush_start=str(setup.origin), flush_start_time=setup.origin_time,
                 sweep_time=sweep.time, sweep_low=str(sweep.low), swing_low=str(low_bar.low),
@@ -201,7 +237,7 @@ def scan(rows):
                     pending.append(setup)
             else:
                 remaining.append(pivot)
-        # A swing low needs one higher low on either side before it can be swept.
+        # Track strict pivot candidates. The first undercut checks for a held retest.
         if i >= 2 and bars[i-2].low > bars[i-1].low < current.low:
             remaining.append(i-1)
         intact = remaining

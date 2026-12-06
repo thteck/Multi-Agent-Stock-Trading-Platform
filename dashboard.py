@@ -26,7 +26,7 @@ from market_scan import continuous_tail
 DB = Path(__file__).with_name("market.sqlite3")
 FIXTURE = [
     (104,107,102,104), (103,106,101,103), (104,108,102,106),
-    (106,110,104,107), (106,108,103,104),
+    (106,108,101,103), (103,110,103,104),  # Retest $101, then rebound.
     (104,104.25,100.01,100.50),  # The setup low closes below the $101 LP.
     (104,104.99,100.11,103.75),  # A later bullish pin reclaims the LP.
     (104,104.75,102,103.50), (104,106,103,105), (106,110,104,109), (109,115,105,114),
@@ -152,7 +152,7 @@ def account_start():
 
 def page(source, question, symbol=None):
     if source == "live" and symbol is None:
-        return layout("Existing trades", account_overview("/trades", question))
+        return layout(ACCOUNT_PAGES["/orders"], account_overview("/trades", question))
     if source == "demo":
         symbol = "DEMO"
     label, records = candles(source, symbol)
@@ -259,8 +259,10 @@ def simulation_overview(section="/trades", question=None):
     return body
 
 
-ACCOUNT_PAGES = {"/orders": "Orders", "/trades": "Existing trades", "/history": "Historical trade"}
-SIMULATION_PAGES = {"/simulation" + path: title for path, title in ACCOUNT_PAGES.items()}
+ACCOUNT_LINKS = {"/orders": "Orders & trades", "/history": "Trade history"}
+ACCOUNT_PAGES = {**ACCOUNT_LINKS, "/trades": ACCOUNT_LINKS["/orders"]}
+SIMULATION_PAGES = {"/simulation/orders": "Orders", "/simulation/trades": "Existing trades",
+                    "/simulation/history": "Trade history"}
 
 
 def layout(title, body, *, simulation=False):
@@ -273,23 +275,26 @@ def layout(title, body, *, simulation=False):
     broker_links = ()
     if title == "IBKR paper":
         broker_links += (("/ibkr", "IBKR paper"),)
-    account_links = SIMULATION_PAGES if simulation else ACCOUNT_PAGES
+    account_links = SIMULATION_PAGES if simulation else ACCOUNT_LINKS
     nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{name}</a>' for url, name in (("/", "Market signals"), *account_links.items(), *broker_links))
+                  + f'>{html.escape(name)}</a>' for url, name in (("/", "Market signals"), *account_links.items(), *broker_links))
     label = "Local simulation" if simulation else "Alpaca paper account"
     if title == "Market signals":
-        label = ""
+        label = "DR1 scanner"
     elif title == "IBKR paper":
         label = "IBKR paper account"
+    title = html.escape(title)
     heading = f"Local simulation · {title}" if simulation else title
     page_heading = (f'<div class="page-heading"><h1>{heading}</h1>'
                     + (f'<span>{label}</span>' if label else '') + '</div>')
-    history_page = title == "Historical trade"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
-    <meta name="viewport" content="width=device-width"><title>{title} · Multi-Agent Stock Trading Platform</title><style>{styles}
-    header a[aria-current]{{color:white;text-decoration:underline;text-underline-offset:7px}}</style>
-    <header><div><strong>Multi-Agent Stock Trading Platform</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
-    <main{' class="journal-page"' if history_page else ''}>{page_heading}{body}</main></html>"""
+    <meta name="viewport" content="width=device-width"><title>{title} · Multi-Agent Stock Trading Platform</title><style>{styles}</style>
+    <body class="dashboard"><header><div><strong>
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="9" fill="#75dfcb"/>
+    <path d="M6 22l7-9 5 5 8-10m-6 0h6v6" fill="none" stroke="#12263a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>Multi-Agent Stock Trading Platform</strong><nav aria-label="Main navigation">{nav}</nav></div></header>
+    <main>{page_heading}{body}</main></body></html>"""
 
 
 def selection_notice(selection):

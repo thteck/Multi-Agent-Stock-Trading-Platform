@@ -137,6 +137,23 @@ class SignalDashboardTests(unittest.TestCase):
             self.assertIn(value, chart)
         self.assertEqual(chart.count("<g><title>"), 7)
         self.assertNotIn("Buy fill", chart)
+        self.assertIn("<title>LP retest 04 Jan 1970 at $101.00</title>", chart)
+        self.assertIn("LP retest reached $101.00 on 04 Jan 1970", chart)
+        self.assertIn("rebounded from LP on 03 Jan 1970", chart)
+
+    def test_chart_without_retest_evidence_does_not_claim_a_second_touch(self):
+        evidence = self.evidence.copy()
+        for field in ("lp_retest_time", "lp_retest_low", "lp_departure_time"):
+            del evidence[field]
+        chart = signal_detail("BKNG", self.stamp, evidence)
+        self.assertIn("LP 101.00", chart)
+        self.assertNotIn("retest", chart)
+
+    def test_previous_weekly_strategy_requires_reevaluation(self):
+        evidence = dict(self.evidence, strategy="dr1-weekly-52w-v1")
+        chart = signal_detail("BKNG", self.stamp, evidence)
+        self.assertIn("Awaiting evaluation under the current DR1 rules", chart)
+        self.assertNotIn("Daily candles", chart)
 
     def test_previously_breached_pivot_excluded(self):
         self.bars[3][1] = 98

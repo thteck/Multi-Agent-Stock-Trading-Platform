@@ -18,7 +18,7 @@ from signal_selection import configured_selection, market_selection
 
 # Independent synthetic episodes have a favorable pullback fill or a stopped breakout.
 PULLBACK = [*FIXTURE[:7], (103, 109.25, 102.9, 108)]
-BREAKOUT = [*FIXTURE[:3], (106, 115, 104, 107), *FIXTURE[4:7], (105, 109, 99, 101)]
+BREAKOUT = [*FIXTURE[:4], (103, 115, 103, 104), *FIXTURE[5:7], (105, 109, 99, 101)]
 
 
 def rows(values, start):

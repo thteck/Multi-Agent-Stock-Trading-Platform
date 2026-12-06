@@ -46,7 +46,7 @@ Each review appears as one agent with a generation for each role that ran. Role 
 
 Both analysts use the same daily price feed. The Daily Analyst checks completed sessions from the next UTC day. The Weekly Analyst groups sessions into up to 52 completed weeks, eligible from Saturday UTC. A weekly candle uses the first open, highest high, lowest low and last close, dated at the final trading session of the week. The selector checks the broker calendar, including holiday weeks.
 
-On either timeframe, the long DR1 setup requires a sideways base and a majority flush below an intact swing low (LP). A candle at the lowest price of the setup must close strictly below the LP. A later bullish formation must close back at or above the LP to confirm. Each plan keeps its own entry, protective stop and target. The following fill rules apply to local replay.
+On either timeframe, the long DR1 setup requires a sideways base and a V-shaped swing low (LP). Price must rebound once, then return near the original low without breaking it. The majority flush below LP can begin on the very next bar. See the [rule definitions](docs/agents.md) for the range-based thresholds. In the walkthrough, price tests $101 twice. A candle at the lowest price of the setup must close strictly below the LP. A later bullish formation must close back at or above the LP to confirm. Each plan keeps its own entry, protective stop and target. The following fill rules apply to local replay.
 
 | Order | Local replay rule |
 |---|---|
@@ -93,13 +93,13 @@ Run from the repository root with Python 3.11 or newer. The core uses the standa
 
 1. Start `python dashboard.py`. The dashboard displays results and cannot submit orders.
 2. Start `python monitor.py --selector shadow` for a preview or `python monitor.py` for automatic paper orders. Stop the worker before switching modes. No SQLite database is required for the selector.
-3. **Orders** at `/orders` shows all Alpaca orders, including filled buys and bracket legs, including pending entries, with links to older orders. **Existing trades** at `/trades` shows Alpaca positions, cash, buying power and account equity. **Historical trades** at `/history` shows an expandable journal of completed stock trades, monthly results, win/loss statistics and P&L charts. Use the links inside the journal to browse older execution pages or return to the newest page. These pages refresh every minute and require the [Alpaca connection](docs/alpaca.md). The local simulator has its own orders, positions and trade journal at `/simulation/orders`, `/simulation/trades` and `/simulation/history`. The synthetic walkthrough is at `/?source=demo`.
+3. **Orders & trades** at `/orders` or `/trades` shows account balances, current positions and all Alpaca orders, with links to older orders. **Trade history** at `/history` shows an expandable journal of completed stock trades, monthly results, win/loss statistics and P&L charts. Use the links inside the journal to browse older execution pages or return to the newest page. These pages refresh every minute and require the [Alpaca connection](docs/alpaca.md). The local simulator has its own orders, positions and trade journal at `/simulation/orders`, `/simulation/trades` and `/simulation/history`. The synthetic walkthrough is at `/?source=demo`.
 4. For optional free-text routing, configure an installed local Ollama model via `DR1_LOCAL_MODEL` before starting the UI. Fixed report buttons work independently.
 5. Run `python -m unittest -v`. To replay your own daily bars, use `python paper.py bars.csv` with the header `time,open,high,low,close` and ISO dates in chronological order. The original annotated example runs with `python paper.py sample.csv`.
 
 ## Alpaca paper account
 
-The account pages use Alpaca paper data. Open `/trades` for balances and positions, `/orders` for all broker orders, and `/history` for the trade journal. The Orders page shows one list of all broker orders, including pending entries, held bracket legs, filled buys and canceled orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
+The account pages use Alpaca paper data. Open `/orders` or `/trades` for balances, positions and orders together. Open `/history` for the trade journal. The combined page shows one list of all broker orders, including pending entries, held bracket legs, filled buys and canceled orders. The legacy account link `/?source=live` also opens Alpaca data. Follow the [Alpaca setup](docs/alpaca.md) to add paper credentials locally. Connection failures show an unavailable state rather than simulated balances. TWS is not needed.
 
 To scan and automatically submit qualifying paper orders, run the following commands in separate terminals from the repository root.
 

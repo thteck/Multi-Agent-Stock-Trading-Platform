@@ -59,6 +59,14 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                     self.assertNotIn('Starting equity', body)
                     if path != '/history':
                         self.assertNotIn('Win rate', body)
+                        self.assertIn('Account balances', body)
+                        self.assertIn('BROKER-POSITION', body)
+                        self.assertIn('BROKER-ORDER', body)
+                        self.assertIn('BROKER-CANCELLED', body)
+                        self.assertIn('href="#positions"', body)
+                        self.assertIn('href="#orders"', body)
+                        self.assertLess(body.index('id="positions"'), body.index('id="orders"'))
+                        self.assertIn('href="/orders" aria-current="page"', body)
 
     def test_broker_outage_never_falls_back_to_simulation(self):
         self.load_orders.side_effect = AlpacaError('broker unavailable')
@@ -92,9 +100,18 @@ class BrokerAccountRoutesTests(unittest.TestCase):
                 self.load_orders.assert_called_with('all', 'previous-id')
                 self.assertIn('BROKER-ORDER', body)
                 self.assertIn('BROKER-CANCELLED', body)
-                self.assertIn('href="/orders?order_token=next-id"', body)
-                self.assertIn('href="/orders">Newest orders', body)
+                self.assertIn('BROKER-POSITION', body)
+                self.assertIn('href="/orders?order_token=next-id#orders"', body)
+                self.assertIn('href="/orders#orders">Newest orders', body)
                 self.assertNotIn('status=', body)
+
+    def test_empty_older_order_page_preserves_positions_and_link_to_newest(self):
+        self.orders['orders'] = []
+        body = self.get('/trades?order_token=previous-id')
+        self.load_orders.assert_called_with('all', 'previous-id')
+        self.assertIn('BROKER-POSITION', body)
+        self.assertIn('No older orders on this page.', body)
+        self.assertIn('href="/orders#orders">Newest orders', body)
 
     def test_open_journal_excludes_unmatched_fills_and_cancelled_orders(self):
         with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \

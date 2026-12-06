@@ -82,7 +82,7 @@ def _detail(plan, plans, snapshot, simulation):
     cards = ''.join(_plan_card(p, plan, snapshot.get("langfuse_trace_id")) for p in plans)
     return f'''<div class="signal-chart">{quote_panel([symbol])}
         <p>{escape(plan["frame"].title())} analyst · Saved setup at confirmation.
-        <a href="/orders">View actual Alpaca orders</a></p>{chart}</div>
+        <a href="/orders#orders">View actual Alpaca orders</a></p>{chart}</div>
         <section class="selector-panel"><h2>{escape(symbol)} · Trade selector</h2>
         {cards}
         <details><summary>How plans are ranked</summary>

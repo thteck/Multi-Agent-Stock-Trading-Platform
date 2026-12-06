@@ -2,7 +2,7 @@
 from itertools import groupby
 from math import isfinite
 
-STRATEGY = "dr1-weekly-52w-v1"
+STRATEGY = "dr1-weekly-52w-v3"
 DAY = 86400
 WEEKS = 52
 

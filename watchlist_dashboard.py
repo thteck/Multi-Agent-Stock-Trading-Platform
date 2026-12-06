@@ -64,7 +64,7 @@ def selected_chart(symbol, selection):
             return '<section><p>No completed weekly candles available.</p></section>', panel
         if evidence:
             return ('<p>Latest reconstructed DR1 setup · chart markers show strategy replay. '
-                    '<a href="/orders">View actual Alpaca orders</a>.</p>'
+                    '<a href="/orders#orders">View actual Alpaca orders</a>.</p>'
                     + signal_detail(symbol, weeks[-1][0], evidence)), panel
         bars = [list(b[:5]) for b in weeks]
         return (f'<section class="chart-card"><h2>{html.escape(symbol)}</h2>'
@@ -163,4 +163,4 @@ def _legacy_page(selected, selection, snapshot):
     <div><div id="signal-status" role="status"></div><div id="setup">{detail}</div></div></div>
     <section><h2>Alpaca paper orders</h2>
     <p>The watchlist and displayed prices refresh every minute. Weekly charts refresh every 15 minutes.</p>
-    <p><a href="/orders">View Alpaca orders</a> · <a href="/trades">View positions</a></p></section>'''
+    <p><a href="/orders#orders">View Alpaca orders</a> · <a href="/orders#positions">View positions</a></p></section>'''

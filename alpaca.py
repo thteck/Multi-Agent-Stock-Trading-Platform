@@ -177,18 +177,19 @@ def fetch_snapshot(keys):
 
 
 def fetch_orders(keys, status="all", order_token=None):
-    """A broker order page, including filled/canceled entries and individual legs."""
+    """Current balances and positions with one page of individual broker orders."""
     if status not in ("all", "open", "closed"):
         raise ValueError("Order status must be all, open or closed.")
     order_token = cursor(order_token)
     account = get("/v2/account", keys)
     if not isinstance(account, dict) or not account.get("id") or not account.get("currency"):
         raise AlpacaError("Alpaca returned an incomplete account snapshot.")
+    positions = rows(get("/v2/positions", keys), "positions")
     orders = order_page(keys, status, 100, order_token)
     next_token = cursor(orders[-1]["id"]) if len(orders) == 100 else None
     if next_token and next_token == order_token:
         raise AlpacaError("Alpaca order pagination did not advance. Return to the newest orders.")
-    return dict(account=account, orders=orders, next_order_token=next_token,
+    return dict(account=account, positions=positions, orders=orders, next_order_token=next_token,
                 fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 

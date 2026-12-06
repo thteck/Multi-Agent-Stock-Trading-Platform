@@ -6,8 +6,8 @@
 |---|---|
 | `/` | Local All, Daily and Weekly watchlists, plan charts, decisions, removal history and latest Yahoo quotes |
 | `/?frame=legacy` | Read-only Alpaca DR1 membership and latest DR1 buy status per ticker |
-| `/trades` | Equity, cash, buying power and current positions |
-| `/orders` | All broker orders, including pending buys, partial or complete fills and held bracket legs, with links to older pages |
+| `/trades` | Alias for the combined Orders & trades page |
+| `/orders` | Account balances, current positions and all broker orders, including pending buys, partial or complete fills and held bracket legs, with links to older pages |
 | `/history` | Expandable journal of completed stock trades, monthly summary, statistics and P&L charts |
 
 The former `/alpaca` overview URL redirects to `/trades`. The legacy account link `/?source=live` without a symbol also retrieves Alpaca data.
@@ -27,7 +27,7 @@ The destination is fixed to `https://paper-api.alpaca.markets`. Live endpoints c
 .\.venv\Scripts\python.exe dashboard.py
 ```
 
-The first command prints a broker snapshot or a connection error. Open [Existing trades](http://127.0.0.1:8765/trades) after starting the dashboard. Account pages refresh every minute. Successful snapshots are cached for up to 30 seconds; authentication or network failures show an unavailable state and never substitute local simulator balances.
+The first command prints a broker snapshot or a connection error. Open [Orders & trades](http://127.0.0.1:8765/orders) after starting the dashboard. Account pages refresh every minute. Successful snapshots are cached for up to 30 seconds; authentication or network failures show an unavailable state and never substitute local simulator balances.
 
 The Orders page reads Alpaca's `/v2/orders` with `status=all` and displays up to 100 orders per page, newest first. The page has no status filters. Individual statuses, prices and quantities come directly from Alpaca; technical order identifiers and notional are omitted from the table. Older-page links use `before_order_id`, preserving orders that share a timestamp. This is the same paper account used in the [Alpaca Orders dashboard](https://app.alpaca.markets/account/orders); select Paper Trading there when comparing records.
 

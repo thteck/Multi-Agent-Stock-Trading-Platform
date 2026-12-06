@@ -141,15 +141,19 @@ class AlpacaTests(unittest.TestCase):
 
     def test_order_page_includes_all_broker_statuses_and_paginates_by_id(self):
         orders = [dict(id=f'order-{i}', status=('filled', 'new', 'held', 'canceled')[i % 4]) for i in range(100)]
-        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), orders]) as get:
+        positions = [dict(symbol="AAA", qty="1.5")]
+        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), positions, orders]) as get:
             result = alpaca.fetch_orders(('key', 'secret'), 'all', 'newer-order')
+        self.assertEqual([urlsplit(call.args[0]).path for call in get.call_args_list],
+                         ['/v2/account', '/v2/positions', '/v2/orders'])
+        self.assertEqual(result['positions'], positions)
         self.assertEqual(result['orders'], orders)
         self.assertEqual(result['next_order_token'], 'order-99')
         query = parse_qs(urlsplit(get.call_args.args[0]).query)
         self.assertEqual(query, dict(status=['all'], limit=['100'], nested=['false'],
                                      direction=['desc'], before_order_id=['newer-order']))
         alpaca.validate_request(get.call_args.args[0])
-        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), orders]), self.assertRaises(alpaca.AlpacaError):
+        with patch('alpaca.get', side_effect=[dict(id='paper', currency='USD'), positions, orders]), self.assertRaises(alpaca.AlpacaError):
             alpaca.fetch_orders(('key', 'secret'), order_token='order-99')
 
     def test_orders_cache_separates_filters_pages_and_drops_expired_failures(self):
@@ -220,6 +224,6 @@ class AlpacaTests(unittest.TestCase):
             Handler(connection, ('127.0.0.1',0), None)
         body = response.decode()
         self.assertIn('200 OK', body)
-        self.assertIn('href="/trades" aria-current="page"', body)
+        self.assertIn('href="/orders" aria-current="page"', body)
         self.assertNotIn('href="/alpaca"', body)
         self.assertNotIn('href="/ibkr"', body)

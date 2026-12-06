@@ -28,13 +28,64 @@ header nav a:hover{background:#223b52}
 @media(max-width:720px){header div{flex-wrap:wrap;gap:4px;padding-block:8px}header nav{flex-wrap:wrap;gap:0}header nav a{padding:8px;font-size:13px}.page-heading{display:block}.page-heading span{display:block;margin-top:6px}
 .signal-workspace{grid-template-columns:1fr}.signal-list{contain:none}.signal-scroll{flex:initial;max-height:155px}.level-cards div{padding:7px}.level-cards dt{font-size:12px}.candles{min-width:400px}.chart-card{min-width:0}.signal-workspace>div{min-width:0}}
 
-.orders-toolbar{display:flex;justify-content:flex-end;margin:20px 0}
-.order-pagination{display:flex;gap:10px;margin:16px 0}
-
-/* The journal is wider than the account forms so more of the ledger is visible. */
-.journal-page,
-body:has(.journal-page) > header > div {
-  max-width: 1760px;
+/* Shared dashboard frame */
+.dashboard {--panel-border:#d4dfe5; --panel-radius:12px; background:#f2f5f8}
+.dashboard > header > div, .dashboard > main {max-width:1760px;padding-inline:clamp(14px,2.4vw,40px)}
+.dashboard > header > div {min-height:68px;flex-wrap:wrap;gap:10px 20px;padding-block:12px}
+.dashboard header strong {display:flex;align-items:center;gap:11px;letter-spacing:-.015em}
+.dashboard header svg {flex:none}
+.dashboard header nav a {color:#dbe6f1;border-radius:8px;text-align:center}
+.dashboard header nav a[aria-current] {color:white;background:#28465a;box-shadow:inset 0 -3px #75dfcb}
+.dashboard :focus-visible {outline:3px solid #087d72;outline-offset:2px}
+.dashboard header :focus-visible {outline-color:#75dfcb}
+.dashboard .page-heading {display:flex;flex-wrap:wrap;align-items:center;margin:24px 0 12px;gap:8px 16px}
+.page-heading h1 {font-size:clamp(26px,2.6vw,34px);line-height:1.2}
+.dashboard .page-heading span {margin:0;color:#34576b;background:#e5edf2;border:1px solid #d1dfe6;
+  padding:5px 10px;border-radius:20px;font-size:12px;font-weight:600}
+.dashboard :is(.journal-panel,.journal-disclosure,.account-table,.account-balances,.signal-workspace section) {
+  border-radius:var(--panel-radius);border-color:var(--panel-border)
+}
+.dashboard :is(.market-toolbar,.journal-heading) {margin-bottom:16px;font-size:13px;overflow-wrap:anywhere}
+.account-jumps, .order-pagination {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.account-jumps a, .order-pagination a {padding:7px 12px;border:1px solid #c4d2dc;border-radius:7px;
+  background:white;font-size:13px;font-weight:600;text-decoration:none}
+.account-jumps a:hover, .order-pagination a:hover {background:#edf4f5;text-decoration:underline}
+.account-balances, .account-table {margin:0 0 16px;padding:0;scroll-margin-top:16px}
+.account-balances {padding:16px}
+.account-balances h2, .account-table h2 {margin:0;font-size:16px;letter-spacing:-.02em}
+.account-balances dl {grid-template-columns:repeat(6,minmax(0,1fr));margin:14px 0 0}
+.account-balances dl div {padding:12px;background:#f4f7fa;border:0;overflow-wrap:anywhere}
+.account-balances > dl div:first-child {background:#e3f4ef;color:#095f54}
+.account-balances dt {font-size:12px}
+.account-balances dd {font-size:clamp(16px,1.4vw,22px);letter-spacing:-.02em}
+.account-balances p, .account-table p {font-size:13px;margin:10px 0 0}
+.account-balances details {margin-top:10px}
+.account-table-heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  gap:8px 16px;padding:16px;font-size:13px}
+.account-table > p, .account-table .order-pagination {margin:0;padding:12px 16px}
+.account-table > p {padding-top:0}
+.account-scroll {overflow:auto;max-height:38rem;scrollbar-color:#a8babc #f1f5f5}
+.dashboard .account-scroll:focus-visible {outline-offset:-3px}
+.account-scroll table {border-spacing:0;border-collapse:separate;font-size:13px}
+.account-scroll th {position:sticky;top:0;z-index:1;color:#2c414d;font-size:12px}
+.account-scroll :is(td,th) {padding:10px 12px}
+.account-scroll :is(td,th):first-child {position:sticky;left:0;box-shadow:1px 0 #e4e9ef}
+.account-scroll th:first-child {z-index:2}
+.account-scroll td:first-child {font-weight:600;background:white}
+.account-scroll tr:hover td {background:#edf5f6}
+@media(max-width:1100px) {
+  .account-balances dl {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:840px) {
+  .dashboard header nav {width:100%;gap:4px}
+  .dashboard header nav a {flex:1;padding:10px 4px;font-size:13px}
+  .dashboard .page-heading {margin-top:18px}
+}
+@media(max-width:620px) {
+  .account-balances dl {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .account-balances dl div {padding:10px}
+  .dashboard header nav {align-items:stretch}
+  .dashboard header nav a {display:grid;place-items:center;font-size:12px}
 }
 
 .trade-journal {
@@ -343,10 +394,7 @@ body:has(.journal-page) > header > div {
   }
 
 }
-/* Market signals uses the full screen. #setup stays intact for ticker changes. */
-main:has(.market-toolbar), header:has(+ main .market-toolbar) div {max-width:2000px}
-main:has(.market-toolbar) .page-heading {margin:18px 0 4px}
-main:has(.market-toolbar) h1 {font-size:32px}
+/* #setup stays intact for ticker changes. */
 .market-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;margin-bottom:18px;font-size:14px}
 .market-toolbar p {margin:0}
 .market-toolbar a {margin-left:auto}
