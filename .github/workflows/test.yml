@@ -1,4 +1,4 @@
-name: Paper replay tests
+name: DR1 CI and delivery
 on: [push, pull_request]
 permissions:
   contents: read
@@ -7,7 +7,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest -v
+      - name: Package tracked application files
+        run: |
+          git archive --format=zip --output=dr1.zip HEAD \
+            '*.py' '*.css' '*.js' '*.example.json' sample.csv README.md 'docs/*.md' .gitignore
+          unzip -q dr1.zip -d "$RUNNER_TEMP/dr1"
+      - name: Check syntax and test the packaged application
+        run: |
+          cd "$RUNNER_TEMP/dr1"
+          python -m compileall -q .
+          for script in *.js; do node --check "$script"; done
+          python -m unittest -v
+      - name: Publish tested download
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dr1-${{ github.sha }}
+          path: dr1.zip
+          if-no-files-found: error
+          overwrite: true
