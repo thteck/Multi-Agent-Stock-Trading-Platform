@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import alpaca
+from langfuse_trace import call_tool, observe, workflow
 from alpaca_watchlist import load_watchlist
 from market_scan import continuous_tail, read_url, latest_event
 from monitor import chart_url, stock_bars
@@ -30,20 +31,23 @@ def _entry_orders(keys, symbols, minute):
 
 
 @lru_cache(maxsize=128)
+@workflow("DR1 watchlist replay", scope="dr1.replay")
 def chart_data(symbol, interval, version):
     """Use one price snapshot for the weekly chart and the strategy review."""
     now = time.time()
-    payload = json.loads(read_url(chart_url(symbol, interval="1d", range="2y", includePrePost="false")))
+    url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
+    payload = json.loads(call_tool("read_chart_history", read_url, url))
     daily = continuous_tail(sorted((b for b in stock_bars(payload, symbol)
                                     if b[0] // 86400 < now // 86400), key=lambda b: b[0]))
     weeks = completed_weeks(daily, now)
     try:
-        comparison = compare(symbol, daily, now)
+        comparison = call_tool("compare_strategies", compare, symbol, daily, now)
     except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
         comparison = None
     if not weeks:
         return weeks, None, comparison
-    annotated, matches = market_selection().scan(price_rows(weeks), symbol)
+    with observe("Weekly Analyst", "agent"):
+        annotated, matches = call_tool("scan_weekly_chart", market_selection().scan, price_rows(weeks), symbol)
     evidence = None
     if matches:
         # Reconstruct the latest confirmation even when it is no longer a new signal.

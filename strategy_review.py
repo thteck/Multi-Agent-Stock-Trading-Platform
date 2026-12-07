@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import dr1
 import paper
 import weekly
+from langfuse_trace import call_tool, observe
 from signal_selection import configured_selection, RULES
 
 
@@ -87,6 +88,22 @@ def _ledger(rows, events, mode):
     return dict(ledger, decisions=decisions)
 
 
+def _weekly_history(daily, now, events):
+    week = _snapshot(weekly.STRATEGY, [])
+    # Rebuild the trailing 52 weeks at each Saturday to preserve historical pivots.
+    releases = sorted({(weekly.monday(b[0]) + 5) * DAY for b in daily})
+    for release in releases:
+        if release > now:
+            break
+        bars, signals = dr1.scan(_rows(weekly.completed_weeks(daily, release)))
+        signal = None
+        if signals and signals[-1]["time"] == bars[-1]["time"]:
+            signal = dict(signals[-1], strategy=weekly.STRATEGY)
+            events.setdefault(release, {})["weekly"] = signal
+        week = _snapshot(weekly.STRATEGY, bars, release, signal)
+    return week
+
+
 def compare(symbol, daily, now, selection=None):
     """Compare rules on the supplied continuous daily history through now (Unix UTC).
 
@@ -103,7 +120,8 @@ def compare(symbol, daily, now, selection=None):
         if i and not 0 < bar[0] // DAY - daily[i - 1][0] // DAY <= 7:
             raise ValueError("Expected continuous ordered sessions")
 
-    annotated, matches = dr1.scan(_rows(daily))
+    with observe("Daily Analyst", "agent"):
+        annotated, matches = call_tool("scan_daily", dr1.scan, _rows(daily))
     rows = [{k: v for k, v in row.items() if not k.startswith("confirmed_")} for row in annotated]
     events = {}
     availability = {row["time"]: (bar[0] // DAY + 1) * DAY for row, bar in zip(rows, daily)}
@@ -112,27 +130,17 @@ def compare(symbol, daily, now, selection=None):
     last = max(availability.values(), default=None)
     day = _snapshot(dr1.STRATEGY, rows, last, events.get(last, {}).get("daily"))
 
-    week = _snapshot(weekly.STRATEGY, [])
-    # Rebuild the trailing 52 weeks at EACH Saturday. Scanning just today's
-    # trailing window would erase historical pivots as the window advances.
-    releases = sorted({(weekly.monday(b[0]) + 5) * DAY for b in daily})
-    for release in releases:
-        if release > now:
-            break
-        bars, signals = dr1.scan(_rows(weekly.completed_weeks(daily, release)))
-        signal = None
-        if signals and signals[-1]["time"] == bars[-1]["time"]:
-            signal = dict(signals[-1], strategy=weekly.STRATEGY)
-            events.setdefault(release, {})["weekly"] = signal
-        week = _snapshot(weekly.STRATEGY, bars, release, signal)
+    with observe("Weekly Analyst", "agent"):
+        week = call_tool("scan_weekly_history", _weekly_history, daily, now, events)
 
     if week["available_date"] != _date(_saturday(now)):
         week.update(status="Data unavailable", signal=None)
     if last is not None and now // DAY - last // DAY >= 4:
         day.update(status="Data unavailable", signal=None)
     week["current_week_status"] = "Waiting for close" if now // DAY - weekly.monday(now) < 5 else "Closed"
-    ledgers = {mode: _ledger(rows, events, mode)
-               for mode in ("daily", "weekly", "combined", "confirmed")}
+    with observe("Paper Simulator", "agent"):
+        ledgers = {mode: call_tool("replay_" + mode, _ledger, rows, events, mode)
+                   for mode in ("daily", "weekly", "combined", "confirmed")}
     latest = max((s["available_date"] for s in (day, week) if s["available_date"]), default=None)
     decision = dict(action="No entry", reason="Neither strategy supplied a new confirmation at this check.",
                     strategies=[], available_date=latest)

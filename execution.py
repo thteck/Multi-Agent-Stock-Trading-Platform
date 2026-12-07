@@ -5,6 +5,7 @@ import time
 from decimal import Decimal
 
 import alpaca
+from langfuse_trace import observe
 from entry_policy import entry_invalidation
 from weekly import STRATEGY
 from monitor import chart_url, parse_quote, stock_chart, stock_bars
@@ -66,6 +67,7 @@ def _legacy_entry_check(entry_type, stop, entry, target, floor, observation):
     return None
 
 
+@observe("build_order_plan")
 def order_plan(signal, symbol, client_id, account, positions, orders, observation=None, *,
                broker_entry=False, unreported=(), daily=False, orders_left=None):
     """Validate the strategy, request a risk decision, and build its exact bracket."""
@@ -87,8 +89,10 @@ def order_plan(signal, symbol, client_id, account, positions, orders, observatio
         reason = _legacy_entry_check(entry_type, stop, entry, target, floor, observation)
         if reason:
             return None, reason, None
-    agent = RiskAgent(account, positions, orders, unreported=unreported, orders_left=orders_left)
-    risk = agent.size_position(symbol, entry, stop)
+    with observe("Risk Agent", "agent") as fields:
+        agent = RiskAgent(account, positions, orders, unreported=unreported, orders_left=orders_left)
+        risk = agent.size_position(symbol, entry, stop)
+        fields["outcome"] = risk["code"]
     if not risk["qty"]:
         return None, risk["reason"], risk
     payload = dict(symbol=symbol.replace("-", "."), qty=str(risk["qty"]), side="buy", type="limit",

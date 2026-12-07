@@ -14,6 +14,7 @@ import sqlite3
 from threading import BoundedSemaphore
 import time
 
+from langfuse_trace import observe, workflow
 from review_config import langfuse_settings, settings, tracing_enabled
 from review_tools import call_tool, tool_schema
 from review_trace import ReviewTrace
@@ -149,25 +150,30 @@ def _request(key, model, instructions, data, fields, role):
                 parallel_tool_calls=False, include=["reasoning.encrypted_content"])
     if model.startswith("gpt-6-luna"):
         body["reasoning"] = {"effort": "none"}
-    try:
-        lookup = _post(key, body)
-        call = _output_item(lookup, "function_call")
-        output = call_tool(role, call, data)
-        body.update(input=[*history, *lookup["output"], output], tool_choice="none",
-                    text={"format": dict(type="json_schema", name="review", strict=True, schema=schema)})
-        answer = _post(key, body)
-        message = _output_item(answer, "message")
-        content, = message["content"]
-        if content["type"] != "output_text":
-            raise InvalidReview()
-        usage = {"input_tokens": 0, "output_tokens": 0}
-        for response in (lookup, answer):
+    usage = {"input_tokens": 0, "output_tokens": 0}
+
+    def model_turn(name, output_type):
+        with observe(name, "generation", model=model) as observation:
+            response = _post(key, body)
             for field in usage:
                 count = response["usage"][field]
                 if type(count) is not int or count < 0:
                     raise InvalidReview()
+                observation[field] = count
                 usage[field] += count
-        return json.loads(content["text"]), usage
+            return response, _output_item(response, output_type)
+
+    try:
+        lookup, call = model_turn("Request evidence tool", "function_call")
+        output = call_tool(role, call, data)
+        body.update(input=[*history, *lookup["output"], output], tool_choice="none",
+                    text={"format": dict(type="json_schema", name="review", strict=True, schema=schema)})
+        _, message = model_turn("Generate review answer", "message")
+        with observe("Decode model answer", "chain"):
+            content, = message["content"]
+            if content["type"] != "output_text":
+                raise InvalidReview()
+            return json.loads(content["text"]), usage
     except (KeyError, ValueError, TypeError):
         raise InvalidReview() from None
 
@@ -184,32 +190,26 @@ def generate(evidence, key, model, mode="team"):
     """Run an uncached review with one evidence lookup and one answer per role."""
     if mode not in ("single", "team"):
         raise ValueError("Unknown review mode")
-    data = _public(evidence)
-    openai_tracing = tracing_enabled()
-    langfuse = langfuse_settings()
-    trace = ReviewTrace(mode) if openai_tracing or langfuse else None
+    trace = ReviewTrace(mode) if tracing_enabled() else None
+    name = "DR1 strategy review" if mode == "team" else "DR1 single analyst review"
 
     def finish():
-        # Neither exporter may invalidate paid responses or block the other.
-        info = {"trace_status": "disabled"}
-        if openai_tracing:
-            try:
-                info.update(trace.finish(key))
-            except Exception:
-                info["trace_status"] = "unavailable"
-        if langfuse:
-            try:
-                info.update(trace.export_langfuse(langfuse, model))
-            except Exception:
-                info["langfuse_status"] = "unavailable"
-        return info
+        if trace is None:
+            return {"trace_status": "disabled"}
+        try:
+            return trace.finish(key)
+        except Exception:
+            return {"trace_status": "unavailable"}
 
+    delivery = {}
     try:
-        result = _generate(data, key, model, mode, trace.step if trace else lambda _: nullcontext())
+        with workflow(name, config=langfuse_settings(), scope="dr1.review",
+                      trace_id=trace.trace_id.removeprefix("trace_") if trace else None) as delivery:
+            result = _generate(_public(evidence), key, model, mode, trace.step if trace else nullcontext)
     except Exception as error:
-        error.trace_info = finish()
+        error.trace_info = {**finish(), **delivery}
         raise
-    result.update(finish())
+    result.update(finish(), **delivery)
     return result
 
 
@@ -217,16 +217,15 @@ def _generate(data, key, model, mode, step):
     start = time.monotonic()
     result = dict(status="ready", model=model, input_tokens=0, output_tokens=0)
 
-    def ask(role, prompt, source, fields, counts):
+    def ask(role, prompt, source, fields):
         answer, usage = _request(key, model, prompt, source, fields, role)
-        if (not isinstance(answer, dict) or answer.keys() != fields.keys()
-                or any(not isinstance(answer[k], str) or answer[k] not in v
-                       for k, v in fields.items())):
-            raise InvalidReview()
+        with observe("Validate answer schema", "chain"):
+            if (not isinstance(answer, dict) or answer.keys() != fields.keys()
+                    or any(not isinstance(answer[k], str) or answer[k] not in v
+                           for k, v in fields.items())):
+                raise InvalidReview()
         for field in ("input_tokens", "output_tokens"):
             result[field] += usage[field]
-        if counts is not None:
-            counts.update(input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"])
         return answer
 
     fields = dict(comparison=COMPARISONS, later=TIMING, lead=("timing", "comparison"))
@@ -234,24 +233,29 @@ def _generate(data, key, model, mode, step):
         assigned = {frame: STATES, frame + "_detail": _details(data[frame])}
         if mode == "team":
             role = frame.title() + " Analyst"
-            with step(role) as counts:
-                finding = ask(role, _ANALYSE, {frame: data[frame]}, assigned, counts)
-                result[frame] = _specialist(frame, data[frame], finding)
+            with step(role), observe(role, "agent"):
+                finding = ask(role, _ANALYSE, {frame: data[frame]}, assigned)
+                with observe("Validate analyst finding", "chain"):
+                    result[frame] = _specialist(frame, data[frame], finding)
         else:
             fields.update(assigned)
     role = "Strategy Reviewer" if mode == "team" else "Single Analyst"
-    with step(role) as counts:
+    with step(role), observe(role, "agent"):
         if mode == "team":
             fields["analysts"] = ("supported", "unsupported")
-            answer = ask(role, _REVIEW + " Check both analysts' claims against original evidence.",
-                         dict(data, analysts={f: result[f] for f in FRAMES}), fields, counts)
-            if answer["analysts"] != "supported":
-                raise InvalidReview("status")
+            with observe("Collect analyst findings", "chain"):
+                source = dict(data, analysts={f: result[f] for f in FRAMES})
+            prompt = _REVIEW + " Check both analysts' claims against original evidence."
         else:
-            answer = ask(role, _ANALYSE + " " + _REVIEW, data, fields, counts)
-            for frame in FRAMES:
-                result[frame] = _specialist(frame, data[frame], answer)
-        result["reviewer"] = _reviewer(data, answer)
+            source, prompt = data, _ANALYSE + " " + _REVIEW
+        answer = ask(role, prompt, source, fields)
+        with observe("Validate review decision", "chain"):
+            if mode == "team" and answer["analysts"] != "supported":
+                raise InvalidReview("status")
+            if mode == "single":
+                for frame in FRAMES:
+                    result[frame] = _specialist(frame, data[frame], answer)
+            result["reviewer"] = _reviewer(data, answer)
     result["elapsed_s"] = round(time.monotonic() - start, 3)
     return result
 

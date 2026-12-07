@@ -11,6 +11,7 @@ from review_cases import demo
 import review_panel
 
 
+@patch.dict("os.environ", LANGFUSE_TRACING_ENABLED="false")
 class PanelTests(unittest.TestCase):
     def test_auto_only_for_fresh_decisions_and_escaped_evidence(self):
         case = demo()

@@ -12,7 +12,7 @@ from monitor import collect
 
 class AccountDashboardTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
+        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules", LANGFUSE_TRACING_ENABLED="false"))
         directory = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(directory) / "market.sqlite3"
         self.db = self.enterContext(closing(sqlite3.connect(path)))

@@ -21,6 +21,7 @@ from portfolio import initialise_account, record_sessions, reset_time
 from signal_selection import RULES, configured_selection, market_selection, retain_orders
 from weekly import completed_weeks, monday, price_rows, DAY, STRATEGY as WEEKLY_STRATEGY
 from market_fundamentals import yahoo_fundamentals
+from langfuse_trace import observe
 
 
 SCAN_WORKERS = 4
@@ -352,15 +353,16 @@ def _inspect(row, selection, frames, setup_only):
     symbol, _, _, eligible = row
     quote = None
     try:
-        url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
-        payload = json.loads(read_url(url))
-        quote = parse_quote(payload, symbol)
-        bars = stock_bars(payload, symbol)
-        now = time.time()
-        daily = continuous_tail(sorted((b for b in bars if b[0] // DAY < now // DAY), key=lambda b: b[0]))
-        floor = Decimal(str(screen_limits()[1]))
-        if "daily" in frames and any(b[0] // DAY - monday(b[0]) >= 5 for b in daily):
-            raise ValueError("Unexpected weekend session")
+        with observe("read_market_bars"):
+            url = chart_url(symbol, interval="1d", range="2y", includePrePost="false")
+            payload = json.loads(read_url(url))
+            quote = parse_quote(payload, symbol)
+            bars = stock_bars(payload, symbol)
+            now = time.time()
+            daily = continuous_tail(sorted((b for b in bars if b[0] // DAY < now // DAY), key=lambda b: b[0]))
+            floor = Decimal(str(screen_limits()[1]))
+            if "daily" in frames and any(b[0] // DAY - monday(b[0]) >= 5 for b in daily):
+                raise ValueError("Unexpected weekend session")
     except (HTTPException, OSError, ArithmeticError, ValueError, KeyError, TypeError, IndexError) as exc:
         throttled = isinstance(exc, HTTPError) and exc.code == 429
         return {frame: ("unavailable", None, None, [], quote, throttled) for frame in frames}
@@ -368,14 +370,18 @@ def _inspect(row, selection, frames, setup_only):
     results = {}
     for frame in frames:
         try:
-            state, bar, evidence, observed = _ANALYST_SCANS[frame](
-                daily, now, symbol, eligible, selection, floor, setup_only)
-            if evidence:
-                signal = json.loads(evidence)
-                completed = [b for b in daily if b[0] <= bar][-20:]
-                signal["liquidity_sessions"] = len(completed)
-                signal["average_dollar_volume"] = sum(b[4] * b[5] for b in completed) / len(completed)
-                evidence = json.dumps(signal, allow_nan=False)
+            with observe(frame.title() + " Analyst", "agent") as agent:
+                with observe("scan_" + frame) as tool:
+                    state, bar, evidence, observed = _ANALYST_SCANS[frame](
+                        daily, now, symbol, eligible, selection, floor, setup_only)
+                    tool["outcome"] = state
+                if evidence:
+                    signal = json.loads(evidence)
+                    completed = [b for b in daily if b[0] <= bar][-20:]
+                    signal["liquidity_sessions"] = len(completed)
+                    signal["average_dollar_volume"] = sum(b[4] * b[5] for b in completed) / len(completed)
+                    evidence = json.dumps(signal, allow_nan=False)
+                agent["outcome"] = state
             results[frame] = (state, bar, evidence, observed, quote, False)
         except (ArithmeticError, ValueError, KeyError, TypeError, IndexError):
             results[frame] = ("unavailable", None, None, [], quote, False)

@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from alpaca import AlpacaError, load_history, load_orders, load_snapshot
 from journal_view import journal
+from langfuse_trace import observe, workflow
 from risk_agent import MAX_POSITIONS, RiskAgent
 from trade_journal import broker_journal, broker_open_risk
 
@@ -161,8 +162,9 @@ def history_body(history, snapshot, fill_token):
 def risk_capacity(snapshot):
     """Use the complete open-order snapshot, including when viewing older fills."""
     try:
-        risk = RiskAgent(snapshot["account"], snapshot["positions"], snapshot["orders"])
-        capacity = f"{risk.trade_capacity()} of {MAX_POSITIONS}"
+        with workflow("DR1 account trade capacity", scope="dr1.risk"), observe("Risk Agent", "agent"):
+            risk = RiskAgent(snapshot["account"], snapshot["positions"], snapshot["orders"])
+            capacity = f"{risk.trade_capacity()} of {MAX_POSITIONS}"
     except (AlpacaError, KeyError, ValueError, TypeError):
         capacity = "Unavailable"
     return (f'<section id="risk-capacity" class="account-balances"><h2>Risk Agent</h2>'

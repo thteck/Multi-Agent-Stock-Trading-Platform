@@ -3,6 +3,7 @@ import json
 import socket
 import time
 from contextlib import contextmanager
+from langfuse_trace import call_tool
 from http.client import HTTPException
 
 from market_scan import (SCAN_INTERVAL, SCAN_WORKERS, screen_limits,
@@ -49,15 +50,15 @@ class WatchlistMonitor:
             return
         self.next_screen = now + 600
         try:
-            symbols = self.members if self.watchlist_only else universe()
+            symbols = self.members if self.watchlist_only else call_tool("load_stock_universe", universe)
             try:
-                fundamentals = stock_fundamentals()
+                fundamentals = call_tool("stock_fundamentals", stock_fundamentals)
             except FEED_ERRORS:
                 def progress(completed, total):
                     self.refresh_watchlist(time.time())
                     self.check_execution(time.time(), allow_entries=False)
                     report("screening", completed=completed, total=total)
-                fundamentals = yahoo_fundamentals(symbols, progress)
+                fundamentals = call_tool("yahoo_fundamentals", yahoo_fundamentals, symbols, progress)
             cap, price = screen_limits()
             self.fundamentals = {s: fundamentals[s] for s in symbols & fundamentals.keys()}
             self.eligible = {s for s, (value, last) in self.fundamentals.items()

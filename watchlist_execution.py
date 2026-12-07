@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import alpaca
 import alpaca_execution as broker
 from execution import TERMINAL, decimal, identifier, order_plan
+from langfuse_trace import call_tool, observe, with_context
 from market_scan import SCAN_INTERVAL, screen_limits
 from monitor import fetch_quote
 from risk_agent import RiskAgent, occupied_symbols
@@ -15,6 +16,15 @@ from signal_selection import RULES, market_selection, session_date
 from weekly import DAY, STRATEGY, monday
 
 
+def _read_quote(symbol):
+    with observe("fetch_quote") as fields:
+        quote = fetch_quote(symbol)
+        if quote is None:
+            fields.update(failed=True, outcome="unavailable")
+        return quote
+
+
+@observe("read_broker_clock")
 def _clock(keys):
     try:
         clock = broker.clock(keys)
@@ -27,6 +37,7 @@ def _clock(keys):
         raise alpaca.AlpacaError("Broker clock is stale or invalid.") from None
 
 
+@observe("read_trading_calendar")
 def _sessions(keys, now, is_open):
     # The weekly scanner releases Friday's candle on Saturday UTC. Use the
     # exchange calendar for the actual final session, including holiday weeks.
@@ -109,6 +120,7 @@ def _rank(row, gap):
     return gap, available, row["symbol"], frame
 
 
+@observe("assess_plan")
 def _assess(row, candidate, price, sessions, now):
     """Monitor expiry and removal before testing whether an order can rest."""
     signal = candidate["evidence"]
@@ -179,13 +191,14 @@ class PaperExecutor:
         _identity(order, client_id, symbol)
         self._record(client_id, symbol, order["status"], f"Alpaca: {order['status']}", order["id"])
 
+    @observe("reconcile_orders")
     def _reconcile(self, keys, snapshot):
         orders = {o["client_order_id"]: o for o in snapshot["orders"] if alpaca.is_dr1_entry(o)}
         unresolved = False
         for client_id, row in list(self._records.items()):
             if client_id in orders or row["state"] in ("blocked", "deferred", "skipped", *TERMINAL):
                 continue
-            order = broker.by_client_id(keys, client_id)
+            order = call_tool("lookup_order", broker.by_client_id, keys, client_id)
             if order is None:
                 self._record(client_id, row["symbol"], "unknown", "Submission outcome unknown at Alpaca.")
                 unresolved = True
@@ -208,7 +221,7 @@ class PaperExecutor:
             # A long-closed bracket must release its slot. Read its exit legs
             # when the parent has a fill but the snapshot shows no exposure.
             order_id = str(UUID(order["id"]))
-            full = broker._request("/v2/orders/" + order_id + "?nested=true", keys)
+            full = call_tool("read_bracket_legs", broker._request, "/v2/orders/" + order_id + "?nested=true", keys)
             _identity(full, order["client_order_id"], order["symbol"])
             if full["id"] != order["id"]:
                 raise alpaca.AlpacaError("Broker order identity could not be verified.")
@@ -230,7 +243,7 @@ class PaperExecutor:
             keys = alpaca.credentials()
             symbols = sorted({c["symbol"] for c in candidates})
             with ThreadPoolExecutor(max_workers=4) as pool:
-                quotes = dict(zip(symbols, pool.map(fetch_quote, symbols)))
+                quotes = dict(zip(symbols, pool.map(with_context(_read_quote), symbols)))
             now, is_open = _clock(keys)
             sessions, quoting = _sessions(keys, now, is_open)
             decisions, ranked = [], []
@@ -250,11 +263,13 @@ class PaperExecutor:
                 if gap is not None:
                     ranked.append((*_rank(row, gap), c, row))
             if ranked and allow_entries:
-                ranked.sort(key=lambda item: item[:4])
+                with observe("rank_candidates"):
+                    ranked.sort(key=lambda item: item[:4])
                 for *_, row in ranked:
                     row["detail"] = "Account or broker checks incomplete. Selection paused."
                 try:
-                    self._choose(keys, ranked, shadow, decisions, quotes)
+                    with observe("Choose entries", "chain"):
+                        self._choose(keys, ranked, shadow, decisions, quotes)
                 except alpaca.AlpacaError:
                     # Retain already observed removals and accepted orders, but
                     # never forward broker error text or continue after uncertainty.
@@ -262,7 +277,7 @@ class PaperExecutor:
             return decisions
 
     def _choose(self, keys, ranked, shadow, decisions, quotes):
-        snapshot = alpaca.fetch_snapshot(keys)
+        snapshot = call_tool("read_account_snapshot", alpaca.fetch_snapshot, keys)
         account = snapshot["account"]
         if self._account_id != account["id"]:
             self._records.clear()
@@ -275,7 +290,7 @@ class PaperExecutor:
             # Keep old weekly IDs so switching modes cannot duplicate a weekly order.
             stamp = row["bar"] if frame == "weekly" else f"daily:{row['bar']}"
             cid = identifier(account["id"], symbol, stamp)
-            prior = known.get(cid) or broker.by_client_id(keys, cid)
+            prior = known.get(cid) or call_tool("lookup_order", broker.by_client_id, keys, cid)
             if prior is not None:
                 self._record_order(prior, cid, symbol)
                 known[cid] = prior
@@ -291,96 +306,99 @@ class PaperExecutor:
 
         chosen = set()
         for index, (gap, cid, candidate, row) in enumerate(pending):
-            symbol = row["symbol"]
-            if row["state"] == "removed":
-                continue
-            orders_left = self._orders_left
-            if shadow and orders_left is not None:
-                orders_left -= len(chosen)
-            missing = _unreported_buys(acknowledged, snapshot)
-            risk = RiskAgent(account, snapshot["positions"], snapshot["orders"],
-                             unreported=missing, orders_left=orders_left)
-            if symbol in chosen or symbol in risk.occupied or not risk.trade_capacity():
-                assessment = risk.size_position(symbol, row["entry"], row["stop"])
-                row.update(risk=assessment, detail=assessment["reason"])
-                if symbol in chosen:
-                    row["detail"] = "A higher-ranked plan was chosen for this ticker."
-                elif assessment["code"] == "duplicate_symbol":
-                    row["state"] = "skipped"
-                continue
-            info = broker.asset(keys, symbol.replace("-", "."))
-            if (not info or info.get("status") != "active" or info.get("tradable") is not True
-                    or info.get("class") != "us_equity"):
-                row.update(state="skipped", detail="Asset is not an active tradable US equity.")
-                continue
-            if not shadow:
-                quote = fetch_quote(symbol)
-                snapshot = alpaca.fetch_snapshot(keys)
-                account = snapshot["account"]
-                if account["id"] != self._account_id or not _active_account(account):
-                    return
-                now, is_open = _clock(keys)
-                sessions, quoting = _sessions(keys, now, is_open)
-                price = _selector_price(symbol, quote, now, is_open, quoting)
-                if price is not None:
-                    if quote["quote_time"] < quotes[symbol]["quote_time"]:
-                        row["detail"] = "Price recheck returned an older quote."
-                        continue
-                    quotes[symbol] = quote
-                    # The same observation applies to both watchlists.
-                    for other in decisions:
-                        if (other is not row and other["symbol"] == symbol and other["state"] != "removed"
-                                and session_date(other["bar"]).isoformat() == sessions[other["frame"]]):
-                            _check_cutoff(other, price)
-                updated = _assess(row, candidate, price, sessions, now)
-                if updated is None:
+            with observe("Evaluate candidate", "chain", plan_id=candidate.get("plan_id")):
+                symbol = row["symbol"]
+                if row["state"] == "removed":
                     continue
-                overtaken = False
-                for other_gap, _, _, other in pending[index + 1:]:
-                    if other["state"] != "deferred" or other["symbol"] in chosen:
+                orders_left = self._orders_left
+                if shadow and orders_left is not None:
+                    orders_left -= len(chosen)
+                missing = _unreported_buys(acknowledged, snapshot)
+                with observe("Risk Agent", "agent") as fields:
+                    risk = RiskAgent(account, snapshot["positions"], snapshot["orders"],
+                                     unreported=missing, orders_left=orders_left)
+                    if symbol in chosen or symbol in risk.occupied or not risk.trade_capacity():
+                        assessment = risk.size_position(symbol, row["entry"], row["stop"])
+                        fields["outcome"] = assessment["code"]
+                        row.update(risk=assessment, detail=assessment["reason"])
+                        if symbol in chosen:
+                            row["detail"] = "A higher-ranked plan was chosen for this ticker."
+                        elif assessment["code"] == "duplicate_symbol":
+                            row["state"] = "skipped"
                         continue
-                    if other["symbol"] == symbol:
-                        entry = decimal(other["entry"])
-                        other_gap = abs(price - entry) / entry
-                    if _rank(other, other_gap) < _rank(row, updated):
-                        overtaken = True
-                        break
-                if overtaken:
-                    for *_, deferred in pending[index:]:
-                        if deferred["state"] == "deferred":
-                            deferred["detail"] = "Entry prices moved. Waiting for a fresh ranking."
+                info = call_tool("read_asset", broker.asset, keys, symbol.replace("-", "."))
+                if (not info or info.get("status") != "active" or info.get("tradable") is not True
+                        or info.get("class") != "us_equity"):
+                    row.update(state="skipped", detail="Asset is not an active tradable US equity.")
+                    continue
+                if not shadow:
+                    quote = _read_quote(symbol)
+                    snapshot = call_tool("read_account_snapshot", alpaca.fetch_snapshot, keys)
+                    account = snapshot["account"]
+                    if account["id"] != self._account_id or not _active_account(account):
+                        return
+                    now, is_open = _clock(keys)
+                    sessions, quoting = _sessions(keys, now, is_open)
+                    price = _selector_price(symbol, quote, now, is_open, quoting)
+                    if price is not None:
+                        if quote["quote_time"] < quotes[symbol]["quote_time"]:
+                            row["detail"] = "Price recheck returned an older quote."
+                            continue
+                        quotes[symbol] = quote
+                        # The same observation applies to both watchlists.
+                        for other in decisions:
+                            if (other is not row and other["symbol"] == symbol and other["state"] != "removed"
+                                    and session_date(other["bar"]).isoformat() == sessions[other["frame"]]):
+                                _check_cutoff(other, price)
+                    updated = _assess(row, candidate, price, sessions, now)
+                    if updated is None:
+                        continue
+                    overtaken = False
+                    for other_gap, _, _, other in pending[index + 1:]:
+                        if other["state"] != "deferred" or other["symbol"] in chosen:
+                            continue
+                        if other["symbol"] == symbol:
+                            entry = decimal(other["entry"])
+                            other_gap = abs(price - entry) / entry
+                        if _rank(other, other_gap) < _rank(row, updated):
+                            overtaken = True
+                            break
+                    if overtaken:
+                        for *_, deferred in pending[index:]:
+                            if deferred["state"] == "deferred":
+                                deferred["detail"] = "Entry prices moved. Waiting for a fresh ranking."
+                        return
+                missing = _unreported_buys(acknowledged, snapshot)
+                payload, reason, assessment = order_plan(candidate["evidence"], symbol, cid, account,
+                                                          snapshot["positions"], snapshot["orders"], broker_entry=True,
+                                                          unreported=missing, daily=row["frame"] == "daily",
+                                                          orders_left=orders_left)
+                row["risk"] = assessment
+                if payload is None:
+                    skipped = reason.startswith("Skipped") or (assessment and assessment["code"] == "duplicate_symbol")
+                    row.update(state="skipped" if skipped else "deferred", detail=reason)
+                    continue
+                if shadow:
+                    acknowledged[cid] = dict(payload, filled_qty="0")
+                    row.update(state="selected", detail="Closest eligible entry for an available slot. Shadow only.")
+                    chosen.add(symbol)
+                    continue
+                sent, pause = self._submit(keys, payload, cid, symbol, updated, snapshot, acknowledged)
+                if pause:
+                    row["detail"] = "Paper submission paused pending broker reconciliation."
                     return
-            missing = _unreported_buys(acknowledged, snapshot)
-            payload, reason, assessment = order_plan(candidate["evidence"], symbol, cid, account,
-                                                      snapshot["positions"], snapshot["orders"], broker_entry=True,
-                                                      unreported=missing, daily=row["frame"] == "daily",
-                                                      orders_left=orders_left)
-            row["risk"] = assessment
-            if payload is None:
-                skipped = reason.startswith("Skipped") or (assessment and assessment["code"] == "duplicate_symbol")
-                row.update(state="skipped" if skipped else "deferred", detail=reason)
-                continue
-            if shadow:
-                acknowledged[cid] = dict(payload, filled_qty="0")
-                row.update(state="selected", detail="Closest eligible entry for an available slot. Shadow only.")
-                chosen.add(symbol)
-                continue
-            sent, pause = self._submit(keys, payload, cid, symbol, updated, snapshot, acknowledged)
-            if pause:
-                row["detail"] = "Paper submission paused pending broker reconciliation."
-                return
-            if sent:
-                chosen.add(symbol)
-                row.update(state="submitted", detail="Closest eligible entry for an available slot. Paper order submitted.")
-            else:
-                row.update(state="skipped", detail="Order rejected or already recorded at Alpaca.")
+                if sent:
+                    chosen.add(symbol)
+                    row.update(state="submitted", detail="Closest eligible entry for an available slot. Paper order submitted.")
+                else:
+                    row.update(state="skipped", detail="Order rejected or already recorded at Alpaca.")
 
     def _submit(self, keys, payload, client_id, symbol, gap, snapshot, acknowledged):
         self._record(client_id, symbol, "submitting", "Submission in progress.")
         if self._orders_left is not None:
             self._orders_left -= 1
         try:
-            order = broker.submit(keys, payload)
+            order = call_tool("submit_paper_order", broker.submit, keys, payload)
             self._record_order(order, client_id, symbol)
         except alpaca.AlpacaError as exc:
             status = getattr(exc, "status", None)
@@ -390,7 +408,7 @@ class PaperExecutor:
             if status == 422:
                 # A duplicate client ID also returns 422. Recover its actual
                 # order before treating a validation failure as a rejection.
-                prior = broker.by_client_id(keys, client_id)
+                prior = call_tool("lookup_order", broker.by_client_id, keys, client_id)
                 if prior is not None:
                     self._record_order(prior, client_id, symbol)
                     self._reserve(keys, prior, snapshot, acknowledged)

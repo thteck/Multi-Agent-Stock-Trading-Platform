@@ -147,7 +147,7 @@ class OpenAIReviewTests(unittest.TestCase):
                       [dict(valid, arguments='{"symbol":"other"}')], [valid, valid], []):
             with self.subTest(calls=calls):
                 post.reset_mock()
-                post.return_value = dict(status="completed", output=calls)
+                post.return_value = dict(status="completed", output=calls, usage=dict(input_tokens=1, output_tokens=1))
                 with self.assertRaises(review.InvalidReview):
                     review.generate(evidence(), "fake", "model")
                 post.assert_called_once()

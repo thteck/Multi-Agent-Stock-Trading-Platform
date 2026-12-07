@@ -20,6 +20,7 @@ from portfolio import load_account
 from ibkr_dashboard import ibkr_overview
 from alpaca_dashboard import alpaca_overview
 from journal_view import EXIT_REASONS, replay_journal, trade_date
+from langfuse_trace import call_tool, observe, workflow
 from signal_chart import entry_label, price
 from market_scan import continuous_tail
 
@@ -155,14 +156,15 @@ def page(source, question, symbol=None):
         return layout(ACCOUNT_PAGES["/orders"], account_overview("/trades", question))
     if source == "demo":
         symbol = "DEMO"
-    label, records = candles(source, symbol)
-    rows = [dict(time=datetime.fromtimestamp(t, timezone.utc).isoformat(),
-                 open=str(o),high=str(h),low=str(l),close=str(c)) for t,o,h,l,c in records]
-    route = "explicit report selection"
-    if question not in ("performance", "exposure"):
-        question, route = choose_report(question)
-    selection = RULES if source == "demo" else market_selection()
-    result = run(rows, question, account_start() if source == "live" else None, symbol=symbol, selection=selection)
+    with workflow("DR1 single-stock replay", scope="dr1.replay"):
+        label, records = call_tool("load_candles", candles, source, symbol)
+        rows = [dict(time=datetime.fromtimestamp(t, timezone.utc).isoformat(),
+                     open=str(o),high=str(h),low=str(l),close=str(c)) for t,o,h,l,c in records]
+        route = "explicit report selection"
+        if question not in ("performance", "exposure"):
+            question, route = choose_report(question)
+        selection = RULES if source == "demo" else market_selection()
+        result = run(rows, question, account_start() if source == "live" else None, symbol=symbol, selection=selection)
     result["routing"] = route
     evidence = html.escape(json.dumps(result, indent=2, default=str))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -214,11 +216,13 @@ def account_overview(section="/trades", question=None, *, fill_token=None, order
     return alpaca_overview(section, fill_token=fill_token, order_token=order_token)
 
 
+@workflow("DR1 account replay", scope="dr1.replay")
 def simulation_overview(section="/trades", question=None):
     source = DB.as_uri() + "?mode=ro" if DB.exists() else ":memory:"
     with closing(sqlite3.connect(source, uri=True)) as db:
         db.execute("BEGIN")
-        ledger = load_account(db)
+        with observe("Paper Simulator", "agent"):
+            ledger = call_tool("load_simulated_account", load_account, db)
     if section == "/orders":
         orders = sorted(ledger["pending"].items(), key=lambda item: (-item[1]["signal"], item[0]))
         return order_table(orders)
@@ -374,9 +378,11 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/review-demo":
                 from review_cases import demo
                 from review_panel import render, script
+                with workflow("DR1 strategy replay", scope="dr1.replay"):
+                    comparison = demo()
                 content = layout("Strategy review demo",
                     '<p>This example uses fictional prices and requires no broker connection.</p>'
-                    + render(demo(), demo=True) + script(), simulation=True)
+                    + render(comparison, demo=True) + script(), simulation=True)
             elif url.path == "/ibkr":
                 content = layout("IBKR paper", ibkr_overview())
             elif url.path in ACCOUNT_PAGES:

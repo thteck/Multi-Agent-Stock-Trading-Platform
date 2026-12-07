@@ -10,6 +10,7 @@ from dashboard import Handler
 
 class BrokerAccountRoutesTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict('os.environ', LANGFUSE_TRACING_ENABLED='false'))
         self.enterContext(patch.object(Handler, 'log_message'))
         self.enterContext(patch('dashboard.sqlite3.connect', side_effect=AssertionError('Local account database read')))
         self.enterContext(patch('dashboard.load_account', side_effect=AssertionError('Simulator read')))

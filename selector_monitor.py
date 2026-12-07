@@ -4,7 +4,7 @@ import time
 
 from alpaca import AlpacaError
 from alpaca_watchlist import load_watchlist
-from langfuse_trace import export_selector
+from langfuse_trace import call_tool, observe, with_context, workflow
 from market_scan import inspect_frames, SCAN_WORKERS
 from review_config import langfuse_settings
 from selector_store import Watchlists, read_snapshot, write_snapshot
@@ -25,7 +25,7 @@ class SelectorMonitor(WatchlistMonitor):
         self.selector = PaperExecutor(max_new_orders)
         self.lists = Watchlists(read_snapshot())
         self.trace = {}
-        self.last_trace = None
+        self.recorded_removals = set(self.lists.removed)
         self.unavailable = set()
 
     def refresh_watchlist(self, now):
@@ -35,7 +35,8 @@ class SelectorMonitor(WatchlistMonitor):
         elif now >= self.next_watchlist:
             self.next_watchlist = now + 60
             try:
-                members = set(load_watchlist()["symbols"])
+                with workflow("DR1 watchlist refresh", config=langfuse_settings(), scope="dr1.scan", background=True):
+                    members = set(call_tool("load_watchlist", load_watchlist)["symbols"])
                 if members != self.members:
                     self.next_screen = 0
                     self.screen_ready = False
@@ -43,6 +44,11 @@ class SelectorMonitor(WatchlistMonitor):
                 self.watchlist_ready = True
             except AlpacaError:
                 self.watchlist_ready = False
+
+    def refresh_screen(self, now):
+        if now >= self.next_screen:
+            with workflow("DR1 market screen", config=langfuse_settings(), scope="dr1.scan", background=True):
+                super().refresh_screen(now)
 
     def observe(self, symbol, frames, selection, now):
         self.checked[symbol] = (now, selection.version)
@@ -52,12 +58,24 @@ class SelectorMonitor(WatchlistMonitor):
             self.unavailable.discard(symbol)
         if self.screen_ready and symbol in self.eligible and selection.version == STRATEGY:
             for frame, result in frames.items():
-                self.lists.observe(symbol, frame, result, now)
+                call_tool("update_" + frame + "_watchlist", self.lists.observe, symbol, frame, result, now)
 
     def check_execution(self, now, *, force=False, allow_entries=True):
         if not force and now < self.next_execution:
             return
         self.next_execution = now + 60
+        with workflow("DR1 trade selector · " + self.mode, config=langfuse_settings(),
+                      scope="dr1.selector", independent=True) as delivery:
+            snapshot = self._select_and_save(now, allow_entries)
+        if delivery:
+            self.trace = delivery
+        if self.trace:
+            snapshot.update(self.trace)
+            write_snapshot(snapshot)
+        report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=snapshot["status"],
+               submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))
+
+    def _select_and_save(self, now, allow_entries):
         remaining = self.eligible - self.checked.keys()
         ready = allow_entries and self.screen_ready and self.watchlist_ready
         if market_selection().version != STRATEGY:
@@ -81,9 +99,16 @@ class SelectorMonitor(WatchlistMonitor):
                                    screened_at=self.screened_at or 0))
         if candidates:
             try:
-                decisions = self.selector.select(candidates, shadow=self.mode == "shadow",
-                                                 allow_entries=ready and not remaining)
-                self.lists.apply(decisions, time.time())
+                with observe("Trade Selector", "agent"):
+                    decisions = self.selector.select(candidates, shadow=self.mode == "shadow",
+                                                     allow_entries=ready and not remaining)
+                    self.lists.apply(decisions, time.time())
+                    for row in decisions:
+                        if row["state"] != "removed":
+                            plan = self.lists.active[row["frame"], row["symbol"]]
+                            with observe(row["frame"].title() + " · " + row["state"], "event",
+                                         plan_id=plan["plan_id"], reason=row["detail"]):
+                                pass
                 self.failures.discard("selector")
             except Exception as exc:
                 self.failures.add("selector")
@@ -92,29 +117,15 @@ class SelectorMonitor(WatchlistMonitor):
                 for plan in self.lists.active.values():
                     plan.update(state="deferred", detail=status, price=None, gap_pct=None, risk=None)
         snapshot = self.lists.snapshot(self.mode, status, time.time())
+        for key in self.lists.removed.keys() - self.recorded_removals:
+            removed = self.lists.removed[key]
+            with observe(removed["frame"].title() + " · removed", "event",
+                         plan_id=removed["plan_id"], reason=removed["detail"]):
+                pass
+        self.recorded_removals = set(self.lists.removed)
         # Commit removal IDs before any optional telemetry request.
         write_snapshot(snapshot)
-        self.publish_trace(snapshot, now)
-        report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=status,
-               submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))
-
-    def publish_trace(self, snapshot, start):
-        # Details originate from fixed selector rules, never broker error bodies.
-        # Emit on decision changes, not every quote tick.
-        rows = snapshot["plans"] + snapshot["removed"][:30]
-        decisions = sorted((p["plan_id"], p["frame"], p["state"], p["detail"]) for p in rows)
-        if decisions != self.last_trace:
-            self.last_trace = decisions
-            self.trace = {}
-            try:
-                config = langfuse_settings()
-                if config:
-                    self.trace = export_selector(config, self.mode, start, snapshot["updated"], decisions)
-            except Exception:
-                self.trace = {"langfuse_status": "unavailable"}
-        if self.trace:
-            snapshot.update(self.trace)
-            write_snapshot(snapshot)
+        return snapshot
 
 
 def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None):
@@ -135,9 +146,10 @@ def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None)
                 time.sleep(5)
                 continue
             rows = [(s, None, None, worker.screen_ready and s in worker.eligible) for s in symbols]
-            results = list(pool.map(lambda row: inspect_frames(row, selection), rows))
-            for symbol, frames in zip(symbols, results, strict=True):
-                worker.observe(symbol, frames, selection, time.time())
+            with workflow("DR1 market scan", config=langfuse_settings(), scope="dr1.scan", background=True):
+                results = list(pool.map(with_context(lambda row: inspect_frames(row, selection)), rows))
+                for symbol, frames in zip(symbols, results, strict=True):
+                    worker.observe(symbol, frames, selection, time.time())
             if any(r[5] for frames in results for r in frames.values()):
                 time.sleep(60)
             elif not once:

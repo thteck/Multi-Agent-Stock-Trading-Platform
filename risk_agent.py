@@ -2,6 +2,7 @@
 from decimal import Decimal, InvalidOperation
 
 from alpaca import AlpacaError
+from langfuse_trace import observe
 
 
 RISK_FRACTION = Decimal(".01")
@@ -53,6 +54,7 @@ def _reserved_buys(orders):
     return reserved
 
 
+@observe("whole_share_quantity")
 def whole_share_quantity(equity, available, entry, stop, *, position_fraction=None):
     """Cap by stop risk, spendable cash and, when applicable, position value."""
     if not 0 < stop < entry or min(equity, available) <= 0:
@@ -77,6 +79,7 @@ class RiskAgent:
         self.free_slots = max(0, MAX_POSITIONS - len(self.occupied))
         self.orders_left = orders_left
 
+    @observe("trade_capacity")
     def trade_capacity(self):
         """Upper bound on new distinct tickers, including any one-pass order quota."""
         if self.orders_left is None:
@@ -85,6 +88,12 @@ class RiskAgent:
 
     def size_position(self, symbol, entry, stop):
         """Return the permitted shares, dollar commitment and risk at the planned stop."""
+        with observe("size_position") as fields:
+            decision = self._size_position(symbol, entry, stop)
+            fields["outcome"] = decision["code"]
+            return decision
+
+    def _size_position(self, symbol, entry, stop):
         remaining = self.trade_capacity()
         decision = dict(qty=0, notional="0.00", stop_risk="0.00", free_slots=self.free_slots,
                         orders_left=self.orders_left, remaining_trades=remaining,
