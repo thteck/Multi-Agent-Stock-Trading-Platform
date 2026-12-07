@@ -128,9 +128,9 @@ class ReplayObservationsTests(unittest.TestCase):
         with (patch("watchlist_dashboard.read_url", return_value=b"{}") as fetch,
               patch("watchlist_dashboard.stock_bars", return_value=[]),
               patch.dict("os.environ", DR1_SIGNAL_MODE="rules")):
-            chart_data("PRIVATE", 0, "rules")
-            chart_data("PRIVATE", 0, "rules")
+            chart_data("SECRET", 0, "rules")
+            chart_data("SECRET", 0, "rules")
         fetch.assert_called_once()
         self.send.assert_called_once()
         self.assertIn(("DR1 watchlist replay", "read_chart_history"), self.edges())
-        self.assertNotIn("PRIVATE", repr(self.send.call_args.args[-1]))
+        self.assertNotIn("SECRET", repr(self.send.call_args.args[-1]))

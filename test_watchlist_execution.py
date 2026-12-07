@@ -86,6 +86,29 @@ class WatchlistExecutionTests(unittest.TestCase):
         with patch.object(execution, "fetch_quote", side_effect=quotes.get):
             return self.executor.select(plans, **kwargs)
 
+    def test_trace_follows_quote_worker_and_risk_tools_and_only_records_real_submissions(self):
+        from langfuse_trace import workflow
+        config = ("https://example.invalid", "pk-test", "sk-test")
+        plan = self.plan("TEST", "daily", 99.9)
+        plan["plan_id"] = "b" * 16
+        self.use_paper_order_store()
+        with patch("langfuse_trace._send", return_value={"langfuse_status": "accepted"}) as send:
+            for shadow in (True, False):
+                with workflow("selector", config=config):
+                    row, = self.select([plan], shadow=shadow)
+                self.assertIn(row["state"], ("selected", "submitted"))
+                spans = send.call_args.args[-1]
+                names = {s["spanId"]: s["name"] for s in spans}
+                edges = {(names.get(s.get("parentSpanId")), s["name"]) for s in spans}
+                self.assertIn(("selector", "fetch_quote"), edges)
+                self.assertIn(("Risk Agent", "size_position"), edges)
+                self.assertIn(("size_position", "trade_capacity"), edges)
+                self.assertIn(plan["plan_id"], repr(spans))
+                self.assertNotIn(self.account["id"], repr(spans))
+                self.assertNotIn(self.client_id, repr(spans))
+                self.assertEqual("submit_paper_order" in names.values(), not shadow)
+        self.submit.assert_called_once()
+
     def test_selector_cutoff_is_strict_independent_and_applies_when_paused(self):
         plans = [self.plan("ONE", "daily", 102.01), self.plan("ONE", "weekly", 102.01, 102),
                  self.plan("TWO", "daily", 102), self.plan("LOW", "daily", 90),

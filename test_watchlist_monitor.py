@@ -52,17 +52,39 @@ class WatchlistMonitorTests(unittest.TestCase):
             self.assertEqual(monitor.members, {"MSFT"})
             self.assertFalse(monitor.screen_ready)
 
-    def test_trace_is_deduplicated_and_contains_no_market_or_account_values(self):
+    def test_each_selection_pass_records_its_decision_without_market_or_account_values(self):
+        from langfuse_trace import workflow
         monitor = self.monitor()
-        snapshot = dict(updated=99, plans=[dict(plan_id="abc", frame="daily", state="deferred",
-                     detail="Waiting for a fresh scan.", symbol="PRIVATE", price=123)], removed=[])
-        with (patch("selector_monitor.langfuse_settings", return_value=True),
-              patch("selector_monitor.export_selector", return_value={}) as export):
-            monitor.publish_trace(snapshot, 98)
-            snapshot["plans"][0]["price"] = 456
-            monitor.publish_trace(snapshot, 98)
-            export.assert_called_once_with(True, "shadow", 98, 99,
-                                           [("abc","daily","deferred","Waiting for a fresh scan.")])
+        signal = dict(strategy=STRATEGY, entry="199.57", stop="180", target="240")
+        monitor.screen_ready = True
+        monitor.eligible = {"PRIVATE"}
+        match = ("match", 100, json.dumps(signal), [], None, False)
+        with patch("langfuse_trace._send", return_value={"langfuse_status": "accepted"}) as scan_export:
+            with workflow("DR1 market scan", config=("https://example.invalid", "pk", "sk")):
+                monitor.observe("PRIVATE", {"daily": match}, self.selection, 99)
+        _, analyst, update, handoff = scan_export.call_args.args[-1]
+        self.assertEqual((update["parentSpanId"], handoff["parentSpanId"]), (analyst["spanId"], analyst["spanId"]))
+        self.assertEqual(handoff["name"], "Publish plan to Trade Selector")
+        reference = monitor.lists.active["daily", "PRIVATE"]["plan_id"]
+        self.assertIn(reference, repr(handoff))
+        self.select.return_value = [dict(frame="daily", symbol="PRIVATE", bar=100, state="deferred",
+                                         detail="Waiting for a fresh scan.", price="199.57")]
+        with (patch("selector_monitor.langfuse_settings", return_value=("https://example.invalid","pk","sk")),
+              patch("langfuse_trace._send", side_effect=lambda config, scope, trace_id, spans:
+                    dict(langfuse_status="accepted", langfuse_trace_id=trace_id)) as send):
+            monitor.check_execution(100, force=True)
+            monitor.check_execution(101, force=True)
+        self.assertEqual(send.call_count, 2)
+        self.assertNotEqual(send.call_args_list[0].args[2], send.call_args_list[1].args[2])
+        for call in send.call_args_list:
+            root, selector, event = call.args[-1]
+            self.assertEqual((selector["name"], event["name"]), ("Trade Selector", "Daily · deferred"))
+            self.assertEqual((selector["parentSpanId"], event["parentSpanId"]), (root["spanId"], selector["spanId"]))
+            self.assertIn(reference, repr(event))
+            for value in ("PRIVATE", "199.57"):
+                self.assertNotIn(value, repr(call.args[-1]))
+        monitor.check_execution(102, force=True)
+        self.assertNotIn("langfuse_trace_id", self.write.call_args.args[0])
 
     def test_monitor_prioritizes_members_and_rescans_after_fifteen_minutes(self):
         monitor = self.monitor()

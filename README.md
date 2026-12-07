@@ -26,7 +26,7 @@ Set `OPENAI_AGENTS_DISABLE_TRACING=1` in the process environment or project `.en
 
 ### Langfuse traces
 
-Set both Langfuse project keys and the HTTPS origin for their region in the project-root `.env` or the relevant process environment. The monitor exports selector traces and the dashboard exports optional review traces. For a Japan Cloud project, use the following settings with your own keys.
+Set both Langfuse project keys and the HTTPS origin for their region in the project-root `.env` or the relevant process environment. The monitor traces market scans and trade selection. The dashboard traces replays, risk checks and optional model reviews. For a Japan Cloud project, use the following settings with your own keys.
 
 ```dotenv
 LANGFUSE_HOST=https://jp.cloud.langfuse.com
@@ -34,13 +34,15 @@ LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
 ```
 
-`LANGFUSE_BASE_URL` also works and takes precedence over `LANGFUSE_HOST` within the same source. Process values override file values. Set `LANGFUSE_TRACING_ENABLED=false` to disable Langfuse independently of OpenAI. Missing or invalid settings leave Langfuse off. Restart an existing dashboard after updating the code or process environment.
+`LANGFUSE_BASE_URL` also works and takes precedence over `LANGFUSE_HOST` within the same source. Process values override file values. Set `LANGFUSE_TRACING_ENABLED=false` to disable Langfuse independently of OpenAI. Missing or invalid settings leave Langfuse off. Restart existing dashboard and monitor processes to load code updates.
 
-The selector sends a trace when its decision list changes. Choose **View selector trace on Langfuse** and match a plan’s opaque trace reference on the dashboard. The trace includes mode, timing, timeframe, state and reason, excluding tickers, prices, account details and credentials. Selector tracing needs no OpenAI key. A trace failure does not change any trading decision.
+Open **View selector trace on Langfuse** to inspect a selection pass. Expand **Trade Selector** to follow quote retrieval, ranking, broker checks and candidate evaluation. Expand **Risk Agent** to see the actual capacity and sizing calls. A submission appears only when the selector invokes the paper broker. Repeated checks have their own observations even when the decision stays the same. A plan’s opaque reference links its decision to the dashboard.
+
+In Langfuse, **DR1 market scan** groups parallel daily and weekly analyst work for one batch of stocks. A confirmed plan's **Publish plan to Trade Selector** event carries the same opaque plan reference used in later selection passes. Scan traces export in the background. Dashboard replay traces show the analysts, paper simulator, report planner and report tool when each runs. The account trade capacity view records the Risk Agent’s slot check.
 
 After an uncached AI review, select **View trace on Langfuse** in the review panel. For a custom host, look up the displayed trace ID in your project. Paid evaluations print `langfuse_trace_id`. Cached reviews keep their original links. Offline previews do not generate traces.
 
-Each review appears as one agent with a generation for each role that ran. Role timings include local validation. The trace includes the model, available input and output token counts, and generic failure indicators. It excludes prompts, answers, market and account data, and exception details. The exporter sends one [OpenTelemetry batch](https://langfuse.com/integrations/native/opentelemetry) without extra dependencies. A failed export leaves the review intact.
+Expand an agent in a review trace to see the model request for evidence, the validated tool call, the model’s answer and local validation in execution order. The Strategy Reviewer also records the handoff from the analysts. Each generation carries its own available token counts. Failed steps show a generic error. Prompts, tool arguments and results, tickers, prices, balances, credentials and exception text stay out of the trace. The exporter sends metadata using [Langfuse’s OpenTelemetry endpoint](https://langfuse.com/integrations/native/opentelemetry).
 
 ## Swing-trading policy
 

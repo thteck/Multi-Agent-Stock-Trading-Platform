@@ -116,6 +116,7 @@ def render(comparison, *, demo=False, manual=False):
         its own timeframe through a tool. The reviewer reads both bars, the analysts’ findings and
         the paper decision. The ticker and ledgers stay local. OpenAI traces include tool names.
         When enabled, OpenAI and Langfuse traces record role names, timings
-        and success or failure for each step. Langfuse also records the model and token counts.
+        and success or failure for each step. Expand a role in Langfuse to see its tool call and validation.
+        Langfuse also records the model and token counts for each model request.
         Viewing a trace requires access to the corresponding project.</small>
         </section>'''

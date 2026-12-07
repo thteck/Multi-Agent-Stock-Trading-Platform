@@ -24,7 +24,6 @@ class SelectorMonitor(WatchlistMonitor):
         self.mode = mode
         self.selector = PaperExecutor(max_new_orders)
         self.lists = Watchlists(read_snapshot())
-        self.trace = {}
         self.recorded_removals = set(self.lists.removed)
         self.unavailable = set()
 
@@ -58,7 +57,12 @@ class SelectorMonitor(WatchlistMonitor):
             self.unavailable.discard(symbol)
         if self.screen_ready and symbol in self.eligible and selection.version == STRATEGY:
             for frame, result in frames.items():
-                call_tool("update_" + frame + "_watchlist", self.lists.observe, symbol, frame, result, now)
+                with observe(frame.title() + " Analyst", "agent"):
+                    call_tool("update_" + frame + "_watchlist", self.lists.observe, symbol, frame, result, now)
+                    plan = self.lists.active.get((frame, symbol))
+                    if result[0] == "match" and plan and plan["bar"] == result[1]:
+                        with observe("Publish plan to Trade Selector", "event", plan_id=plan["plan_id"]):
+                            pass
 
     def check_execution(self, now, *, force=False, allow_entries=True):
         if not force and now < self.next_execution:
@@ -68,9 +72,7 @@ class SelectorMonitor(WatchlistMonitor):
                       scope="dr1.selector", independent=True) as delivery:
             snapshot = self._select_and_save(now, allow_entries)
         if delivery:
-            self.trace = delivery
-        if self.trace:
-            snapshot.update(self.trace)
+            snapshot.update(delivery)
             write_snapshot(snapshot)
         report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=snapshot["status"],
                submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))

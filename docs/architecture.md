@@ -13,7 +13,10 @@ flowchart LR
  Risk -->|whole shares and available slots| Executor
  Executor -->|atomic write| Lists[Local watchlists and removals]
  Lists --> Dashboard
- Executor -->|optional decision metadata| Langfuse
+ Daily -->|scan observations| Langfuse
+ Weekly -->|scan observations| Langfuse
+ Risk -->|sizing and capacity observations| Langfuse
+ Executor -->|tool calls and decisions| Langfuse
  DR1[Alpaca DR1 watchlist] -->|optional universe filter| Collector
  DR1 -->|read-only list| Dashboard
  Yahoo Finance -->|on-demand weekly chart and quotes| Dashboard
@@ -25,6 +28,7 @@ flowchart LR
  IBKR -->|account values, positions, open orders| Dashboard
  Alpaca[Alpaca paper HTTPS API] -->|account, positions, orders, executions| Dashboard
  Dashboard -->|optional replay explanation| OpenAI
+ Dashboard -->|replay and review observations| Langfuse
  Executor -->|paper mode only| Alpaca
  Alpaca -->|order recovery by client ID| Executor
 ```

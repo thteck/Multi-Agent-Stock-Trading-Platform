@@ -41,7 +41,7 @@ The Daily Analyst and Weekly Analyst each maintain one local list. **All** group
 
 The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard shows it if the local snapshot is unavailable. The monitor never creates it or synchronizes either analyst’s list to Alpaca.
 
-Selection uses DR1 rules without paid model calls. Optional [Langfuse tracing](../README.md#langfuse-traces) records changed decisions and opaque references. Tickers, quotes and broker data stay out of these traces. The optional OpenAI review describes a separate local simulation.
+Selection uses DR1 rules without paid model calls. Langfuse records the analyst scans, selector checks, Risk Agent sizing and paper broker calls that actually run in each traced pass. Match a decision to its watchlist card using the opaque plan reference. Tickers, quote values and broker account data stay out of these traces. The optional OpenAI review describes a separate local simulation. [Langfuse setup](../README.md#langfuse-traces)
 
 ## Automatic paper execution
 
