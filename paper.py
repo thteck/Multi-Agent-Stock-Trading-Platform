@@ -6,6 +6,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from dr1 import Candle, REWARD_R, profit_target
+from risk_agent import whole_share_quantity
 from signal_selection import configured_selection
 
 STARTING_CASH = Decimal("100000")
@@ -89,8 +90,7 @@ def exit_on_bar(position, bar):
 
 
 def filled_position(order, bar, fill, equity, cash):
-    distance = fill - order["stop"]
-    qty = min(int(equity * Decimal(".01") / distance), int(cash / fill)) if distance > 0 else 0
+    qty = whole_share_quantity(equity, cash, fill, order["stop"])
     if qty <= 0:
         return None
     # The stop remains at the setup low. Reprice a generated bracket at the

@@ -55,6 +55,27 @@ def _priority(plan):
             plan["bar"], plan["symbol"], plan["frame"])
 
 
+def _risk_summary(plan):
+    risk = plan.get("risk") or plan.get("submitted_risk")
+    if not risk:
+        return ""
+    qty = risk["qty"]
+    share_label = "share" if qty == 1 else "shares"
+    after = ""
+    heading = "Risk Agent"
+    if "submitted_at" in risk:
+        when = datetime.fromtimestamp(risk["submitted_at"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
+        heading = f"Risk Agent · Paper submission on {when}"
+    if plan["state"] in ("selected", "submitted") or "submitted_at" in risk:
+        label = "After shadow selection" if plan["state"] == "selected" else "After submission"
+        after = f' · {label} · {escape(str(risk["remaining_trades_after"]))}'
+    quota = (f'<br>Order allowance left in this pass · {escape(str(risk["orders_left"]))}'
+             if risk.get("orders_left") is not None else "")
+    return (f'<p><strong>{heading}</strong><br>Buy size at decision · {escape(str(qty))} {share_label} · '
+            f'{_amount(risk["notional"])} at entry<br>Planned loss at stop · {_amount(risk["stop_risk"])}<br>'
+            f'Entry slots at decision · {escape(str(risk["remaining_trades"]))}{after}{quota}</p>')
+
+
 def _plan_card(plan, current, traced):
     frame = plan["frame"]
     chart_link = ('Chart shown' if plan is current else
@@ -69,7 +90,7 @@ def _plan_card(plan, current, traced):
         <p>{escape(plan["detail"])}</p>
         <p>Quote at decision · {_amount(plan.get("price"))}{distance}<br>
         Entry {_amount(plan["entry"])} · Stop {_amount(plan["stop"])} · Target {_amount(plan["target"])}</p>
-        {reference}</div>'''
+        {_risk_summary(plan)}{reference}</div>'''
 
 
 def _detail(plan, plans, snapshot, simulation):
@@ -140,7 +161,8 @@ def selector_page(snapshot, selected, frame, simulation):
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     return f'''{snapshot_note(snapshot)}
-        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a></p>
+        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a>
+        · <a href="/history#risk-capacity">Account trade capacity</a></p>
         <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
         <div class="signal-workspace"><section class="signal-list"><h2>Watchlists</h2>
         <nav class="watchlist-tabs" aria-label="Analyst watchlists">{''.join(tabs)}</nav>

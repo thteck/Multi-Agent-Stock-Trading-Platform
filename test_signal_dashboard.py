@@ -118,6 +118,26 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertNotIn("Price above threshold", weekly)
         self.assertIn("Showing BKNG.", weekly)
 
+    def test_risk_report_distinguishes_shadow_selection_and_past_submission(self):
+        snapshot = self.plans()
+        plan = snapshot["plans"][1]
+        size = dict(qty=12, notional="1239.96", stop_risk="39.96", remaining_trades=2,
+                    remaining_trades_after=1, orders_left=2)
+        plan["risk"] = size
+        with patch("watchlist_dashboard.chart_data", return_value=([], None, demo())):
+            page = scanner_page("BKNG", "weekly")
+            self.assertIn("12 shares · $1239.96 at entry", page)
+            self.assertIn("Planned loss at stop · $39.96", page)
+            self.assertIn("Entry slots at decision · 2 · After shadow selection · 1", page)
+            self.assertIn("Order allowance left in this pass · 2", page)
+
+            snapshot["mode"] = "paper"
+            plan.update(state="skipped", risk=None, submitted_risk=dict(size, submitted_at=3600))
+            page = scanner_page("BKNG", "weekly")
+            self.assertIn("Paper submission on 01 Jan 1970 01:00 UTC", page)
+            self.assertIn("After submission · 1", page)
+            self.assertNotIn("After shadow selection", page)
+
     def test_empty_selector_and_separate_alpaca_watchlist(self):
         self.plans()["plans"] = []
         self.assertIn("No active plans", scanner_page())

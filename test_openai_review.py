@@ -19,7 +19,7 @@ def evidence():
         decision=dict(action="Skip", reason="Weekly confirmation required.", unrelated="PRIVATE"))
 
 
-def reply(key, model, prompt, data, fields):
+def reply(key, model, prompt, data, fields, role):
     answers = dict(daily="Triggered", daily_detail="sweep", weekly="No signal",
                    weekly_detail="close", analysts="supported", lead="timing",
                    later="daily", comparison="different")
@@ -84,14 +84,73 @@ class OpenAIReviewTests(unittest.TestCase):
         connect.assert_called_once_with("api.openai.com", timeout=25)
         body = json.loads(conn.request.call_args.args[2])
         self.assertFalse(body["store"])
-        self.assertTrue(body["text"]["format"]["strict"])
-        self.assertNotIn("tools", body)
+        self.assertEqual([t["name"] for t in body["tools"]], ["read_daily_bar"])
+        self.assertTrue(body["tools"][0]["strict"])
         self.assertNotIn("PRIVATE", body["input"])
         response.status = 200
         response.read.return_value = json.dumps(dict(status="completed", output=[
             dict(type="message", content=[dict(type="refusal")])]))
         with self.assertRaises(review.InvalidReview):
             review.generate(evidence(), "fake", "model")
+
+    @patch.object(review, "HTTPSConnection")
+    def test_role_tool_exchange_uses_scoped_evidence_and_counts_both_turns(self, connect):
+        conn = connect.return_value
+        response = conn.getresponse.return_value
+        response.status = 200
+        sources = {}
+
+        def read_response(limit):
+            body = json.loads(conn.request.call_args.args[2])
+            tool, = body["tools"]
+            name = tool["name"]
+            history = body["input"]
+            self.assertFalse(body["store"])
+            self.assertNotIn("PRIVATE", str(body))
+            if body["tool_choice"] == "required":
+                self.assertFalse(body["parallel_tool_calls"])
+                self.assertIn("reasoning.encrypted_content", body["include"])
+                self.assertEqual(len(history), 1)
+                output = [dict(type="reasoning", encrypted_content="opaque", summary=[]),
+                          dict(type="function_call", name=name, call_id="call_1", arguments="{}")]
+            else:
+                self.assertEqual(body["tool_choice"], "none")
+                self.assertEqual(history[1]["encrypted_content"], "opaque")
+                self.assertEqual(history[-1]["call_id"], history[-2]["call_id"])
+                self.assertEqual(history[-1]["type"], "function_call_output")
+                sources[name] = json.loads(history[-1]["output"])
+                self.assertTrue(body["text"]["format"]["strict"])
+                fields = body["text"]["format"]["schema"]["required"]
+                answer, _ = reply(None, None, None, None, fields, None)
+                output = [dict(type="message", content=[dict(type="output_text", text=json.dumps(answer))])]
+            return json.dumps(dict(status="completed", output=output,
+                                   usage=dict(input_tokens=10, output_tokens=5))).encode()
+
+        response.read.side_effect = read_response
+        team = review.generate(evidence(), "fake", "model")
+        solo = review.generate(evidence(), "fake", "model", "single")
+        self.assertEqual(conn.request.call_count, 8)
+        self.assertEqual((team["input_tokens"], team["output_tokens"]), (60, 30))
+        self.assertEqual((solo["input_tokens"], solo["output_tokens"]), (20, 10))
+        self.assertEqual(set(sources["read_daily_bar"]), {"daily"})
+        self.assertEqual(set(sources["read_weekly_bar"]), {"weekly"})
+        self.assertEqual(set(sources["inspect_replay"]), {"daily", "weekly", "decision"})
+        reviewer = sources["inspect_strategy_decision"]
+        self.assertEqual(reviewer["analysts"]["weekly"], team["weekly"])
+        for frame in review.FRAMES:
+            self.assertEqual(reviewer[frame], sources["read_" + frame + "_bar"][frame])
+
+    @patch.object(review, "_post")
+    def test_invalid_calls_stop_before_returning_evidence(self, post):
+        valid = dict(type="function_call", name="read_daily_bar", call_id="call_1", arguments="{}")
+        for calls in ([dict(valid, name="read_weekly_bar")], [dict(valid, name="submit_order")],
+                      [dict(valid, arguments='{"symbol":"other"}')], [valid, valid], []):
+            with self.subTest(calls=calls):
+                post.reset_mock()
+                post.return_value = dict(status="completed", output=calls)
+                with self.assertRaises(review.InvalidReview):
+                    review.generate(evidence(), "fake", "model")
+                post.assert_called_once()
 
     @patch.object(review, "_request", side_effect=reply)
     @patch.object(review, "settings", return_value=("test-secret", "model"))

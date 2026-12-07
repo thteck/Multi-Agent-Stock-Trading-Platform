@@ -64,7 +64,7 @@
               (key === "reviewer" ? "Reviewer · " : "OpenAI analyst · ") + result[key];
           }
           status.textContent = "Model · " + result.model;
-        } else if (result.status === "pending" && ++attempts <= 40) {
+        } else if (result.status === "pending" && ++attempts <= 120) {
           setTimeout(load, 3000);
         } else {
           status.textContent = ({

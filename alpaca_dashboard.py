@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from alpaca import AlpacaError, load_history, load_orders, load_snapshot
 from journal_view import journal
+from risk_agent import MAX_POSITIONS, RiskAgent
 from trade_journal import broker_journal, broker_open_risk
 
 
@@ -157,6 +158,19 @@ def history_body(history, snapshot, fill_token):
                    page_links=links)
 
 
+def risk_capacity(snapshot):
+    """Use the complete open-order snapshot, including when viewing older fills."""
+    try:
+        risk = RiskAgent(snapshot["account"], snapshot["positions"], snapshot["orders"])
+        capacity = f"{risk.trade_capacity()} of {MAX_POSITIONS}"
+    except (AlpacaError, KeyError, ValueError, TypeError):
+        capacity = "Unavailable"
+    return (f'<section id="risk-capacity" class="account-balances"><h2>Risk Agent</h2>'
+            f'<p><strong>Unoccupied portfolio slots · {capacity}</strong></p>'
+            '<p>Each ticker with a position or working order occupies one slot. The selector also checks '
+            'available funds and the order allowance for its current pass before each new buy.</p></section>')
+
+
 def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
     """Render one account page, with no fallback to a simulated account ledger."""
     if section not in ("/alpaca", "/orders", "/trades", "/history"):
@@ -177,10 +191,11 @@ def alpaca_overview(section="/alpaca", fill_token=None, order_token=None):
     if account.get("trading_blocked") or account.get("account_blocked") or account.get("trade_suspended_by_user"):
         body += "<p role='status'>Alpaca reports a trading or account restriction.</p>"
     if section == "/history":
-        return body + history_body(history, snapshot, fill_token)
+        return body + risk_capacity(snapshot) + history_body(history, snapshot, fill_token)
     body += (f'<div class="journal-heading"><p>{identity(snapshot, snapshot["fetched_at"])}</p>'
              '<nav class="account-jumps" aria-label="Account sections">'
-             '<a href="#positions">Positions</a><a href="#orders">Orders</a></nav></div>')
+             '<a href="#positions">Positions</a><a href="#orders">Orders</a>'
+             '<a href="/history#risk-capacity">Trade capacity</a></nav></div>')
     body += balances(account) + positions_table(snapshot["positions"], currency)
     body += orders_body(snapshot, order_token if combined else None, open_only=not combined)
     if snapshot.get("orders_truncated"):

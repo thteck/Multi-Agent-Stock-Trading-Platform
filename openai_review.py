@@ -15,6 +15,7 @@ from threading import BoundedSemaphore
 import time
 
 from review_config import langfuse_settings, settings, tracing_enabled
+from review_tools import call_tool, tool_schema
 from review_trace import ReviewTrace
 
 
@@ -108,14 +109,7 @@ def _reviewer(data, answer):
     return " ".join(sentences)
 
 
-def _request(key, model, instructions, data, fields):
-    schema = dict(type="object", additionalProperties=False, required=list(fields),
-                  properties={k: dict(type="string", enum=list(v)) for k, v in fields.items()})
-    body = dict(model=model, store=False, instructions=instructions, input=_json(data),
-                max_output_tokens=1024,
-                text={"format": dict(type="json_schema", name="review", strict=True, schema=schema)})
-    if model.startswith("gpt-6-luna"):
-        body["reasoning"] = {"effort": "none"}
+def _post(key, body):
     # A fixed HTTPS host and no redirect following keep the key server-side.
     conn = HTTPSConnection("api.openai.com", timeout=25)
     status = None
@@ -133,14 +127,47 @@ def _request(key, model, instructions, data, fields):
         raise error from None
     finally:
         conn.close()
+    if not isinstance(result, dict) or result.get("status") != "completed":
+        raise InvalidReview()
+    return result
+
+
+def _output_item(result, kind):
+    # Stateless reasoning items travel with the tool output into the next request.
+    item, = (item for item in result["output"] if item["type"] != "reasoning")
+    if item["type"] != kind:
+        raise InvalidReview()
+    return item
+
+
+def _request(key, model, instructions, data, fields, role):
+    schema = dict(type="object", additionalProperties=False, required=list(fields),
+                  properties={k: dict(type="string", enum=list(v)) for k, v in fields.items()})
+    history = [dict(role="user", content="Use your evidence tool to complete the review.")]
+    body = dict(model=model, store=False, instructions=instructions, input=history,
+                max_output_tokens=1024, tools=[tool_schema(role)], tool_choice="required",
+                parallel_tool_calls=False, include=["reasoning.encrypted_content"])
+    if model.startswith("gpt-6-luna"):
+        body["reasoning"] = {"effort": "none"}
     try:
-        if result["status"] != "completed":
-            raise InvalidReview()
-        message, = (item for item in result["output"] if item["type"] == "message")
+        lookup = _post(key, body)
+        call = _output_item(lookup, "function_call")
+        output = call_tool(role, call, data)
+        body.update(input=[*history, *lookup["output"], output], tool_choice="none",
+                    text={"format": dict(type="json_schema", name="review", strict=True, schema=schema)})
+        answer = _post(key, body)
+        message = _output_item(answer, "message")
         content, = message["content"]
         if content["type"] != "output_text":
             raise InvalidReview()
-        return json.loads(content["text"]), result["usage"]
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        for response in (lookup, answer):
+            for field in usage:
+                count = response["usage"][field]
+                if type(count) is not int or count < 0:
+                    raise InvalidReview()
+                usage[field] += count
+        return json.loads(content["text"]), usage
     except (KeyError, ValueError, TypeError):
         raise InvalidReview() from None
 
@@ -154,7 +181,7 @@ _REVIEW = ("Compare original daily and weekly status. Return incomplete if eithe
 
 
 def generate(evidence, key, model, mode="team"):
-    """Uncached synchronous review for evaluations. Team uses three sequential calls."""
+    """Run an uncached review with one evidence lookup and one answer per role."""
     if mode not in ("single", "team"):
         raise ValueError("Unknown review mode")
     data = _public(evidence)
@@ -190,15 +217,13 @@ def _generate(data, key, model, mode, step):
     start = time.monotonic()
     result = dict(status="ready", model=model, input_tokens=0, output_tokens=0)
 
-    def ask(prompt, source, fields, counts):
-        answer, usage = _request(key, model, prompt, source, fields)
+    def ask(role, prompt, source, fields, counts):
+        answer, usage = _request(key, model, prompt, source, fields, role)
         if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                 or any(not isinstance(answer[k], str) or answer[k] not in v
                        for k, v in fields.items())):
             raise InvalidReview()
         for field in ("input_tokens", "output_tokens"):
-            if not isinstance(usage, dict) or type(usage.get(field)) is not int or usage[field] < 0:
-                raise InvalidReview()
             result[field] += usage[field]
         if counts is not None:
             counts.update(input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"])
@@ -208,20 +233,22 @@ def _generate(data, key, model, mode, step):
     for frame in FRAMES:
         assigned = {frame: STATES, frame + "_detail": _details(data[frame])}
         if mode == "team":
-            with step(frame.title() + " Analyst") as counts:
-                finding = ask(_ANALYSE, {frame: data[frame]}, assigned, counts)
+            role = frame.title() + " Analyst"
+            with step(role) as counts:
+                finding = ask(role, _ANALYSE, {frame: data[frame]}, assigned, counts)
                 result[frame] = _specialist(frame, data[frame], finding)
         else:
             fields.update(assigned)
-    with step("Strategy Reviewer" if mode == "team" else "Single Analyst") as counts:
+    role = "Strategy Reviewer" if mode == "team" else "Single Analyst"
+    with step(role) as counts:
         if mode == "team":
             fields["analysts"] = ("supported", "unsupported")
-            answer = ask(_REVIEW + " Check both analysts' claims against original evidence.",
+            answer = ask(role, _REVIEW + " Check both analysts' claims against original evidence.",
                          dict(data, analysts={f: result[f] for f in FRAMES}), fields, counts)
             if answer["analysts"] != "supported":
                 raise InvalidReview("status")
         else:
-            answer = ask(_ANALYSE + " " + _REVIEW, data, fields, counts)
+            answer = ask(role, _ANALYSE + " " + _REVIEW, data, fields, counts)
             for frame in FRAMES:
                 result[frame] = _specialist(frame, data[frame], answer)
         result["reviewer"] = _reviewer(data, answer)

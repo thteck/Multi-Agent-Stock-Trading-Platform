@@ -36,7 +36,7 @@ class Watchlists:
         self.active = {}
         self.removed = {key(p): p for p in snapshot["removed"]} if snapshot else {}
         for plan in snapshot["plans"] if snapshot else []:
-            self.active[key(plan)[:2]] = dict(plan, checked=0, state="deferred",
+            self.active[key(plan)[:2]] = dict(plan, checked=0, state="deferred", risk=None,
                                               detail="Waiting for a fresh scan.")
 
     def retire(self, plan, reason, now):
@@ -51,7 +51,7 @@ class Watchlists:
         current = self.active.get(identity)
         if state not in ("match", "clear") or not bar or (current and bar < current["bar"]):
             if current:
-                current.update(checked=0, state="deferred", detail="Waiting for a fresh scan.")
+                current.update(checked=0, state="deferred", risk=None, detail="Waiting for a fresh scan.")
             return
         if current and (state == "clear" or bar != current["bar"]):
             self.retire(current, "Setup no longer qualifies on the latest completed candle.", now)
@@ -71,6 +71,9 @@ class Watchlists:
             plan = self.active[key(row)[:2]]
             if key(plan) != key(row):
                 raise ValueError("Selector returned the wrong confirmation.")
+            if row["state"] == "submitted" and row.get("risk"):
+                plan["submitted_risk"] = dict(row["risk"], submitted_at=now)
+            plan["risk"] = row.get("risk")
             plan.update(row)
             if row["state"] == "removed":
                 self.retire(plan, row["detail"], now)

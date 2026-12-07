@@ -10,6 +10,8 @@ from http.client import HTTPSConnection
 import json
 from uuid import uuid4
 
+from review_tools import ROLE_TOOLS
+
 
 _ROLES = {"team": ("Daily Analyst", "Weekly Analyst", "Strategy Reviewer"),
           "single": ("Single Analyst",)}
@@ -37,7 +39,8 @@ class ReviewTrace:
             raise ValueError("Invalid trace step")
         span = dict(object="trace.span", id="span_" + uuid4().hex[:24], trace_id=self.trace_id,
                     parent_id=None, started_at=_now(), error=None,
-                    span_data=dict(type="agent", name=name, handoffs=[], tools=[], output_type=None))
+                    span_data=dict(type="agent", name=name, handoffs=[],
+                                   tools=[ROLE_TOOLS[name][0]], output_type=None))
         try:
             # Keep token counts separate from the OpenAI trace payload.
             self._usage[span["id"]] = {}

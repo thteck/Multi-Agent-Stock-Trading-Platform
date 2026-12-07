@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--csv", help="Single ticker daily OHLC bars with ISO date in time, oldest first")
     parser.add_argument("--as-of", type=date.fromisoformat, action="append", help="UTC cutoff date, repeatable")
     parser.add_argument("--limit", type=int, choices=range(1, 21), default=4)
-    parser.add_argument("--paid", action="store_true", help="Up to four billable calls per case, bypassing cache")
+    parser.add_argument("--paid", action="store_true", help="Up to eight billable calls per case, bypassing cache")
     parser.add_argument("--rates", type=float, nargs=2, metavar=("INPUT", "OUTPUT"),
                         help="USD per million tokens for an uncached cost estimate")
     args = parser.parse_args()

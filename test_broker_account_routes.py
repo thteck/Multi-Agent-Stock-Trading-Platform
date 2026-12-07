@@ -126,6 +126,15 @@ class BrokerAccountRoutesTests(unittest.TestCase):
         self.assertIn('No complete stock round trips', body)
         self.assertNotIn('<svg class="journal-plot"', body)
 
+    def test_capacity_uses_current_positions_and_open_orders_on_older_journal_pages(self):
+        self.snapshot['orders'].append(dict(self.snapshot['orders'][0], symbol='BROKER-POSITION'))
+        with patch('alpaca_dashboard.load_snapshot', return_value=self.snapshot), \
+                patch('alpaca_dashboard.load_history', return_value=self.history):
+            body = self.get('/history?fill_token=older')
+        self.assertIn('id="risk-capacity"', body)
+        self.assertIn('Unoccupied portfolio slots · 3 of 5', body)
+        self.load_orders.assert_not_called()
+
     def test_journal_and_charts_summarise_completed_broker_trades(self):
         # A profitable partial entry, a loss and a flat trade close in the same month.
         events = [('AAA', 'buy', '1', '99.00'), ('AAA', 'buy', '2', '102.00'),

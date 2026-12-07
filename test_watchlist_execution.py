@@ -106,6 +106,11 @@ class WatchlistExecutionTests(unittest.TestCase):
         rows = self.select(plans)
         self.assertEqual([r["state"] for r in rows], ["deferred", "selected", "deferred"])
         self.assertAlmostEqual(rows[1]["gap_pct"], .9 / 101.8 * 100)
+        selected = rows[1]["risk"]
+        self.assertEqual((selected["qty"], selected["remaining_trades"], selected["remaining_trades_after"]),
+                         (98, 1, 0))
+        self.assertEqual(rows[2]["risk"]["qty"], 0)
+        self.assertEqual(rows[2]["risk"]["remaining_trades"], 0)
         self.submit.assert_not_called()
         self.assertEqual(self.executor.decisions, [])
 
@@ -130,7 +135,10 @@ class WatchlistExecutionTests(unittest.TestCase):
                 plan["quote"], dict(plan["quote"], price=102.01)]):
             self.assertEqual(self.executor.select([plan], shadow=False)[0]["state"], "removed")
         self.fetch.side_effect = [self.snapshot, dict(self.snapshot, positions=[dict(symbol="TEST", qty="1")])]
-        self.assertEqual(self.select([plan], shadow=False)[0]["state"], "skipped")
+        decision, = self.select([plan], shadow=False)
+        self.assertEqual(decision["state"], "skipped")
+        self.assertEqual(decision["risk"]["code"], "duplicate_symbol")
+        self.assertEqual(decision["risk"]["qty"], 0)
         self.submit.assert_not_called()
 
     def test_price_recheck_that_changes_the_tie_winner_requires_a_new_ranking(self):
@@ -201,11 +209,16 @@ class WatchlistExecutionTests(unittest.TestCase):
 
     def test_bracket_uses_existing_risk_limits_without_database(self):
         with patch("sqlite3.connect", side_effect=AssertionError("Database used")):
-            self.assertEqual(self.paper([self.candidate])[0]["state"], "submitted")
+            row, = self.paper([self.candidate])
+            self.assertEqual(row["state"], "submitted")
         payload = self.submit.call_args.args[1]
         self.assertEqual((payload["qty"], payload["limit_price"], payload["time_in_force"]), ("96", "103.33", "gtc"))
         self.assertEqual(payload["stop_loss"], {"stop_price": "100.00"})
         self.assertEqual(payload["take_profit"], {"limit_price": "109.99"})
+        self.assertEqual(str(row["risk"]["qty"]), payload["qty"])
+        self.assertEqual(Decimal(row["risk"]["notional"]), Decimal("9919.68"))
+        self.assertEqual(Decimal(row["risk"]["stop_risk"]), Decimal("319.68"))
+        self.assertEqual((row["risk"]["remaining_trades"], row["risk"]["remaining_trades_after"]), (5, 4))
 
     def test_restart_recovers_closed_order_without_resubmission(self):
         self.lookup.return_value = dict(self.order, status="canceled")
@@ -274,6 +287,8 @@ class WatchlistExecutionTests(unittest.TestCase):
         rows = self.paper(candidates)
         self.assertEqual([o["symbol"] for o in accepted.values()], ["NEAR"])
         self.assertEqual(rows[1]["state"], "deferred")
+        self.assertEqual(rows[1]["risk"]["remaining_trades"], 0)
+        self.assertEqual(rows[1]["risk"]["code"], "pass_limit")
 
     def test_new_manual_exposure_can_consume_the_remaining_slots_before_next_post(self):
         initial = dict(self.snapshot, positions=[dict(symbol="LEGN", qty="1")])

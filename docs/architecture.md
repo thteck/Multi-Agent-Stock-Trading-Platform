@@ -9,6 +9,8 @@ flowchart LR
  Collector --> Weekly[Weekly Analyst]
  Daily -->|daily plans| Executor[Trade Selector]
  Weekly -->|weekly plans| Executor
+ Executor -->|entry, stop and reconciled account| Risk[Risk Agent]
+ Risk -->|whole shares and available slots| Executor
  Executor -->|atomic write| Lists[Local watchlists and removals]
  Lists --> Dashboard
  Executor -->|optional decision metadata| Langfuse

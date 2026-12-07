@@ -3,6 +3,8 @@ import json
 import os
 from urllib.request import Request, urlopen
 
+from agents import REPORT_TOOLS
+
 
 def choose_report(question):
     model = os.getenv("DR1_LOCAL_MODEL")
@@ -17,7 +19,7 @@ def choose_report(question):
     try:
         with urlopen(request, timeout=5) as response:
             intent = json.loads(response.read(16384))["message"]["content"].strip()
-        if intent in ("exposure", "performance"):
+        if intent in REPORT_TOOLS:
             return intent, "local model report selection"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass

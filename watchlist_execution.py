@@ -7,9 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 import alpaca
 import alpaca_execution as broker
-from execution import MAX_POSITIONS, TERMINAL, decimal, identifier, occupied_symbols, order_payload
+from execution import TERMINAL, decimal, identifier, order_plan
 from market_scan import SCAN_INTERVAL, screen_limits
 from monitor import fetch_quote
+from risk_agent import RiskAgent, occupied_symbols
 from signal_selection import RULES, market_selection, session_date
 from weekly import DAY, STRATEGY, monday
 
@@ -235,7 +236,7 @@ class PaperExecutor:
             decisions, ranked = [], []
             for c in candidates:
                 symbol, frame, bar = c["symbol"], c["frame"], c["bar"]
-                row = dict(symbol=symbol, frame=frame, bar=bar, price=None, gap_pct=None,
+                row = dict(symbol=symbol, frame=frame, bar=bar, price=None, gap_pct=None, risk=None,
                            state="deferred", detail="Waiting for the monitor to complete screening.",
                            **{k: str(c["evidence"][k]) for k in ("entry", "stop", "target")})
                 decisions.append(row)
@@ -293,19 +294,19 @@ class PaperExecutor:
             symbol = row["symbol"]
             if row["state"] == "removed":
                 continue
-            if symbol in chosen:
-                row["detail"] = "A higher-ranked plan was chosen for this ticker."
-                continue
-            if self._orders_left is not None and self._orders_left <= (len(chosen) if shadow else 0):
-                row["detail"] = "One-pass submission limit reached."
-                continue
+            orders_left = self._orders_left
+            if shadow and orders_left is not None:
+                orders_left -= len(chosen)
             missing = _unreported_buys(acknowledged, snapshot)
-            occupied = occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing])
-            if symbol in occupied:
-                row.update(state="skipped", detail="Ticker already has a position or working order.")
-                continue
-            if len(occupied) >= MAX_POSITIONS:
-                row["detail"] = "All five trade slots are occupied."
+            risk = RiskAgent(account, snapshot["positions"], snapshot["orders"],
+                             unreported=missing, orders_left=orders_left)
+            if symbol in chosen or symbol in risk.occupied or not risk.trade_capacity():
+                assessment = risk.size_position(symbol, row["entry"], row["stop"])
+                row.update(risk=assessment, detail=assessment["reason"])
+                if symbol in chosen:
+                    row["detail"] = "A higher-ranked plan was chosen for this ticker."
+                elif assessment["code"] == "duplicate_symbol":
+                    row["state"] = "skipped"
                 continue
             info = broker.asset(keys, symbol.replace("-", "."))
             if (not info or info.get("status") != "active" or info.get("tradable") is not True
@@ -350,14 +351,14 @@ class PaperExecutor:
                             deferred["detail"] = "Entry prices moved. Waiting for a fresh ranking."
                     return
             missing = _unreported_buys(acknowledged, snapshot)
-            if symbol in occupied_symbols(snapshot["positions"], [*snapshot["orders"], *missing]):
-                row.update(state="skipped", detail="Ticker already has a position or working order.")
-                continue
-            payload, reason = order_payload(candidate["evidence"], symbol, cid, account,
-                                            snapshot["positions"], snapshot["orders"], broker_entry=True,
-                                            unreported=missing, daily=row["frame"] == "daily")
+            payload, reason, assessment = order_plan(candidate["evidence"], symbol, cid, account,
+                                                      snapshot["positions"], snapshot["orders"], broker_entry=True,
+                                                      unreported=missing, daily=row["frame"] == "daily",
+                                                      orders_left=orders_left)
+            row["risk"] = assessment
             if payload is None:
-                row.update(state="skipped" if reason.startswith("Skipped") else "deferred", detail=reason)
+                skipped = reason.startswith("Skipped") or (assessment and assessment["code"] == "duplicate_symbol")
+                row.update(state="skipped" if skipped else "deferred", detail=reason)
                 continue
             if shadow:
                 acknowledged[cid] = dict(payload, filled_qty="0")

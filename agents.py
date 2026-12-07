@@ -3,17 +3,25 @@ from paper import replay
 from signal_selection import configured_selection
 
 
+def performance_report(ledger):
+    count = len(ledger["history"])
+    if not count:
+        return "No closed trades in this window."
+    return f"{count} closed {'trade' if count == 1 else 'trades'}. Win rate {ledger['win_rate_pct']:.1f}% before costs."
+
+
+def exposure_report(ledger):
+    return f'{ledger["open_count"]} open positions. Unrealised P&L {ledger["unrealised"]} USD.'
+
+
+REPORT_TOOLS = {"performance": performance_report, "exposure": exposure_report}
+
+
 def analyse(ledger, question):
-    """Allowlisted intents produce reports exclusively from the replay result."""
-    if question == "performance":
-        count = len(ledger["history"])
-        rate = ledger["win_rate_pct"]
-        if not count:
-            return "No closed trades in this window."
-        return f"{count} closed {'trade' if count == 1 else 'trades'}. Win rate {rate:.1f}% before costs."
-    if question == "exposure":
-        return f'{ledger["open_count"]} open positions. Unrealised P&L {ledger["unrealised"]} USD.'
-    raise ValueError("Unsupported analysis request")
+    """Dispatch a replay intent to one of the analysis agent's read-only tools."""
+    if not isinstance(question, str) or question not in REPORT_TOOLS:
+        raise ValueError("Unsupported analysis request")
+    return REPORT_TOOLS[question](ledger)
 
 
 def run(rows, question, start_at=None, *, symbol=None, selection=None):

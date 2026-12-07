@@ -314,7 +314,17 @@ def _scan_market(db, once, pool):
         time.sleep(60 if any(r[5] for r in results) else .25)
 
 
+def _daily_scan(daily, now, symbol, eligible, selection, floor, setup_only):
+    """Daily Analyst tool for the latest completed session."""
+    if not eligible or selection.version != WEEKLY_STRATEGY:
+        return "clear", daily[-1][0] if daily else None, None, []
+    quiet, bar, observed, matches = scan_sessions(daily, now, floor, symbol=symbol, selection=RULES)
+    state, bar, evidence = latest_event(quiet, bar, observed, matches, setup_only=setup_only)
+    return state, bar, evidence, observed
+
+
 def _weekly_scan(daily, now, symbol, eligible, selection, floor, setup_only):
+    """Weekly Analyst tool for confirmations on completed weeks."""
     weeks = completed_weeks(daily, now)
     weekly, matches = selection.scan(price_rows(weeks), symbol)
     matches = [s for s in matches if Decimal(s["close"]) >= floor]
@@ -332,6 +342,9 @@ def _weekly_scan(daily, now, symbol, eligible, selection, floor, setup_only):
     for row in observed:
         row.update(plans.get(row["time"], {}))
     return state, bar, evidence, observed
+
+
+_ANALYST_SCANS = {"daily": _daily_scan, "weekly": _weekly_scan}
 
 
 def _inspect(row, selection, frames, setup_only):
@@ -355,15 +368,8 @@ def _inspect(row, selection, frames, setup_only):
     results = {}
     for frame in frames:
         try:
-            if frame == "daily":
-                if not eligible or selection.version != WEEKLY_STRATEGY:
-                    results[frame] = ("clear", daily[-1][0] if daily else None, None, [], quote, False)
-                    continue
-                quiet, bar, observed, matches = scan_sessions(daily, now, floor, symbol=symbol, selection=RULES)
-                state, bar, evidence = latest_event(quiet, bar, observed, matches, setup_only=True)
-            else:
-                state, bar, evidence, observed = _weekly_scan(
-                    daily, now, symbol, eligible, selection, floor, setup_only)
+            state, bar, evidence, observed = _ANALYST_SCANS[frame](
+                daily, now, symbol, eligible, selection, floor, setup_only)
             if evidence:
                 signal = json.loads(evidence)
                 completed = [b for b in daily if b[0] <= bar][-20:]

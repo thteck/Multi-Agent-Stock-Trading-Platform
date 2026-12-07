@@ -1,4 +1,4 @@
-"""Two rule-based analysts and one account-wide trade selector."""
+"""Schedule the daily and weekly analysts, trade selection and portfolio risk checks."""
 from concurrent.futures import ThreadPoolExecutor
 import time
 
@@ -90,7 +90,7 @@ class SelectorMonitor(WatchlistMonitor):
                 report("selector_unavailable", error=type(exc).__name__)
                 status = "Selection incomplete. Check broker and price feed availability."
                 for plan in self.lists.active.values():
-                    plan.update(state="deferred", detail=status, price=None, gap_pct=None)
+                    plan.update(state="deferred", detail=status, price=None, gap_pct=None, risk=None)
         snapshot = self.lists.snapshot(self.mode, status, time.time())
         # Commit removal IDs before any optional telemetry request.
         write_snapshot(snapshot)

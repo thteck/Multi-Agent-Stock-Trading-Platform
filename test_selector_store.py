@@ -58,6 +58,19 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(self.lists.removed["daily", "ABC", 100]["removed_at"], 203)
         self.assertEqual(self.lists.active["weekly", "ABC"], weekly)
 
+    def test_only_submitted_sizing_survives_a_restart_as_history(self):
+        proposal = dict(qty=10, notional="1000.00", stop_risk="50.00", remaining_trades=3,
+                        remaining_trades_after=2)
+        for frame, state in (("weekly", "selected"), ("daily", "submitted")):
+            self.lists.apply([dict(symbol="ABC", frame=frame, bar=100, state=state,
+                                   detail="Eligible", risk=proposal)], 201)
+        restored = store.Watchlists(self.lists.snapshot("paper", "Ready", 202))
+        self.assertIsNone(restored.active["weekly", "ABC"]["risk"])
+        self.assertNotIn("submitted_risk", restored.active["weekly", "ABC"])
+        daily = restored.active["daily", "ABC"]
+        self.assertIsNone(daily["risk"])
+        self.assertEqual(daily["submitted_risk"], dict(proposal, submitted_at=201))
+
     def test_replaced_confirmation_cannot_receive_an_old_decision(self):
         self.observe("daily", 101)
         self.assertIn(("daily", "ABC", 100), self.lists.removed)
