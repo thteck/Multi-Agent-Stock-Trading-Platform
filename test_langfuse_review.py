@@ -87,6 +87,12 @@ class LangfuseReviewTests(unittest.TestCase):
                             self.assertEqual(attrs["gen_ai.usage.output_tokens"], {"intValue": "5"})
                     self.assertEqual(sequence, ["Request evidence tool", expected[name], "Generate review answer"])
                     self.assertIn("Validate answer schema", [c["name"] for c in children])
+                    request = next(c for c in children if c["name"] == "Request evidence tool")
+                    tool = next(c for c in children if c["name"] == expected[name])
+                    output = json.loads(attributes(request)["langfuse.observation.output"]["stringValue"])
+                    call, = output["tool_calls"]
+                    self.assertEqual((call["id"], call["function"]["name"]), (tool["spanId"], expected[name]))
+                self.assertEqual(sum("langfuse.observation.output" in attributes(s) for s in spans), len(expected))
         self.assertEqual((self.connect.call_count, self.model.call_count), (2, 8))
 
     def test_redacted_single_agent_error_survives_openai_export_failure(self):
@@ -117,6 +123,7 @@ class LangfuseReviewTests(unittest.TestCase):
         spans = self.spans()
         self.assertFalse(any(attributes(s)["langfuse.observation.type"]["stringValue"] == "tool"
                              for s in spans))
+        self.assertFalse(any("langfuse.observation.output" in attributes(s) for s in spans))
         failed = {s["name"] for s in spans if s["status"]["code"] == 2}
         self.assertEqual(failed, {"DR1 strategy review", "Daily Analyst", "Validate tool request"})
 

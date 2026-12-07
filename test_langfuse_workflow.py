@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,39 @@ CONFIG = ("https://example.invalid", "test-public", "test-secret")
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_caller_output_counts_each_started_tool_once(self):
+        together = Barrier(2)
+
+        @tracing.observe("lookup")
+        def lookup(value):
+            together.wait(timeout=3)
+            return value
+
+        with patch.object(tracing, "_send", return_value={"langfuse_status": "accepted"}) as send:
+            with tracing.workflow("scan", config=CONFIG):
+                with tracing.observe("analyst", "agent"):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        results = list(pool.map(tracing.with_context(lookup), ("PRIVATE", "PRIVATE")))
+                        self.assertEqual(results, ["PRIVATE", "PRIVATE"])
+                with self.assertRaises(ValueError), tracing.observe("outer_tool"):
+                    with tracing.observe("failed_tool"):
+                        raise ValueError("PRIVATE")
+                with tracing.observe("skipped", "event"):
+                    pass
+
+        spans = send.call_args.args[-1]
+        self.assertNotIn("PRIVATE", repr(spans))
+        called = []
+        for span in spans:
+            for attr in span["attributes"]:
+                if attr["key"] == "langfuse.observation.output":
+                    for call in json.loads(attr["value"]["stringValue"])["tool_calls"]:
+                        self.assertEqual(call["type"], "function")
+                        called.append((span["spanId"], call["id"], call["function"]["name"]))
+        tools = [s for s in spans if s["name"] in ("lookup", "outer_tool", "failed_tool")]
+        self.assertEqual(len(tools), 4)
+        self.assertCountEqual(called, [(s["parentSpanId"], s["spanId"], s["name"]) for s in tools])
+
     def test_parallel_workers_keep_their_parent_and_independent_workflows_restore_it(self):
         def invoke(name):
             with tracing.observe(name, "agent"):

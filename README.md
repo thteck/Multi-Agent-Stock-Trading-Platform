@@ -40,6 +40,8 @@ Open **View selector trace on Langfuse** to inspect a selection pass. Expand **T
 
 In Langfuse, **DR1 market scan** groups parallel daily and weekly analyst work for one batch of stocks. A confirmed plan's **Publish plan to Trade Selector** event carries the same opaque plan reference used in later selection passes. Scan traces export in the background. Dashboard replay traces show the analysts, paper simulator, report planner and report tool when each runs. The account trade capacity view records the Risk Agent’s slot check.
 
+In new traces, **Total Tool Calls** and **Top 20 Called Tools** count each invocation, including repeated calls and calls that fail during execution. The step that invokes a tool records its name and execution span ID. In an AI review, the generation that requested the tool records the call after validation. Tool arguments are redacted. Earlier traces retain their original counts.
+
 After an uncached AI review, select **View trace on Langfuse** in the review panel. For a custom host, look up the displayed trace ID in your project. Paid evaluations print `langfuse_trace_id`. Cached reviews keep their original links. Offline previews do not generate traces.
 
 Expand an agent in a review trace to see the model request for evidence, the validated tool call, the model’s answer and local validation in execution order. The Strategy Reviewer also records the handoff from the analysts. Each generation carries its own available token counts. Failed steps show a generic error. Prompts, tool arguments and results, tickers, prices, balances, credentials and exception text stay out of the trace. The exporter sends metadata using [Langfuse’s OpenTelemetry endpoint](https://langfuse.com/integrations/native/opentelemetry).

@@ -152,23 +152,24 @@ def _request(key, model, instructions, data, fields, role):
         body["reasoning"] = {"effort": "none"}
     usage = {"input_tokens": 0, "output_tokens": 0}
 
-    def model_turn(name, output_type):
-        with observe(name, "generation", model=model) as observation:
-            response = _post(key, body)
-            for field in usage:
-                count = response["usage"][field]
-                if type(count) is not int or count < 0:
-                    raise InvalidReview()
-                observation[field] = count
-                usage[field] += count
-            return response, _output_item(response, output_type)
+    def model_turn(output_type, observation):
+        response = _post(key, body)
+        for field in usage:
+            count = response["usage"][field]
+            if type(count) is not int or count < 0:
+                raise InvalidReview()
+            observation[field] = count
+            usage[field] += count
+        return response, _output_item(response, output_type)
 
     try:
-        lookup, call = model_turn("Request evidence tool", "function_call")
-        output = call_tool(role, call, data)
+        with observe("Request evidence tool", "generation", model=model) as request:
+            lookup, call = model_turn("function_call", request)
+        output = call_tool(role, call, data, caller_id=request.get("span_id"))
         body.update(input=[*history, *lookup["output"], output], tool_choice="none",
                     text={"format": dict(type="json_schema", name="review", strict=True, schema=schema)})
-        _, message = model_turn("Generate review answer", "message")
+        with observe("Generate review answer", "generation", model=model) as answer:
+            _, message = model_turn("message", answer)
         with observe("Decode model answer", "chain"):
             content, = message["content"]
             if content["type"] != "output_text":

@@ -20,14 +20,14 @@ def tool_schema(role):
                 parameters=dict(type="object", properties={}, required=[], additionalProperties=False))
 
 
-def call_tool(role, call, source):
+def call_tool(role, call, source, *, caller_id=None):
     """Return only this role's local evidence after validating its tool request."""
     name, _, keys = ROLE_TOOLS[role]
     with observe("Validate tool request", "chain"):
         if (call["name"] != name or not isinstance(call["call_id"], str)
                 or not call["call_id"] or json.loads(call["arguments"]) != {}):
             raise ValueError("Invalid evidence tool call")
-    with observe(name, "tool"):
+    with observe(name, "tool", caller_id=caller_id):
         scoped = {key: source[key] for key in keys}
         return dict(type="function_call_output", call_id=call["call_id"],
                     output=json.dumps(scoped, allow_nan=False, separators=(",", ":")))

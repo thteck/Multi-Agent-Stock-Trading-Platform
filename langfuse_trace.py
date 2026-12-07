@@ -3,6 +3,7 @@
 https://langfuse.com/integrations/native/opentelemetry
 """
 from base64 import b64encode
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from contextvars import ContextVar, copy_context
 from http.client import HTTPSConnection
@@ -33,9 +34,10 @@ class _Trace:
         self.id = trace_id or uuid4().hex
         self.offset = time_ns() - perf_counter_ns()
         self.spans = []
+        self.tool_calls = defaultdict(list)
         self.lock = Lock()
 
-    def start(self, name, kind, parent=None):
+    def start(self, name, kind, parent=None, caller_id=None):
         span = dict(traceId=self.id, spanId=uuid4().hex[-16:], name=name, kind=1,
                     startTimeUnixNano=str(self.offset + perf_counter_ns()),
                     attributes=[_attr("langfuse.trace.name", self.name),
@@ -44,15 +46,32 @@ class _Trace:
             span["parentSpanId"] = parent
         with self.lock:
             self.spans.append(span)
+            if kind == "tool":
+                call_id = span["spanId"]
+                span["attributes"].append(_attr("gen_ai.tool.call.id", call_id))
+                self.tool_calls[caller_id or parent].append({
+                    "id": call_id, "type": "function",
+                    "function": {"name": name, "arguments": "{}"},
+                })
         return span
 
     def end(self, span, failed):
         span["endTimeUnixNano"] = str(self.offset + perf_counter_ns())
         span["status"] = {"code": 2, "message": "Step failed."} if failed else {"code": 1}
 
+    def export_spans(self):
+        # Langfuse indexes calls from caller output. A requesting generation can
+        # already have ended when its validated tool begins execution.
+        for span in self.spans:
+            calls = self.tool_calls.pop(span["spanId"], None)
+            if calls:
+                output = json.dumps({"tool_calls": calls}, separators=(",", ":"))
+                span["attributes"].append(_attr("langfuse.observation.output", output))
+        return self.spans
+
 
 @contextmanager
-def observe(name, kind="tool", *, model=None, plan_id=None, reason=None):
+def observe(name, kind="tool", *, model=None, plan_id=None, reason=None, caller_id=None):
     """Observe actual execution. Labels and outcomes come from application code."""
     current = _current.get()
     fields = {}
@@ -60,7 +79,8 @@ def observe(name, kind="tool", *, model=None, plan_id=None, reason=None):
         yield fields
         return
     trace, parent = current
-    span = trace.start(name, kind, parent)
+    span = trace.start(name, kind, parent, caller_id)
+    fields["span_id"] = span["spanId"]
     token = _current.set((trace, span["spanId"]))
     try:
         yield fields
@@ -131,10 +151,11 @@ def workflow(name, *, config=_configured, scope="dr1.workflow", trace_id=None, b
         trace.end(root, failed)
         if failed or len(trace.spans) > 1:
             try:
+                spans = trace.export_spans()
                 if background:
-                    _background.submit(config, scope, trace.spans)
+                    _background.submit(config, scope, spans)
                 else:
-                    delivery.update(_deliver(config, scope, trace.spans))
+                    delivery.update(_deliver(config, scope, spans))
             except Exception:
                 delivery["langfuse_status"] = "unavailable"
 
