@@ -133,6 +133,34 @@ class SignalDashboardTests(unittest.TestCase):
                       "Trace reference", "Planned loss", "0.648%", "$103.33"):
             self.assertNotIn(extra, panel)
 
+    def test_cloud_membership_on_reader_and_explicit_cloud_view(self):
+        with (patch("watchlist_dashboard.read_selector_watchlists",
+                    return_value={"daily": ["PARR"], "weekly": ["BKNG", "PARR"]}) as read,
+              patch("watchlist_dashboard.chart_data") as chart):
+            reader = scanner_page()
+            self.plans()
+            publisher = scanner_page(frame="cloud")
+        for page in (reader, publisher):
+            self.assertIn("<h2>DR1 Daily</h2><ul><li>PARR</li></ul>", page)
+            self.assertIn("<h2>DR1 Weekly</h2><ul><li>BKNG</li><li>PARR</li></ul>", page)
+            self.assertIn('href="/?frame=legacy"', page)
+            self.assertNotIn('data-selector-summary=', page)
+        self.assertNotIn('Local selector decisions', reader)
+        self.assertIn('Local selector decisions', publisher)
+        self.assertEqual(read.call_count, 2)
+        self.load_watchlist.assert_not_called()
+        chart.assert_not_called()
+
+    def test_cloud_view_distinguishes_unpublished_empty_and_unavailable(self):
+        with patch("watchlist_dashboard.read_selector_watchlists",
+                   side_effect=[{"daily": []}, AlpacaError("offline")]):
+            page = scanner_page()
+            self.assertIn("<h2>DR1 Weekly</h2><p>Awaiting first sync.", page)
+            self.assertIn("<h2>DR1 Daily</h2><p>No tickers in this watchlist.", page)
+            unavailable = scanner_page()
+            self.assertIn("Cloud watchlists unavailable. offline", unavailable)
+            self.assertNotIn("No tickers in this watchlist", unavailable)
+
     def test_empty_selector_and_separate_alpaca_watchlist(self):
         self.plans()["plans"] = []
         self.assertIn("No active plans", scanner_page())
@@ -181,10 +209,10 @@ class SignalDashboardTests(unittest.TestCase):
               patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence, None)) as chart):
             for requested, expected in ((None, "BKNG"), ("MSFT", "MSFT"), ("ABSENT", "BKNG")):
                 with self.subTest(requested=requested):
-                    page = scanner_page(requested)
+                    page = scanner_page(requested, "legacy")
                     self.assertIn('data-symbol="BKNG"', page)
                     self.assertIn('data-symbol="MSFT"', page)
-                    self.assertIn(f'href="/?signal={expected}" aria-current="true"', page)
+                    self.assertIn(f'href="/?signal={expected}&amp;frame=legacy" aria-current="true"', page)
                     self.assertIn(f"<h2>{expected}</h2>", page)
                     self.assert_workspace(page, expected, "candles")
                     self.assertIn("LP 101.00", page)
@@ -200,7 +228,7 @@ class SignalDashboardTests(unittest.TestCase):
         with (patch("sqlite3.connect", side_effect=AssertionError("No saved screen needed")),
               patch("market_scan.screen_limits", side_effect=AssertionError("Membership is not a new entry")),
               patch("watchlist_dashboard.chart_data", return_value=(cheap_bars, None, None))):
-            page = scanner_page("CHEAP")
+            page = scanner_page("CHEAP", "legacy")
         self.assertIn('data-symbol="CHEAP"', page)
         self.assertIn('data-symbol="OLD"', page)
         self.assertIn("No confirmed setup in the current chart window", page)
@@ -213,7 +241,7 @@ class SignalDashboardTests(unittest.TestCase):
                 watchlist_dashboard._watchlist.cache_clear()
                 self.load_watchlist.return_value = dict(symbols=[], exists=exists)
                 with patch("watchlist_dashboard.chart_data") as chart:
-                    page = scanner_page("AAPL")
+                    page = scanner_page("AAPL", "legacy")
                 self.assertIn(message, page)
                 self.assertNotIn("monitor.py", page)
                 self.assertNotIn('data-symbol="AAPL"', page)
@@ -225,10 +253,10 @@ class SignalDashboardTests(unittest.TestCase):
                                           AlpacaError("offline <retry>")]
         with (patch("watchlist_dashboard.time.monotonic", return_value=30),
               patch("watchlist_dashboard.chart_data", return_value=(self.bars, self.evidence, None))):
-            self.assertIn('data-symbol="BKNG"', scanner_page())
+            self.assertIn('data-symbol="BKNG"', scanner_page(frame="legacy"))
         with (patch("watchlist_dashboard.time.monotonic", return_value=60),
               patch("watchlist_dashboard.chart_data") as chart):
-            page = scanner_page()
+            page = scanner_page(frame="legacy")
         self.assertIn("Watchlist unavailable", page)
         self.assertIn("offline &lt;retry&gt;", page)
         self.assertNotIn('data-symbol="BKNG"', page)
@@ -238,8 +266,8 @@ class SignalDashboardTests(unittest.TestCase):
     def test_chart_outage_keeps_the_selected_broker_member(self):
         self.load_watchlist.return_value = dict(symbols=["MSFT"], exists=True)
         with patch("watchlist_dashboard.chart_data", side_effect=OSError("offline")):
-            page = scanner_page("MSFT")
-        self.assertIn('href="/?signal=MSFT" aria-current="true"', page)
+            page = scanner_page("MSFT", "legacy")
+        self.assertIn('href="/?signal=MSFT&amp;frame=legacy" aria-current="true"', page)
         self.assert_workspace(page, "MSFT", "unavailable")
         self.assertIn("remains in the DR1 watchlist", page)
 
@@ -247,13 +275,13 @@ class SignalDashboardTests(unittest.TestCase):
         self.load_watchlist.return_value = dict(symbols=["AAPL", "BKNG", "MSFT"], exists=True)
         self.entry_orders.return_value = {"AAPL": {"status": "accepted"}, "BKNG": {"status": "filled"}}
         with patch("watchlist_dashboard.chart_data", return_value=(self.bars, None, None)):
-            page = scanner_page()
+            page = scanner_page(frame="legacy")
             self.assertIn("2 of 3 tickers", page)
             for status in ("Latest DR1 buy · Accepted", "Latest DR1 buy · Filled", "No DR1 buy order"):
                 self.assertIn(status, page)
             self.assertNotIn("monitoring", page.lower())
             self.entry_orders.side_effect = AlpacaError("offline")
-            page = scanner_page()
+            page = scanner_page(frame="legacy")
         self.assertIn("Order status unavailable", page)
         self.assertNotIn("No DR1 buy order", page)
         self.assertIn('data-symbol="AAPL"', page)

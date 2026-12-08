@@ -41,7 +41,7 @@ class MarketQuoteTests(unittest.TestCase):
               patch("watchlist_dashboard.alpaca.credentials", return_value=("key", "secret")),
               patch("watchlist_dashboard._watchlist", return_value=dict(symbols=[], exists=True)),
               patch("dashboard._feed_quote") as quote):
-            page = scanner_page()
+            page = scanner_page(frame="legacy")
         self.assertIn("Alpaca DR1 list is empty", page)
         self.assertNotIn('data-quote-symbol=', page)
         quote.assert_not_called()

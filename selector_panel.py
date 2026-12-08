@@ -125,7 +125,8 @@ def selector_page(snapshot, selected, frame):
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     return f'''{snapshot_note(snapshot)}
-        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a>
+        <div class="market-toolbar"><p>Local analyst watchlists · <a href="/?frame=cloud">Synced Alpaca watchlists</a>
+        · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a>
         · <a href="/history#risk-capacity">Account trade capacity</a></p>
         <a href="/review-demo">Explore the strategy review with fictional prices</a></div>
         <div class="signal-workspace"><section class="signal-list"><h2>Watchlists</h2>

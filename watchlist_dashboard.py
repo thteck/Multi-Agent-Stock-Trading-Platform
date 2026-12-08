@@ -1,4 +1,4 @@
-"""Read-only daily and weekly plan snapshots and the separate Alpaca DR1 list."""
+"""Read-only local selector decisions and Alpaca watchlists."""
 import html
 import json
 import time
@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 import alpaca
 from langfuse_trace import call_tool, observe, workflow
-from alpaca_watchlist import load_watchlist
+from alpaca_watchlist import SELECTOR_WATCHLISTS, load_watchlist, read_selector_watchlists
 from market_scan import continuous_tail, read_url, latest_event
 from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
@@ -102,6 +102,8 @@ def scanner_page(selected=None, frame="all"):
         snapshot = read_snapshot()
     except (OSError, ValueError):
         snapshot = None
+    if frame == "cloud" or (not snapshot and frame != "legacy"):
+        return layout("Market signals", _cloud_page(snapshot))
     selection = market_selection()
     if snapshot and frame != "legacy":
         if frame not in ("all", "daily", "weekly"):
@@ -111,6 +113,30 @@ def scanner_page(selected=None, frame="all"):
         body = _legacy_page(selected, selection, snapshot)
     return layout("Market signals", selection_notice(selection) + body +
                   f'''{quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
+
+
+def _cloud_page(snapshot):
+    links = ['<a href="/?frame=legacy">Read-only Alpaca DR1 list</a>']
+    if snapshot:
+        links.insert(0, '<a href="/">Local selector decisions</a>')
+    try:
+        lists = read_selector_watchlists()
+    except alpaca.AlpacaError as exc:
+        content = f'<p role="status">Cloud watchlists unavailable. {html.escape(str(exc))}</p>'
+    else:
+        cards = []
+        for frame, name in SELECTOR_WATCHLISTS.items():
+            if frame not in lists:
+                members = '<p>Awaiting first sync.</p>'
+            elif not lists[frame]:
+                members = '<p>No tickers in this watchlist.</p>'
+            else:
+                members = '<ul>' + ''.join(f'<li>{html.escape(symbol)}</li>'
+                                           for symbol in sorted(lists[frame])) + '</ul>'
+            cards.append(f'<section><h2>{name}</h2>{members}</section>')
+        content = '<div class="grid">' + ''.join(cards) + '</div>'
+    return (f'<p>Alpaca paper watchlists · Refreshes every minute</p><nav>{" · ".join(links)}</nav>'
+            f'{content}<script>setTimeout(() => location.reload(), 60000);</script>')
 
 
 def _legacy_page(selected, selection, snapshot):
@@ -136,9 +162,7 @@ def _legacy_page(selected, selection, snapshot):
     rows = []
     for symbol in symbols:
         active = ' aria-current="true"' if symbol == selected else ''
-        args = dict(signal=symbol)
-        if snapshot:
-            args["frame"] = "legacy"
+        args = dict(signal=symbol, frame="legacy")
         query = html.escape(urlencode(args), quote=True)
         if order_error:
             status = "Order status unavailable"
@@ -167,7 +191,8 @@ def _legacy_page(selected, selection, snapshot):
             detail = f'<p role="status">Symbol is not in DR1. Showing {html.escape(selected)}.</p>' + detail
     mode = (snapshot_note(snapshot) + '<p><a href="/">Open daily and weekly watchlists</a></p>' if snapshot
             else '<p>Trade selector snapshot unavailable. Its current mode and decisions cannot be verified.</p>')
-    return f'''{mode}<p>Read-only Alpaca DR1 list. Membership cannot trigger an order.
+    return f'''{mode}<p><a href="/?frame=cloud">Synced Alpaca watchlists</a></p>
+    <p>Read-only Alpaca DR1 list. Membership cannot trigger an order.
     Only the trade selector in paper mode can submit new orders.</p>
     <div class="market-toolbar">{note}
     <a href="/review-demo">Explore the strategy review with fictional prices</a></div>

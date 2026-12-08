@@ -1,10 +1,15 @@
 from collections import OrderedDict
 from concurrent.futures import Future
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 import json
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
 import selector_summary as summaries
+from dashboard import Handler
+from selector_panel import decision_key
 
 
 class SelectorSummaryTests(unittest.TestCase):
@@ -52,10 +57,42 @@ class SelectorSummaryTests(unittest.TestCase):
         self.assertEqual(summaries.summary_status(self.plan), (summaries.fallback(self.plan), False))
         self.submit.assert_not_called()
 
+    def test_http_poll_uses_the_current_decision_and_same_origin(self):
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.enterContext(patch.object(Handler, "log_message"))
+        snapshot = dict(plans=[self.plan])
+        self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=snapshot))
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {"X-Selector-Decision": decision_key(self.plan),
+                   "Origin": f"http://127.0.0.1:{server.server_port}"}
+
+        def poll(headers):
+            conn.request("POST", "/selector-summary", headers=headers)
+            response = conn.getresponse()
+            return response.status, response.read()
+
+        self.assertEqual(poll(headers | {"Origin": "https://elsewhere.invalid"})[0], 403)
+        self.submit.assert_not_called()
+        status, body = poll(headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), dict(text=summaries.fallback(self.plan), pending=True))
+        future, _ = next(iter(summaries._cache.values()))
+        sentence = "The weekly plan is on hold because all five portfolio slots are in use."
+        future.set_result(sentence)
+        self.assertEqual(json.loads(poll(headers)[1]), dict(text=sentence, pending=False))
+        self.plan.update(state="submitted")
+        self.assertEqual(poll(headers)[0], 403)
+        self.submit.assert_called_once()
+
     def test_failed_or_invalid_generation_is_cached_temporarily(self):
         self.assertTrue(summaries.summary_status(self.plan)[1])
         fn, *args = self.submit.call_args.args
+        invented_mode = {"type": "output_text", "text": "The weekly decision was deferred in shadow mode."}
         for reply in (RuntimeError(), {"output": []},
+                      {"output": [{"type": "message", "content": [invented_mode]}]},
                       {"output": [{"type": "message", "content": [{"type": "output_text", "text": "<x>"}]}]}):
             with self.subTest(reply=reply), patch.object(summaries, "_post", side_effect=[reply]):
                 self.assertIsNone(fn(*args))

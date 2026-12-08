@@ -1,10 +1,11 @@
 # Alpaca paper connection
 
-**`python monitor.py` starts the trade selector in paper mode and can submit orders.** Only the selector has order-submission authority. Use `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper` to preview decisions without submitting. Either mode reads Alpaca paper data over HTTPS. The two analyst watchlists are local. Alpaca retains orders, positions and executions. Neither TWS nor an open Alpaca browser tab is required.
+**`python monitor.py` starts the trade selector in paper mode and can submit orders.** Only the selector has order-submission authority. Use `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper` to preview decisions without submitting. Either mode reads Alpaca paper data over HTTPS. The monitor saves full plans locally and syncs ticker membership to the paper account. Alpaca retains orders, positions and executions. Neither TWS nor an open Alpaca browser tab is required.
 
 | Page | Data shown |
 |---|---|
 | `/` | Local All, Daily and Weekly watchlists, plan charts, decisions, removal history and latest Yahoo quotes |
+| `/?frame=cloud` | Shared DR1 Daily and DR1 Weekly ticker membership from the paper account |
 | `/?frame=legacy` | Read-only Alpaca DR1 membership and latest DR1 buy status per ticker |
 | `/trades` | Alias for the combined Orders & trades page |
 | `/orders` | Account balances, current positions and all broker orders, including pending buys, partial or complete fills and held bracket legs, with links to older pages |
@@ -39,7 +40,7 @@ The analysts use Yahoo price history and a Nasdaq fundamentals screen, with a Ya
 
 The Daily Analyst and Weekly Analyst each maintain one local list. **All** groups plans by ticker and charts the chosen plan when one wins. Use a timeframe tab to inspect either plan separately. Each card shows its decision, reason, entry, stop, target and available quote. A snapshot older than three minutes triggers a warning. The quote used for a decision can differ from the latest displayed price. Check `/orders` for actual order status and fills.
 
-The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard shows it if the local snapshot is unavailable. The monitor never creates it or synchronizes either analyst’s list to Alpaca.
+The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard opens the shared Daily and Weekly lists when the local snapshot is unavailable. Both computers can publish using the same paper account. Market-wide scans update individual members of the two dedicated lists. A failed price lookup preserves cloud membership for the affected ticker.
 
 Selection uses DR1 rules without paid model calls. Langfuse records the analyst scans, selector checks, Risk Agent sizing and paper broker calls that actually run in each traced pass. Match a decision to its watchlist card using the opaque plan reference. Tickers, quote values and broker account data stay out of these traces. The optional OpenAI review describes a separate local simulation. [Langfuse setup](../README.md#langfuse-traces)
 

@@ -75,8 +75,9 @@ def fallback(plan):
 def _generate(key, model, frame, decision, reason):
     body = dict(model=model, store=False, max_output_tokens=256,
                 instructions="Summarize this saved selector decision in one plain-English sentence of at most "
-                             "25 words. Include the timeframe, decision and reason. Preserve shadow versus "
-                             "paper submission. Use only the facts given. Omit advice, predictions and markup.",
+                             "25 words. Explain the timeframe, decision and reason using only the supplied "
+                             "facts. Mention an order or execution mode only if the input explicitly names it. "
+                             "Omit advice, predictions and markup.",
                 input=json.dumps(dict(timeframe=frame, decision=decision, reason=reason)))
     if model.startswith("gpt-6-luna"):
         body["reasoning"] = {"effort": "none"}
@@ -86,6 +87,9 @@ def _generate(key, model, frame, decision, reason):
         if part["type"] != "output_text":
             return None
         text = " ".join(part["text"].split())
+        facts = (decision + " " + reason).lower()
+        if any(term in text.lower() and term not in facts for term in ("shadow", "paper", "live trading")):
+            return None
         if text and len(text) <= 200 and len(text.split()) <= 30 and not any(c in text for c in "<>"):
             return text
     except (RuntimeError, ValueError, TypeError, KeyError, AttributeError):

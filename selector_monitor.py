@@ -3,19 +3,22 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 
 from alpaca import AlpacaError
-from alpaca_watchlist import load_watchlist
+from alpaca_watchlist import load_watchlist, publish_selector_watchlists
 from langfuse_trace import call_tool, observe, with_context, workflow
 from market_scan import inspect_frames, SCAN_WORKERS
 from review_config import langfuse_settings
-from selector_store import Watchlists, read_snapshot, write_snapshot
+from selector_store import PATH, Watchlists, read_snapshot, write_snapshot
 from signal_selection import market_selection
 from watchlist_execution import PaperExecutor
 from watchlist_monitor import WatchlistMonitor, monitor_lock, report
 from weekly import STRATEGY
 
 
+SYNC_DISABLED = PATH.with_name("publish-watchlists.disabled")
+
+
 class SelectorMonitor(WatchlistMonitor):
-    """Reuse discovery and scan scheduling, never sync memberships to Alpaca."""
+    """Run local discovery and optionally publish completed analyst lists."""
 
     def __init__(self, mode, watchlist_only, max_new_orders):
         if mode not in ("shadow", "paper"):
@@ -26,6 +29,8 @@ class SelectorMonitor(WatchlistMonitor):
         self.lists = Watchlists(read_snapshot())
         self.recorded_removals = set(self.lists.removed)
         self.unavailable = set()
+        self.checked_for_sync = {"daily": set(), "weekly": set()}
+        self.screened_out_for_sync = set()
 
     def refresh_watchlist(self, now):
         if not self.watchlist_only:
@@ -48,6 +53,10 @@ class SelectorMonitor(WatchlistMonitor):
         if now >= self.next_screen:
             with workflow("DR1 market screen", config=langfuse_settings(), scope="dr1.scan", background=True):
                 super().refresh_screen(now)
+            if self.screen_ready:
+                self.screened_out_for_sync = self.fundamentals.keys() - self.eligible
+                for checked in self.checked_for_sync.values():
+                    checked.intersection_update(self.eligible)
 
     def observe(self, symbol, frames, selection, now):
         self.checked[symbol] = (now, selection.version)
@@ -60,6 +69,12 @@ class SelectorMonitor(WatchlistMonitor):
                 with observe(frame.title() + " Analyst", "agent"):
                     call_tool("update_" + frame + "_watchlist", self.lists.observe, symbol, frame, result, now)
                     plan = self.lists.active.get((frame, symbol))
+                    checked = self.checked_for_sync[frame]
+                    if (result[0] in ("match", "clear", "below_price") and result[1]
+                            and (not plan or result[1] >= plan["bar"])):
+                        checked.add(symbol)
+                    else:
+                        checked.discard(symbol)
                     if result[0] == "match" and plan and plan["bar"] == result[1]:
                         with observe("Publish plan to Trade Selector", "event", plan_id=plan["plan_id"]):
                             pass
@@ -70,12 +85,31 @@ class SelectorMonitor(WatchlistMonitor):
         self.next_execution = now + 60
         with workflow("DR1 trade selector · " + self.mode, config=langfuse_settings(),
                       scope="dr1.selector", independent=True) as delivery:
-            snapshot = self._select_and_save(now, allow_entries)
+            snapshot, ready_to_sync = self._select_and_save(now, allow_entries)
         if delivery:
             snapshot.update(delivery)
             write_snapshot(snapshot)
+        if (ready_to_sync and not self.watchlist_only and (any(self.checked_for_sync.values())
+                or (not self.eligible and self.screened_out_for_sync))):
+            self.publish_completed_scan(snapshot)
         report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=snapshot["status"],
                submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))
+
+    def publish_completed_scan(self, snapshot):
+        if not SYNC_DISABLED.is_file():
+            try:
+                scope = {frame: checked | self.screened_out_for_sync
+                         for frame, checked in self.checked_for_sync.items()}
+                publish_selector_watchlists(snapshot, checked_symbols=scope)
+            except AlpacaError as exc:
+                self.failures.add("watchlist_sync")
+                report("watchlist_sync_failed", detail=str(exc))
+                return  # Leave this pass pending for the next selector check.
+            report("watchlists_synced", plans=len(snapshot["plans"]))
+        self.failures.discard("watchlist_sync")
+        self.screened_out_for_sync.clear()
+        for checked in self.checked_for_sync.values():
+            checked.clear()
 
     def _select_and_save(self, now, allow_entries):
         remaining = self.eligible - self.checked.keys()
@@ -99,6 +133,8 @@ class SelectorMonitor(WatchlistMonitor):
             checked = plan["checked"] if ready and symbol in self.eligible else 0
             candidates.append(dict(plan, market_cap=cap, last_price=price, checked=checked,
                                    screened_at=self.screened_at or 0))
+        # A completed analyst observation can be mirrored while the initial
+        # market-wide ranking still waits for other tickers.
         if candidates:
             try:
                 with observe("Trade Selector", "agent"):
@@ -113,6 +149,7 @@ class SelectorMonitor(WatchlistMonitor):
                                 pass
                 self.failures.discard("selector")
             except Exception as exc:
+                ready = False
                 self.failures.add("selector")
                 report("selector_unavailable", error=type(exc).__name__)
                 status = "Selection incomplete. Check broker and price feed availability."
@@ -127,7 +164,7 @@ class SelectorMonitor(WatchlistMonitor):
         self.recorded_removals = set(self.lists.removed)
         # Commit removal IDs before any optional telemetry request.
         write_snapshot(snapshot)
-        return snapshot
+        return snapshot, ready
 
 
 def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None):
@@ -156,3 +193,16 @@ def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None)
                 time.sleep(60)
             elif not once:
                 time.sleep(.25)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Configure Alpaca watchlist publishing for this local checkout.")
+    parser.add_argument("action", choices=("sync-on", "sync-off"))
+    if parser.parse_args().action == "sync-on":
+        SYNC_DISABLED.unlink(missing_ok=True)
+        print("Alpaca watchlist sync enabled for market-wide scans.")
+    else:
+        SYNC_DISABLED.parent.mkdir(parents=True, exist_ok=True)
+        SYNC_DISABLED.touch()
+        print("Alpaca watchlist publishing disabled.")

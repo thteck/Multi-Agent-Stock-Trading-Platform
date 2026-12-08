@@ -91,7 +91,11 @@ If Nasdaq fundamentals are unavailable, the worker requests Yahoo quotes for sup
 
 [Market signals](http://127.0.0.1:8765/) shows **All**, **Daily** and **Weekly**. All shows a ticker once and keeps both plans separate. Select a ticker to see its saved confirmation chart, decision and reason. The quote at decision may differ from the latest displayed regular-session quote. Check the mode and update time. The page refreshes every minute and warns when a snapshot is over three minutes old.
 
-The monitor writes both lists, decisions and 30 days of removals to `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. This file contains symbols, prices and chart evidence. On restart, active plans need a fresh scan. A removed confirmation cannot return when the price retreats. The [original Alpaca DR1 list](http://127.0.0.1:8765/?frame=legacy) is read-only and is shown when no selector snapshot exists.
+The monitor writes both lists, decisions and 30 days of removals to `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. This file contains symbols, prices and chart evidence. On restart, active plans need a fresh scan. A removed confirmation cannot return when the price retreats. The [original Alpaca DR1 list](http://127.0.0.1:8765/?frame=legacy) is available separately.
+
+**Sharing watchlists between computers.** Each market-wide monitor automatically updates the **DR1 Daily** and **DR1 Weekly** watchlists in its configured Alpaca paper account. Use the same paper account on both computers and open [Cloud watchlists](http://127.0.0.1:8765/?frame=cloud) to see their shared ticker membership. The dashboard opens this view automatically on a machine without a selector snapshot. Prices, charts and decision summaries use each computer's local snapshot.
+
+Run `python monitor.py --selector shadow` on a computer used only to scan and publish. Both computers may publish. Use at most one paper-order worker for the account. The scanners reconcile individual tickers so an update for one symbol preserves the other computer's updates for different symbols. If they disagree about the same ticker and timeframe, the latest membership change at Alpaca takes effect.
 
 Run from the repository root with Python 3.11 or newer. The core uses the standard library.
 
@@ -129,7 +133,7 @@ The Risk Agent rounds the buy quantity down to whole shares. It caps planned los
 
 Pullbacks use a GTC buy limit. Breakouts use a GTC stop-limit capped at the trigger. Each request includes that plan’s original target and stop. Alpaca activates exits after the buy fills completely. See [paper execution](docs/alpaca.md#automatic-paper-execution).
 
-Stable client IDs distinguish daily and weekly confirmations and preserve compatibility with existing weekly orders. The worker checks Alpaca before submission. Both modes share a loopback lock on port 8766, released on exit. Run only one worker per account across computers. Existing broker orders can still fill while the worker is stopped or in shadow mode.
+Stable client IDs distinguish daily and weekly confirmations and preserve compatibility with existing weekly orders. The worker checks Alpaca before submission. Both modes share a loopback lock on port 8766, released on exit. Run only one paper-order worker per account across computers. Existing broker orders can still fill while the worker is stopped or in shadow mode.
 
 ## Previous IBKR connection
 
