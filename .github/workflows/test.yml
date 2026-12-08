@@ -31,3 +31,34 @@ jobs:
           path: dr1.zip
           if-no-files-found: error
           overwrite: true
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: build-${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dr1-${{ github.sha }}
+      - name: Publish versioned GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum dr1.zip > dr1.zip.sha256
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "DR1 $TAG" --notes "Tested application archive for commit $GITHUB_SHA."
+          fi
+          gh release upload "$TAG" dr1.zip dr1.zip.sha256 --clobber
+          gh release edit "$TAG" --draft=false
