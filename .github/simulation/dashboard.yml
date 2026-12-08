@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dashboard
+  template:
+    metadata:
+      labels:
+        app: dashboard
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: dashboard
+          image: dr1:simulation
+          imagePullPolicy: Never
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - from urllib.request import urlopen; urlopen("http://127.0.0.1:8765/review-demo", timeout=4).close()
+            timeoutSeconds: 5
+            periodSeconds: 5

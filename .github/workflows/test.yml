@@ -4,7 +4,8 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,6 +24,36 @@ jobs:
           python -m compileall -q .
           for script in *.js; do node --check "$script"; done
           python -m unittest -v
+      - name: Build dashboard container from the tested ZIP
+        run: |
+          unzip -q dr1.zip -d "$RUNNER_TEMP/image"
+          docker build -f .github/simulation/Dockerfile -t "dr1:$GITHUB_SHA" "$RUNNER_TEMP/image"
+      - name: Deploy to temporary Kubernetes cluster
+        run: |
+          kind create cluster --name dr1 --wait 120s
+          kind load docker-image "dr1:$GITHUB_SHA" --name dr1
+          kubectl set image --local -f .github/simulation/dashboard.yml dashboard="dr1:$GITHUB_SHA" -o yaml | kubectl apply -f -
+          kubectl rollout status deployment/dashboard --timeout=120s
+      - name: Check the demo and verify automatic recovery
+        run: |
+          check_demo() {
+            kubectl exec deployment/dashboard -- python -c 'from urllib.request import urlopen; body = urlopen("http://127.0.0.1:8765/review-demo", timeout=10).read(); assert b"This example uses fictional prices" in body'
+          }
+          check_demo
+          original=$(kubectl get pod -l app=dashboard -o jsonpath='{.items[0].metadata.name}')
+          kubectl delete pod "$original" --timeout=90s
+          kubectl rollout status deployment/dashboard --timeout=120s
+          check_demo
+          echo "Dashboard served the demo before and after Kubernetes replaced pod $original." >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect Kubernetes diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods -l app=dashboard
+          kubectl logs -l app=dashboard --tail=50
+      - name: Remove temporary cluster
+        if: always()
+        run: kind delete cluster --name dr1
       - name: Publish tested download
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
