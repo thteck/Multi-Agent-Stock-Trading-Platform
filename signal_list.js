@@ -7,6 +7,29 @@
   let saveTimer;
   let refreshTimer;
 
+  async function loadSummary() {
+    const paragraph = detail.querySelector("[data-selector-summary]");
+    if (!paragraph) return;
+    try {
+      while (paragraph.isConnected) {
+        const response = await fetch("/selector-summary", {
+          method: "POST",
+          headers: {"X-Selector-Decision": paragraph.dataset.selectorSummary},
+          cache: "no-store",
+        });
+        if (!response.ok || !paragraph.isConnected) return;
+        const result = await response.json();
+        if (!result.pending) {
+          paragraph.textContent = result.text;
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    } catch {
+      // The saved decision is already visible if the summary request fails.
+    }
+  }
+
   function listPosition() {
     const top = list.getBoundingClientRect().top;
     const first = rows.find(row => row.getBoundingClientRect().bottom > top);
@@ -45,6 +68,7 @@
   }
 
   restore(history.state?.tickerList);
+  loadSummary();
   scheduleRefresh();
   list.addEventListener("scroll", () => {
     clearTimeout(saveTimer);
@@ -78,6 +102,7 @@
       }
       // Keep the list and its focused link mounted while replacing the selected chart.
       detail.replaceChildren(...chart.childNodes);
+      loadSummary();
       const tabs = next.querySelector(".watchlist-tabs");
       if (tabs) document.querySelector(".watchlist-tabs").replaceWith(tabs);
       const status = next.querySelector(".selector-status");

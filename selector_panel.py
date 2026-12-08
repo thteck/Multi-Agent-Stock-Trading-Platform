@@ -1,11 +1,14 @@
 """Render the selector's saved decisions without rerunning the ranking."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from html import escape
+import json
 import re
 import time
 from urllib.parse import urlencode
 
+from selector_summary import fallback
 from signal_chart import session_date, signal_detail
 
 
@@ -55,65 +58,26 @@ def _priority(plan):
             plan["bar"], plan["symbol"], plan["frame"])
 
 
-def _risk_summary(plan):
-    risk = plan.get("risk") or plan.get("submitted_risk")
-    if not risk:
-        return ""
-    qty = risk["qty"]
-    share_label = "share" if qty == 1 else "shares"
-    after = ""
-    heading = "Risk Agent"
-    if "submitted_at" in risk:
-        when = datetime.fromtimestamp(risk["submitted_at"], timezone.utc).strftime("%d %b %Y %H:%M UTC")
-        heading = f"Risk Agent · Paper submission on {when}"
-    if plan["state"] in ("selected", "submitted") or "submitted_at" in risk:
-        label = "After shadow selection" if plan["state"] == "selected" else "After submission"
-        after = f' · {label} · {escape(str(risk["remaining_trades_after"]))}'
-    quota = (f'<br>Order allowance left in this pass · {escape(str(risk["orders_left"]))}'
-             if risk.get("orders_left") is not None else "")
-    return (f'<p><strong>{heading}</strong><br>Buy size at decision · {escape(str(qty))} {share_label} · '
-            f'{_amount(risk["notional"])} at entry<br>Planned loss at stop · {_amount(risk["stop_risk"])}<br>'
-            f'Entry slots at decision · {escape(str(risk["remaining_trades"]))}{after}{quota}</p>')
+def decision_key(plan):
+    # Quote refreshes leave the decision valid, while a changed reason or state invalidates it.
+    fields = [plan.get(k) for k in ("symbol", "frame", "bar", "state", "detail")]
+    return sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def _plan_card(plan, current, traced):
-    frame = plan["frame"]
-    chart_link = ('Chart shown' if plan is current else
-                  f'<a href="{_url(frame, plan["symbol"])}">Show {escape(frame)} chart</a>')
-    gap = plan.get("gap_pct")
-    distance = "" if gap is None else f' · {Decimal(str(gap)):.3f}% from entry'
-    reference = (f'<small>Trace reference {escape(plan["plan_id"])}</small>'
-                 if traced and plan.get("plan_id") else "")
-    return f'''<div class="selector-plan" data-state="{escape(plan["state"])}">
-        <h3>{escape(frame.title())} · {_state(plan)}</h3>
-        <small>{session_date(plan["bar"])} candle · {chart_link}</small>
-        <p>{escape(plan["detail"])}</p>
-        <p>Quote at decision · {_amount(plan.get("price"))}{distance}<br>
-        Entry {_amount(plan["entry"])} · Stop {_amount(plan["stop"])} · Target {_amount(plan["target"])}</p>
-        {_risk_summary(plan)}{reference}</div>'''
-
-
-def _detail(plan, plans, snapshot, simulation):
+def _detail(plan, plans):
     from dashboard import quote_panel
     symbol = plan["symbol"]
     try:
         chart = signal_detail(symbol, plan["bar"], plan["evidence"], plan=True)
     except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
         chart = '<section><p>Candle snapshot unavailable for this plan.</p></section>'
-    cards = ''.join(_plan_card(p, plan, snapshot.get("langfuse_trace_id")) for p in plans)
+    chart_links = ''.join(f' &middot; <a href="{_url(p["frame"], symbol)}">Show {escape(p["frame"])} chart</a>'
+                          for p in plans if p is not plan)
     return f'''<div class="signal-chart">{quote_panel([symbol])}
-        <p>{escape(plan["frame"].title())} analyst · Saved setup at confirmation.
-        <a href="/orders#orders">View actual Alpaca orders</a></p>{chart}</div>
-        <section class="selector-panel"><h2>{escape(symbol)} · Trade selector</h2>
-        {cards}
-        <details><summary>How plans are ranked</summary>
-        <p>The smallest absolute price gap as a percentage of entry wins among eligible plans.
-        Earlier confirmation breaks a tie. The selector picks at most one plan per ticker.
-        Positions and working buys share five slots.</p>
-        <p>A fresh quote more than 2% above entry removes that plan. Exactly 2% above or a price
-        below entry does not trigger removal. This rule leaves existing orders and positions alone.</p></details>
-        <details><summary>Separate simulation and OpenAI review</summary>{simulation(symbol)}</details>
-        </section>'''
+        <p>{escape(plan["frame"].title())} analyst &middot; Saved setup at confirmation.
+        <a href="/orders#orders">View actual Alpaca orders</a>{chart_links}</p>{chart}</div>
+        <section class="selector-panel"><h2>Decision summary</h2>
+        <p data-selector-summary="{decision_key(plan)}" aria-live="polite">{escape(fallback(plan))}</p></section>'''
 
 
 def _history(snapshot, frame):
@@ -130,7 +94,7 @@ def _history(snapshot, frame):
             f'<ul class="selector-removals">{"".join(items)}</ul></details></section>' if items else '')
 
 
-def selector_page(snapshot, selected, frame, simulation):
+def selector_page(snapshot, selected, frame):
     groups = {}
     for plan in sorted(snapshot["plans"], key=_priority):
         groups.setdefault(plan["symbol"], []).append(plan)
@@ -157,7 +121,7 @@ def selector_page(snapshot, selected, frame, simulation):
     detail = ('<section><h2>No active plans in this watchlist</h2>'
               '<p>New setups can appear after a daily or weekly candle closes.</p></section>')
     if selected:
-        detail = _detail(lists[frame][selected], groups[selected], snapshot, simulation)
+        detail = _detail(lists[frame][selected], groups[selected])
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     return f'''{snapshot_note(snapshot)}

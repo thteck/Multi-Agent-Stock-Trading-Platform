@@ -14,7 +14,7 @@ from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
 from signal_selection import market_selection
 from review_panel import render, script
-from selector_panel import selector_page, snapshot_note
+from selector_panel import decision_key, selector_page, snapshot_note
 from selector_store import read_snapshot
 from strategy_review import compare
 from weekly import completed_weeks, price_rows
@@ -80,6 +80,21 @@ def selected_chart(symbol, selection):
                 'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>'), render(None)
 
 
+def request_selector_summary(key):
+    from selector_summary import summary_status
+    if not key or len(key) != 64:
+        return None
+    try:
+        snapshot = read_snapshot()
+    except (OSError, ValueError):
+        return None
+    for plan in (snapshot or {}).get("plans", []):
+        if decision_key(plan) == key:
+            text, pending = summary_status(plan)
+            return dict(text=text, pending=pending)
+    return None
+
+
 def scanner_page(selected=None, frame="all"):
     # Local import keeps the existing layout/quote components reusable.
     from dashboard import layout, quote_script, selection_notice
@@ -91,13 +106,7 @@ def scanner_page(selected=None, frame="all"):
     if snapshot and frame != "legacy":
         if frame not in ("all", "daily", "weekly"):
             frame = "all"
-        def simulation(symbol):
-            try:
-                comparison = chart_data(symbol, int(time.time() // 900), selection.version)[2]
-            except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError):
-                comparison = None
-            return render(comparison, manual=True)
-        body = selector_page(snapshot, selected, frame, simulation)
+        body = selector_page(snapshot, selected, frame)
     else:
         body = _legacy_page(selected, selection, snapshot)
     return layout("Market signals", selection_notice(selection) + body +

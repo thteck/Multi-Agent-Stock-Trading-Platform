@@ -320,15 +320,19 @@ class Handler(BaseHTTPRequestHandler):
                 and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
 
     def do_POST(self):
-        if self.path != "/strategy-review":
+        if self.path not in ("/strategy-review", "/selector-summary"):
             self.send_error(404)
             return
         if (not self.local_page()
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]):
             self.send_error(403)
             return
-        from review_panel import request_review
-        result = request_review(self.headers.get("X-Strategy-Review"))
+        if self.path == "/selector-summary":
+            from watchlist_dashboard import request_selector_summary
+            result = request_selector_summary(self.headers.get("X-Selector-Decision"))
+        else:
+            from review_panel import request_review
+            result = request_review(self.headers.get("X-Strategy-Review"))
         if result is None:
             self.send_error(403)
             return

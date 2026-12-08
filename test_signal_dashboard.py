@@ -7,7 +7,6 @@ from unittest.mock import patch
 from alpaca import AlpacaError
 from dashboard import FIXTURE, scanner_page
 from dr1 import STRATEGY as DAILY
-from review_cases import demo
 from weekly import STRATEGY
 from market_scan import evaluate
 from signal_chart import signal_detail
@@ -83,18 +82,17 @@ class SignalDashboardTests(unittest.TestCase):
 
     def test_merged_watchlist_keeps_both_plans_and_charts_the_selected_one(self):
         self.plans()
-        with patch("watchlist_dashboard.chart_data", return_value=([], None, demo())):
+        with patch("watchlist_dashboard.chart_data") as chart:
             page = scanner_page()
         self.assertEqual(page.count('data-symbol="BKNG"'), 1)
         self.assertIn("Both · Would select", page)
         self.assertIn("Weekly candlesticks", page)
         self.assertNotIn("Daily candlesticks", page)
         self.assertIn("Show daily chart", page)
-        self.assertIn("Other plan chosen.", page)
-        self.assertIn("0.648% from entry", page)
+        chart.assert_not_called()
         self.assertIn("Shadow mode", page)
         self.assertIn("New paper orders are disabled", page)
-        self.assertIn('data-auto="0"', page)
+        self.assertNotIn("Other plan chosen.", page)
         self.assertIn("https://jp.cloud.langfuse.com/trace/" + "a" * 32, page)
         self.assertIn("Trace reference " + "f" * 16, page)
         self.assertNotIn('data-symbol="OLD"', page)
@@ -118,25 +116,22 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertNotIn("Price above threshold", weekly)
         self.assertIn("Showing BKNG.", weekly)
 
-    def test_risk_report_distinguishes_shadow_selection_and_past_submission(self):
+    def test_right_panel_shows_one_escaped_summary_for_the_charted_plan(self):
         snapshot = self.plans()
-        plan = snapshot["plans"][1]
-        size = dict(qty=12, notional="1239.96", stop_risk="39.96", remaining_trades=2,
-                    remaining_trades_after=1, orders_left=2)
-        plan["risk"] = size
-        with patch("watchlist_dashboard.chart_data", return_value=([], None, demo())):
+        weekly = snapshot["plans"][1]
+        weekly.update(state="deferred", detail="Waiting: five-symbol portfolio limit reached.",
+                      risk=dict(qty=0, notional="0.00", stop_risk="0.00", remaining_trades=0))
+        with patch("selector_panel.fallback", return_value="At capacity <five slots>.") as fallback:
             page = scanner_page("BKNG", "weekly")
-            self.assertIn("12 shares · $1239.96 at entry", page)
-            self.assertIn("Planned loss at stop · $39.96", page)
-            self.assertIn("Entry slots at decision · 2 · After shadow selection · 1", page)
-            self.assertIn("Order allowance left in this pass · 2", page)
 
-            snapshot["mode"] = "paper"
-            plan.update(state="skipped", risk=None, submitted_risk=dict(size, submitted_at=3600))
-            page = scanner_page("BKNG", "weekly")
-            self.assertIn("Paper submission on 01 Jan 1970 01:00 UTC", page)
-            self.assertIn("After submission · 1", page)
-            self.assertNotIn("After shadow selection", page)
+        fallback.assert_called_once_with(weekly)
+        panel = page.split('class="selector-panel"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Decision summary", panel)
+        self.assertEqual(panel.count("<p"), 1)
+        self.assertIn("At capacity &lt;five slots&gt;.", panel)
+        for extra in ("<details", "Show daily chart", "Entry slots", "Other plan chosen.",
+                      "Trace reference", "Planned loss", "0.648%", "$103.33"):
+            self.assertNotIn(extra, panel)
 
     def test_empty_selector_and_separate_alpaca_watchlist(self):
         self.plans()["plans"] = []
