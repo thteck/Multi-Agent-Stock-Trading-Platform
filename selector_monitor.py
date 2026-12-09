@@ -158,6 +158,8 @@ class SelectorMonitor(WatchlistMonitor):
         snapshot = self.lists.snapshot(self.mode, status, time.time())
         for key in self.lists.removed.keys() - self.recorded_removals:
             removed = self.lists.removed[key]
+            # A fresh selector quote can retire a plan between analyst scans.
+            self.checked_for_sync[removed["frame"]].add(removed["symbol"])
             with observe(removed["frame"].title() + " · removed", "event",
                          plan_id=removed["plan_id"], reason=removed["detail"]):
                 pass

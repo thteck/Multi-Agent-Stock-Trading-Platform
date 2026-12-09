@@ -20,6 +20,8 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.write = self.enterContext(patch("selector_monitor.write_snapshot"))
         self.enterContext(patch("selector_monitor.langfuse_settings", return_value=None))
         self.select = self.enterContext(patch("selector_monitor.PaperExecutor.select", return_value=[]))
+        self.publish = self.enterContext(patch("selector_monitor.publish_selector_watchlists"))
+        self.enterContext(patch("selector_monitor.SYNC_DISABLED")).is_file.return_value = False
 
     def monitor(self):
         return SelectorMonitor("shadow", False, None)
@@ -37,6 +39,39 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.select.assert_called_once()
         self.assertEqual(self.select.call_args.kwargs, dict(shadow=False, allow_entries=True))
         self.assertEqual(len(self.select.call_args.args[0]), 24)
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.kwargs["checked_symbols"], {"daily": symbols, "weekly": symbols})
+
+    def test_sync_retries_checked_frames_while_unavailable_frames_stay_untouched(self):
+        worker = self.monitor()
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"AAPL", "MSFT"}
+        worker.observe("AAPL", {"daily": ("clear", 100, None, [], None, False),
+                               "weekly": ("unavailable", None, None, [], None, False)}, self.selection, 100)
+        self.publish.side_effect = [AlpacaError("offline"), None]
+        worker.check_execution(100, force=True)
+        self.assertIn("watchlist_sync", worker.failures)
+        worker.check_execution(160, force=True)
+        self.assertNotIn("watchlist_sync", worker.failures)
+        worker.check_execution(220, force=True)
+        self.assertEqual(self.publish.call_count, 2)
+        for call in self.publish.call_args_list:
+            self.assertEqual(call.kwargs["checked_symbols"], {"daily": {"AAPL"}, "weekly": set()})
+
+    def test_selector_removal_between_scans_updates_only_its_timeframe(self):
+        worker = self.monitor()
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"AAPL"}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        worker.observe("AAPL", {"weekly": ("match", 100, raw, [], None, False)}, self.selection, 100)
+        worker.check_execution(100, force=True)
+        self.publish.reset_mock()
+        self.select.return_value = [dict(frame="weekly", symbol="AAPL", bar=100, state="removed",
+                                         detail="Price is more than 2% above this entry.")]
+        worker.check_execution(160, force=True)
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.args[0]["plans"], [])
+        self.assertEqual(self.publish.call_args.kwargs["checked_symbols"], {"daily": set(), "weekly": {"AAPL"}})
 
     def test_watchlist_only_is_read_only_and_membership_failure_blocks_entries(self):
         monitor = SelectorMonitor("shadow", True, None)

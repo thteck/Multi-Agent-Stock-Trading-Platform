@@ -42,6 +42,8 @@ The Daily Analyst and Weekly Analyst each maintain one local list. **All** group
 
 The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard opens the shared Daily and Weekly lists when the local snapshot is unavailable. Both computers can publish using the same paper account. Market-wide scans update individual members of the two dedicated lists. A failed price lookup preserves cloud membership for the affected ticker.
 
+On each computer, open [Cloud watchlists](http://127.0.0.1:8765/?frame=cloud) to see the shared tickers. Run `python monitor.py --selector shadow` for scanning and watchlist publishing without order submission. Completed scan batches sync at the next selector check (normally once a minute). A one-pass run flushes the last batch before exiting. Failed requests are retried on the next check. The monitor logs `watchlists_synced` on success. To pause or resume publishing for one checkout, run `python -m selector_monitor sync-off` or `python -m selector_monitor sync-on`.
+
 Selection uses DR1 rules without paid model calls. Langfuse records the analyst scans, selector checks, Risk Agent sizing and paper broker calls that actually run in each traced pass. Match a decision to its watchlist card using the opaque plan reference. Tickers, quote values and broker account data stay out of these traces. The optional OpenAI review describes a separate local simulation. [Langfuse setup](../README.md#langfuse-traces)
 
 ## Automatic paper execution
@@ -64,7 +66,7 @@ Client order IDs distinguish the account, ticker, confirmation date and timefram
 
 `python monitor.py --once --watchlist-only` limits discovery and order eligibility to the existing Alpaca DR1 symbols for one pass. It can place paper orders. Add `--max-new-orders 4` to cap that paper pass at four or use `--selector shadow` without an order cap to preview it. A failed screen or unavailable required membership pauses new entries. Alpaca can still fill existing orders after the worker stops or switches to shadow mode.
 
-Both modes share a loopback lock on port 8766. Stop the worker before starting another pass or switching modes. The lock is released on exit and cannot coordinate other computers. Run only one worker per Alpaca account.
+Both modes share a loopback lock on port 8766. Stop the local worker before starting another pass or switching modes. Both computers can publish watchlists. Run at most one paper-order worker per account and use `--selector shadow` on other scanning computers.
 
 Run `python -m unittest -v` for mocked execution tests. Tests never place broker orders. Actual submission occurs only for a qualifying setup while the enabled worker is running.
 

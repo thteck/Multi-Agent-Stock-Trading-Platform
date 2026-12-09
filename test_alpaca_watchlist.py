@@ -154,8 +154,8 @@ class WatchlistTests(unittest.TestCase):
 class SelectorWatchlistTests(unittest.TestCase):
     def setUp(self):
         self.names = watchlists.SELECTOR_WATCHLISTS
-        self.daily = dict(name="DR1 Daily", id="day", assets=[])
-        self.weekly = dict(name="DR1 Weekly", id="week", assets=[])
+        self.daily = dict(name="DR1 Daily", id="aaaaaaaa-1111-2222-3333-444444444444", assets=[])
+        self.weekly = dict(name="DR1 Weekly", id="bbbbbbbb-1111-2222-3333-444444444444", assets=[])
         self.plans = dict(plans=[dict(frame="weekly", symbol="BRK-B"),
                                  dict(frame="weekly", symbol="BRK.B"),
                                  dict(frame="daily", symbol="AAPL")])
@@ -166,84 +166,80 @@ class SelectorWatchlistTests(unittest.TestCase):
             self.assertEqual(watchlists.read_selector_watchlists(KEYS), {"weekly": []})
         self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET"])
 
-    def test_create_and_replace_reconcile_additions_removals_and_class_shares(self):
+    def test_sync_preserves_the_other_scanners_edits_and_is_idempotent(self):
+        scope = {"daily": {"AAPL"}, "weekly": {"BRK-B", "OLD"}}
         daily = dict(self.daily, assets=[dict(symbol="AAPL")])
-        weekly = dict(self.weekly, assets=[dict(symbol="BRK.B")])
+        weekly = dict(self.weekly, assets=[dict(symbol="BRK.B"), dict(symbol="OTHER")])
+        # The second scanner adds OTHER after our initial GET, before our first write.
         with patch.object(watchlists, "_request", side_effect=[
-                watchlists._RequestError("missing", 404),
-                dict(self.weekly, assets=[dict(symbol="OLD")]), daily, weekly,
-                daily, weekly]) as request:
-            watchlists.publish_selector_watchlists(self.plans, KEYS)
-            watchlists.publish_selector_watchlists(self.plans, KEYS)
+                watchlists._RequestError("missing", 404), dict(self.weekly, assets=[dict(symbol="OLD")]),
+                self.daily, daily, dict(weekly, assets=weekly["assets"] + [dict(symbol="OLD")]),
+                weekly, daily, weekly]) as request:
+            watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=scope)
+            watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=scope)
         self.assertEqual([c.args[0] for c in request.call_args_list],
-                         ["GET", "GET", "POST", "PUT", "GET", "GET"])
-        self.assertEqual(request.call_args_list[2].args[1:], ("/v2/watchlists", KEYS,
-                                                              dict(name=self.names["daily"], symbols=["AAPL"])))
-        self.assertEqual(request.call_args_list[3].args[3], dict(name=self.names["weekly"], symbols=["BRK.B"]))
+                         ["GET", "GET", "POST", "POST", "POST", "DELETE", "GET", "GET"])
+        self.assertEqual(request.call_args_list[2].args[3], {"name": "DR1 Daily", "symbols": []})
+        self.assertEqual(request.call_args_list[3].args[3], {"symbol": "AAPL"})
+        self.assertEqual(request.call_args_list[4].args[3], {"symbol": "BRK.B"})
+        self.assertEqual(request.call_args_list[5].args[1], f'/v2/watchlists/{self.weekly["id"]}/OLD')
 
-    def test_empty_complete_snapshot_clears_lists_and_reconciles_timeout(self):
+    def test_empty_plans_remove_only_checked_timeframes_and_reconcile_timeout(self):
+        daily = dict(self.daily, assets=[dict(symbol="AAPL"), dict(symbol="OTHER")])
+        weekly = dict(self.weekly, assets=[dict(symbol="AAPL")])
         with patch.object(watchlists, "_request", side_effect=[
-                dict(self.daily, assets=[dict(symbol="AAPL")]), self.weekly,
-                watchlists._RequestError("timeout"), self.daily]) as request:
-            watchlists.publish_selector_watchlists({"plans": []}, KEYS)
-        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET", "PUT", "GET"])
-        self.assertEqual(request.call_args_list[2].args[3], dict(name="DR1 Daily", symbols=[]))
+                daily, weekly, watchlists._RequestError("timeout"),
+                dict(self.daily, assets=[dict(symbol="OTHER")])]) as request:
+            watchlists.publish_selector_watchlists({"plans": []}, KEYS,
+                                                  checked_symbols={"daily": {"AAPL"}, "weekly": set()})
+        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET", "DELETE", "GET"])
+        self.assertEqual(request.call_args_list[2].args[1], f'/v2/watchlists/{self.daily["id"]}/AAPL')
 
-    def test_second_list_failure_resumes_without_rewriting_first(self):
+    def test_failed_second_list_resumes_from_cloud_membership(self):
         daily = dict(self.daily, assets=[dict(symbol="AAPL")])
         weekly = dict(self.weekly, assets=[dict(symbol="BRK.B")])
+        scope = dict(daily=["AAPL"], weekly=["BRK.B"])
         with patch.object(watchlists, "_request", side_effect=[
                 self.daily, self.weekly, daily, watchlists._RequestError("timeout"), self.weekly,
                 daily, self.weekly, weekly]) as request:
             with self.assertRaisesRegex(AlpacaError, "timeout"):
-                watchlists.publish_selector_watchlists(self.plans, KEYS)
-            watchlists.publish_selector_watchlists(self.plans, KEYS)
-        updates = [call.args[3]["name"] for call in request.call_args_list if call.args[0] == "PUT"]
-        self.assertEqual(updates, ["DR1 Daily", "DR1 Weekly", "DR1 Weekly"])
+                watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=scope)
+            watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=scope)
+        updates = [call.args[3]["symbol"] for call in request.call_args_list if call.args[0] == "POST"]
+        self.assertEqual(updates, ["AAPL", "BRK.B", "BRK.B"])
 
-    def test_unavailable_stocks_keep_membership_only_in_previous_frames(self):
-        daily = dict(self.daily, assets=[dict(symbol="BRK.B"), dict(symbol="OLD")])
-        weekly = dict(self.weekly, assets=[dict(symbol="MSFT"), dict(symbol="OLD")])
-        updated_daily = dict(self.daily, assets=[dict(symbol="BRK.B"), dict(symbol="AAPL")])
-        updated_weekly = dict(self.weekly, assets=[dict(symbol="MSFT")])
-        with patch.object(watchlists, "_request", side_effect=[
-                daily, weekly, updated_daily, updated_weekly]) as request:
-            watchlists.publish_selector_watchlists(dict(plans=[dict(frame="daily", symbol="AAPL")]),
-                                                  KEYS, unavailable=["brk-b", "MSFT", "XYZ"])
-        self.assertEqual([call.args[3]["symbols"] for call in request.call_args_list[2:]],
-                         [["AAPL", "BRK.B"], ["MSFT"]])
-        for invalid in ("AAPL", None, ["/orders"]):
-            with self.subTest(invalid=invalid), patch.object(watchlists, "_request") as request:
-                with self.assertRaises(AlpacaError):
-                    watchlists.publish_selector_watchlists(self.plans, KEYS, unavailable=invalid)
-                request.assert_not_called()
-
-    def test_broken_read_and_invalid_input_never_replace_a_list(self):
+    def test_broken_read_or_invalid_input_never_changes_a_list(self):
+        scope = {"daily": {"AAPL"}, "weekly": set()}
         with patch.object(watchlists, "_request", side_effect=[self.daily, {}]) as request:
             with self.assertRaises(AlpacaError):
-                watchlists.publish_selector_watchlists(self.plans, KEYS)
+                watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=scope)
             self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET"])
         for snapshot in (None, {}, {"plans": None}, {"plans": [dict(frame="monthly", symbol="AAPL")]},
                          {"plans": [dict(frame="daily", symbol="/orders")]}):
             with self.subTest(snapshot=snapshot), patch.object(watchlists, "_request") as request:
                 with self.assertRaises(AlpacaError):
-                    watchlists.publish_selector_watchlists(snapshot, KEYS)
+                    watchlists.publish_selector_watchlists(snapshot, KEYS, checked_symbols=scope)
+                request.assert_not_called()
+        for invalid in ({}, {"daily": set()}, {"daily": "AAPL", "weekly": []},
+                        {"daily": [], "weekly": ["/orders"]}):
+            with self.subTest(invalid=invalid), patch.object(watchlists, "_request") as request:
+                with self.assertRaises(AlpacaError):
+                    watchlists.publish_selector_watchlists(self.plans, KEYS, checked_symbols=invalid)
                 request.assert_not_called()
 
-    def test_replace_transport_only_accepts_matching_managed_names(self):
-        path = "/v2/watchlists:by_name?name=DR1+Daily"
-        payload = dict(name="DR1 Daily", symbols=["AAPL"])
+    def test_transport_permits_member_removal_and_rejects_whole_list_mutation(self):
+        list_path = f'/v2/watchlists/{self.weekly["id"]}'
         opener = MagicMock()
-        opener.open.return_value.__enter__.return_value = BytesIO(json.dumps(self.daily).encode())
+        opener.open.return_value.__enter__.return_value = BytesIO(json.dumps(self.weekly).encode())
         with patch.object(watchlists, "build_opener", return_value=opener):
-            watchlists._request("PUT", path, KEYS, payload)
+            watchlists._request("DELETE", list_path + "/BRK.B", KEYS)
         request = opener.open.call_args.args[0]
-        self.assertEqual(request.full_url, "https://paper-api.alpaca.markets" + path)
-        self.assertEqual(request.method, "PUT")
-        self.assertEqual(json.loads(request.data), payload)
-        for path, name in ((watchlists._BY_NAME, "DR1 Daily"), (path, "DR1 Weekly"), (path, "DR1")):
-            with self.subTest(path=path, name=name), self.assertRaises(AlpacaError):
-                watchlists._request("PUT", path, KEYS, dict(payload, name=name))
+        self.assertEqual(request.full_url, "https://paper-api.alpaca.markets" + list_path + "/BRK.B")
+        self.assertEqual(request.method, "DELETE")
+        for method, path, payload in (("DELETE", list_path, None), ("DELETE", "/v2/orders", None),
+                                     ("PUT", watchlists._PATHS["DR1 Weekly"], {"symbols": []})):
+            with self.subTest(method=method, path=path), self.assertRaises(AlpacaError):
+                watchlists._request(method, path, KEYS, payload)
 
 
 if __name__ == "__main__":
