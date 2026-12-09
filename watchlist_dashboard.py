@@ -102,27 +102,32 @@ def scanner_page(selected=None, frame="all"):
         snapshot = read_snapshot()
     except (OSError, ValueError):
         snapshot = None
-    if frame == "cloud" or (not snapshot and frame != "legacy"):
-        return layout("Market signals", _cloud_page(snapshot))
     selection = market_selection()
-    if snapshot and frame != "legacy":
-        if frame not in ("all", "daily", "weekly"):
-            frame = "all"
-        body = selector_page(snapshot, selected, frame)
-    else:
+    if frame == "legacy":
         body = _legacy_page(selected, selection, snapshot)
+    else:
+        warning = ""
+        try:
+            memberships = read_selector_watchlists()
+        except alpaca.AlpacaError as exc:
+            warning = f"Cloud watchlists unavailable. {exc}"
+            if frame == "cloud" or not (snapshot and snapshot["plans"]):
+                return layout("Market signals", _cloud_page({}, warning))
+            memberships = {name: [p["symbol"] for p in snapshot["plans"] if p["frame"] == name]
+                           for name in SELECTOR_WATCHLISTS}
+        if frame == "cloud":
+            return layout("Market signals", _cloud_page(memberships))
+        if frame not in ("daily", "weekly"):
+            frame = "all"
+        body = selector_page(snapshot, selected, frame, memberships, warning)
     return layout("Market signals", selection_notice(selection) + body +
                   f'''{quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
 
 
-def _cloud_page(snapshot):
-    links = ['<a href="/?frame=legacy">Read-only Alpaca DR1 list</a>']
-    if snapshot:
-        links.insert(0, '<a href="/">Local selector decisions</a>')
-    try:
-        lists = read_selector_watchlists()
-    except alpaca.AlpacaError as exc:
-        content = f'<p role="status">Cloud watchlists unavailable. {html.escape(str(exc))}</p>'
+def _cloud_page(lists, warning=""):
+    links = ['<a href="/">Market signals</a>', '<a href="/?frame=legacy">Read-only Alpaca DR1 list</a>']
+    if warning:
+        content = f'<p role="status">{html.escape(warning)}</p>'
     else:
         cards = []
         for frame, name in SELECTOR_WATCHLISTS.items():

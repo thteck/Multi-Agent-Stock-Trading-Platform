@@ -4,7 +4,7 @@
 
 | Page | Data shown |
 |---|---|
-| `/` | Local All, Daily and Weekly watchlists, plan charts, decisions, removal history and latest Yahoo quotes |
+| `/` | Shared Alpaca tickers under All, Daily and Weekly, with charts and decisions for plans scanned on this computer |
 | `/?frame=cloud` | Shared DR1 Daily and DR1 Weekly ticker membership from the paper account |
 | `/?frame=legacy` | Read-only Alpaca DR1 membership and latest DR1 buy status per ticker |
 | `/trades` | Alias for the combined Orders & trades page |
@@ -38,11 +38,11 @@ The analysts use Yahoo price history and a Nasdaq fundamentals screen, with a Ya
 
 ## DR1 watchlist and orders
 
-The Daily Analyst and Weekly Analyst each maintain one local list. **All** groups plans by ticker and charts the chosen plan when one wins. Use a timeframe tab to inspect either plan separately. Each card shows its decision, reason, entry, stop, target and available quote. A snapshot older than three minutes triggers a warning. The quote used for a decision can differ from the latest displayed price. Check `/orders` for actual order status and fills.
+After either analyst confirms a setup, the scanner publishes the ticker at the end of that scan batch. In the same Alpaca **Paper Trading** account, select **DR1 Daily** or **DR1 Weekly** under Watchlists. Each dashboard reads these names when Market signals opens and on its minute refresh. **All** combines the two lists. A ticker confirmed elsewhere appears immediately on the next read, even when this computer has an empty or older local snapshot. A market-wide scanner also reads these lists at startup and prioritizes those tickers for local evaluation.
 
-The monitor atomically saves active plans and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. The original Alpaca DR1 list is read-only. The dashboard opens the shared Daily and Weekly lists when the local snapshot is unavailable. Both computers can publish using the same paper account. Market-wide scans update individual members of the two dedicated lists. A failed price lookup preserves cloud membership for the affected ticker.
+The monitor saves plan evidence, decisions and 30 days of removals in `selector.json` under `%LOCALAPPDATA%/dr1/<project-id>/` or `~/.cache/dr1/<project-id>/`. The dashboard uses that file for local chart and decision details. On a broker read error it identifies local fallback data or shows the connection error. Removed confirmations stay off the lists even if the quote retreats or the monitor restarts. Each computer updates individual memberships for the symbols and timeframes it verified. The original Alpaca **DR1** list remains a separate read-only input.
 
-On each computer, open [Cloud watchlists](http://127.0.0.1:8765/?frame=cloud) to see the shared tickers. Run `python monitor.py --selector shadow` for scanning and watchlist publishing without order submission. Completed scan batches sync at the next selector check (normally once a minute). A one-pass run flushes the last batch before exiting. Failed requests are retried on the next check. The monitor logs `watchlists_synced` on success. To pause or resume publishing for one checkout, run `python -m selector_monitor sync-off` or `python -m selector_monitor sync-on`.
+Open [Market signals](http://127.0.0.1:8765/) on either computer. The [Cloud watchlists view](http://127.0.0.1:8765/?frame=cloud) also lists each Alpaca watchlist by name. Run `python monitor.py --selector shadow` for scanning and watchlist publishing without order submission. Clears, selector removals and failed publishes are reconciled at the next selector check (normally once a minute). A one-pass run flushes the final batch. The monitor logs `watchlists_synced` after a successful publish. To pause or resume publishing for one checkout, run `python -m selector_monitor sync-off` or `python -m selector_monitor sync-on`.
 
 Selection uses DR1 rules without paid model calls. Langfuse records the analyst scans, selector checks, Risk Agent sizing and paper broker calls that actually run in each traced pass. Match a decision to its watchlist card using the opaque plan reference. Tickers, quote values and broker account data stay out of these traces. The optional OpenAI review describes a separate local simulation. [Langfuse setup](../README.md#langfuse-traces)
 

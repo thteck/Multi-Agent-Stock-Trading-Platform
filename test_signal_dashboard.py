@@ -44,6 +44,8 @@ class WorkspaceParser(HTMLParser):
 class SignalDashboardTests(unittest.TestCase):
     def setUp(self):
         self.snapshot = self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=None))
+        self.cloud = self.enterContext(patch("watchlist_dashboard.read_selector_watchlists",
+                                             return_value={"daily": [], "weekly": []}))
         self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.bars = [[i*86400, low, high, opening, close, 1000]
                      for i, (opening, high, low, close) in enumerate(FIXTURE[:7])]
@@ -69,6 +71,7 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn("signal-chart", parents[chart_content])
 
     def plans(self):
+        self.cloud.return_value = {"daily": ["BKNG", "AAPL"], "weekly": ["BKNG"]}
         weekly = dict(symbol="BKNG", frame="weekly", bar=self.stamp, evidence=self.evidence,
                       entry="103.33", stop="100.00", target="109.99", price="104", gap_pct=0.648,
                       state="selected", detail="Closest eligible entry.", plan_id="f" * 16)
@@ -133,36 +136,58 @@ class SignalDashboardTests(unittest.TestCase):
                       "Trace reference", "Planned loss", "0.648%", "$103.33"):
             self.assertNotIn(extra, panel)
 
-    def test_cloud_membership_on_reader_and_explicit_cloud_view(self):
-        with (patch("watchlist_dashboard.read_selector_watchlists",
-                    return_value={"daily": ["PARR"], "weekly": ["BKNG", "PARR"]}) as read,
-              patch("watchlist_dashboard.chart_data") as chart):
-            reader = scanner_page()
-            self.plans()
-            publisher = scanner_page(frame="cloud")
-        for page in (reader, publisher):
-            self.assertIn("<h2>DR1 Daily</h2><ul><li>PARR</li></ul>", page)
-            self.assertIn("<h2>DR1 Weekly</h2><ul><li>BKNG</li><li>PARR</li></ul>", page)
-            self.assertIn('href="/?frame=legacy"', page)
-            self.assertNotIn('data-selector-summary=', page)
-        self.assertNotIn('Local selector decisions', reader)
-        self.assertIn('Local selector decisions', publisher)
-        self.assertEqual(read.call_count, 2)
+    def test_startup_reads_alpaca_with_missing_empty_or_outdated_local_plans(self):
+        stale = self.plans()
+        self.cloud.return_value = {"daily": [], "weekly": ["PARR"]}
+        for snapshot in (None, dict(stale, plans=[]), stale):
+            self.snapshot.return_value = snapshot
+            with self.subTest(local_plans=snapshot and len(snapshot["plans"])):
+                page = scanner_page()
+                self.assertIn('data-symbol="PARR"', page)
+                self.assertIn('Weekly <span>1</span>', page)
+                self.assertNotIn('data-symbol="BKNG"', page)
+                self.assertNotIn('data-selector-summary=', page)
+                self.assertIn("On the Alpaca watchlist.", page)
+        self.assertEqual(self.cloud.call_count, 3)
+        summary = scanner_page(frame="cloud")
+        self.assertIn("<h2>DR1 Weekly</h2><ul><li>PARR</li></ul>", summary)
         self.load_watchlist.assert_not_called()
-        chart.assert_not_called()
+
+    def test_refresh_replaces_cloud_membership_and_invalidates_the_ticker_list(self):
+        self.plans()
+        self.cloud.return_value = {"daily": [], "weekly": ["BKNG"]}
+        first = scanner_page("BKNG", "weekly")
+        self.cloud.return_value = {"daily": [], "weekly": ["PARR"]}
+        second = scanner_page("BKNG", "weekly")
+        self.assertIn("Weekly candlesticks", first)
+        self.assertNotIn('data-symbol="BKNG"', second)
+        self.assertIn("Showing PARR.", second)
+        revision = lambda page: page.split('id="setup" data-snapshot="')[1].split('"')[0]
+        self.assertNotEqual(revision(first), revision(second))
 
     def test_cloud_view_distinguishes_unpublished_empty_and_unavailable(self):
         with patch("watchlist_dashboard.read_selector_watchlists",
                    side_effect=[{"daily": []}, AlpacaError("offline")]):
-            page = scanner_page()
+            page = scanner_page(frame="cloud")
             self.assertIn("<h2>DR1 Weekly</h2><p>Awaiting first sync.", page)
             self.assertIn("<h2>DR1 Daily</h2><p>No tickers in this watchlist.", page)
             unavailable = scanner_page()
             self.assertIn("Cloud watchlists unavailable. offline", unavailable)
             self.assertNotIn("No tickers in this watchlist", unavailable)
 
+    def test_local_fallback_is_labelled_and_only_used_when_the_broker_read_fails(self):
+        self.plans()
+        self.cloud.side_effect = [AlpacaError("offline"), {"daily": [], "weekly": []}]
+        offline = scanner_page()
+        self.assertIn("Cloud watchlists unavailable. offline Showing local scan results.", offline)
+        self.assertIn('data-symbol="BKNG"', offline)
+        empty = scanner_page()
+        self.assertNotIn('data-symbol="BKNG"', empty)
+        self.assertIn("No active plans in this watchlist", empty)
+
     def test_empty_selector_and_separate_alpaca_watchlist(self):
         self.plans()["plans"] = []
+        self.cloud.return_value = {"daily": [], "weekly": []}
         self.assertIn("No active plans", scanner_page())
         self.load_watchlist.assert_not_called()
         self.load_watchlist.return_value["symbols"] = ["MSFT"]

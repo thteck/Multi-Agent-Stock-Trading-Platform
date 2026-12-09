@@ -21,6 +21,7 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.enterContext(patch("selector_monitor.langfuse_settings", return_value=None))
         self.select = self.enterContext(patch("selector_monitor.PaperExecutor.select", return_value=[]))
         self.publish = self.enterContext(patch("selector_monitor.publish_selector_watchlists"))
+        self.cloud = self.enterContext(patch("selector_monitor.read_selector_watchlists", return_value={}))
         self.enterContext(patch("selector_monitor.SYNC_DISABLED")).is_file.return_value = False
 
     def monitor(self):
@@ -28,6 +29,9 @@ class WatchlistMonitorTests(unittest.TestCase):
 
     def test_once_waits_for_all_screened_names_and_routes_both_frames_to_selector(self):
         symbols = {f"NAME{i}" for i in range(12)}
+        calls = Mock()
+        calls.attach_mock(self.publish, "publish")
+        calls.attach_mock(self.select, "rank")
         raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
         match = ("match", 100, raw, [], None, False)
         with (patch("selector_monitor.monitor_lock", return_value=nullcontext()),
@@ -39,8 +43,45 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.select.assert_called_once()
         self.assertEqual(self.select.call_args.kwargs, dict(shadow=False, allow_entries=True))
         self.assertEqual(len(self.select.call_args.args[0]), 24)
-        self.publish.assert_called_once()
-        self.assertEqual(self.publish.call_args.kwargs["checked_symbols"], {"daily": symbols, "weekly": symbols})
+        self.assertEqual(calls.method_calls[-1][0], "rank")
+        for frame in ("daily", "weekly"):
+            batches = [c.kwargs["checked_symbols"][frame] for c in self.publish.call_args_list]
+            self.assertEqual(set.union(*batches), symbols)
+            self.assertEqual(sum(map(len, batches)), len(symbols))
+
+    def test_startup_prioritizes_remote_confirmations_without_creating_local_plans(self):
+        self.cloud.side_effect = [{"weekly": ["PARR"]}, AlpacaError("offline"), {"daily": ["NEXT"]}]
+        worker = self.monitor()
+        worker.eligible = {"AAA", "PARR", "NEXT"}
+        worker.screen_ready = True
+        worker.refresh_watchlist(100)
+        self.assertEqual(worker.due(100, self.selection)[0], "PARR")
+        worker.refresh_watchlist(159)
+        self.cloud.assert_called_once()
+        worker.refresh_watchlist(160)
+        self.assertEqual(worker.members, {"PARR"})
+        worker.refresh_watchlist(220)
+        self.assertEqual(worker.members, {"NEXT"})
+        self.assertFalse(worker.lists.active)
+        self.select.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_account_check_failure_does_not_block_retry_of_an_analyst_confirmation(self):
+        worker = self.monitor()
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"PARR"}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        new = worker.observe("PARR", {"weekly": ("match", 100, raw, [], None, False)}, self.selection, 100)
+        self.assertEqual(new, ["weekly"])
+        self.publish.side_effect = [AlpacaError("timeout"), None]
+        scope = {"daily": set(), "weekly": {"PARR"}}
+        worker.publish_completed_scan({"plans": list(worker.lists.active.values())}, scope)
+        self.select.side_effect = AlpacaError("account unavailable")
+        worker.check_execution(160, force=True)
+        self.assertIn("selector", worker.failures)
+        self.assertNotIn("watchlist_sync", worker.failures)
+        self.assertEqual(self.publish.call_count, 2)
+        self.assertEqual(self.publish.call_args.kwargs["checked_symbols"], scope)
 
     def test_sync_retries_checked_frames_while_unavailable_frames_stay_untouched(self):
         worker = self.monitor()
