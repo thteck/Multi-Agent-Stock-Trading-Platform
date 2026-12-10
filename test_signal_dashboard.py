@@ -129,7 +129,7 @@ class SignalDashboardTests(unittest.TestCase):
 
         fallback.assert_called_once_with(weekly)
         panel = page.split('class="selector-panel"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Decision summary", panel)
+        self.assertIn("Setup summary", panel)
         self.assertEqual(panel.count("<p"), 1)
         self.assertIn("At capacity &lt;five slots&gt;.", panel)
         for extra in ("<details", "Show daily chart", "Entry slots", "Other plan chosen.",
@@ -146,11 +146,13 @@ class SignalDashboardTests(unittest.TestCase):
                 self.assertIn('data-symbol="PARR"', page)
                 self.assertIn('Weekly <span>1</span>', page)
                 self.assertNotIn('data-symbol="BKNG"', page)
-                self.assertNotIn('data-selector-summary=', page)
-                self.assertIn("On the Alpaca watchlist.", page)
+                self.assertEqual(page.count('data-selector-summary="'), 1)
+                self.assertIn("PARR · Setup summary", page)
+                self.assertIn("weekly DR1 watchlist tracks a sweep below support", page)
+                self.assertIn("confirming candle is unavailable locally", page)
         self.assertEqual(self.cloud.call_count, 3)
         summary = scanner_page(frame="cloud")
-        self.assertIn("<h2>DR1 Weekly</h2><ul><li>PARR</li></ul>", summary)
+        self.assertIn('<h2>DR1 Weekly</h2><ul><li><a href="/?frame=weekly&amp;signal=PARR">PARR</a>', summary)
         self.load_watchlist.assert_not_called()
 
     def test_refresh_replaces_cloud_membership_and_invalidates_the_ticker_list(self):

@@ -3,6 +3,7 @@ from concurrent.futures import Future
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
+import re
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -10,11 +11,13 @@ from unittest.mock import patch
 import selector_summary as summaries
 from dashboard import Handler
 from selector_panel import decision_key
+from watchlist_dashboard import request_selector_summary, scanner_page
 
 
 class SelectorSummaryTests(unittest.TestCase):
     def setUp(self):
-        self.plan = dict(symbol="PRIVATE", frame="weekly", state="deferred",
+        self.plan = dict(symbol="PRIVATE", frame="weekly", bar=100, state="deferred",
+                         evidence=dict(confirmation="Bullish Pin", entry_type="pullback", entry="PRIVATE"),
                          detail="Waiting: five-symbol portfolio limit reached.",
                          risk={"qty": 0}, plan_id="PRIVATE", account_id="PRIVATE")
         self.enterContext(patch.object(summaries, "_cache", OrderedDict()))
@@ -22,11 +25,13 @@ class SelectorSummaryTests(unittest.TestCase):
         self.submit = self.enterContext(patch.object(summaries._pool, "submit", side_effect=lambda *args: Future()))
 
     def test_only_public_facts_and_no_tools_in_generation(self):
-        text = "The weekly plan is on hold because the portfolio has reached its five-symbol limit."
+        text = "The weekly Bullish Pin reclaimed support for a planned pullback entry, deferred because the portfolio is full."
         message = {"type": "message", "content": [{"type": "output_text", "text": text}]}
         with patch.object(summaries, "_post", return_value={"output": [message]}) as post:
             fallback, pending = summaries.summary_status(self.plan)
             self.assertTrue(pending)
+            self.assertIn("Bullish Pin", fallback)
+            self.assertIn("pullback entry", fallback)
             self.assertIn("Five-symbol portfolio limit reached", fallback)
             fn, *args = self.submit.call_args.args
             self.assertEqual(fn(*args), text)
@@ -35,8 +40,11 @@ class SelectorSummaryTests(unittest.TestCase):
             self.assertFalse(body["store"])
             self.assertNotIn("PRIVATE", json.dumps(body))
             self.assertNotIn("tools", body)
-            self.assertEqual(json.loads(body["input"]), dict(timeframe="weekly", decision="deferred",
-                                                            reason=self.plan["detail"]))
+            facts = json.loads(body["input"])
+            self.assertIn("Bullish Pin", facts["setup"])
+            self.assertIn("pullback entry", facts["setup"])
+            self.assertEqual(facts, dict(timeframe="weekly", setup=summaries.setup_description(self.plan),
+                                         decision="deferred", reason=self.plan["detail"]))
 
     def test_deduplicates_across_refreshes_and_tickers_but_updates_changed_decision(self):
         local = summaries.fallback(self.plan)
@@ -47,15 +55,72 @@ class SelectorSummaryTests(unittest.TestCase):
         future.set_result("The portfolio is full, so the weekly plan is on hold.")
         self.assertEqual(summaries.summary_status(self.plan), (future.result(), False))
         self.assertTrue(summaries.summary_status(dict(self.plan, detail="Fresh regular-session quote unavailable."))[1])
-        self.assertEqual(self.submit.call_count, 2)
+        changed = dict(self.plan, evidence=dict(self.plan["evidence"], entry_type="breakout"))
+        self.assertNotEqual(decision_key(changed), decision_key(self.plan))
+        self.assertTrue(summaries.summary_status(changed)[1])
+        self.assertEqual(self.submit.call_count, 3)
 
-    def test_local_fallback_without_key_or_known_reason(self):
-        unknown = dict(self.plan, detail="Private broker message.")
-        self.assertEqual(summaries.summary_status(unknown), (summaries.fallback(unknown), False))
-        self.settings.assert_not_called()
+    def test_older_setup_or_decision_wording_stays_local_but_allows_a_summary(self):
+        unknown = dict(self.plan, detail="PRIVATE broker message.", state="PRIVATE_STATE",
+                       evidence=dict(confirmation="PRIVATE formation", entry_type="PRIVATE entry"))
+        local, pending = summaries.summary_status(unknown)
+        self.assertTrue(pending)
+        self.assertIn("PRIVATE broker message.", local)
+        facts = json.loads(self.submit.call_args.args[-1])
+        self.assertEqual(set(facts), {"timeframe", "setup"})
+        self.assertIn("sweep below support", facts["setup"])
+        self.assertNotIn("PRIVATE", json.dumps(facts))
+
+    def test_local_fallback_without_key(self):
         self.settings.return_value = ("", "gpt-test")
         self.assertEqual(summaries.summary_status(self.plan), (summaries.fallback(self.plan), False))
         self.submit.assert_not_called()
+
+    def test_generated_membership_message_describes_the_rule_without_inventing_a_formation(self):
+        member = dict(symbol="SYNC", frame="daily")
+        self.assertTrue(summaries.summary_status(member)[1])
+        generate, *args = self.submit.call_args.args
+        rule = "The daily DR1 watchlist tracks a sweep and reclaim of support. The confirming candle is unavailable locally."
+        for text, expected in ((rule, rule), ("The daily plan is deferred.", None),
+                               ("A Bullish Pin reclaimed support on the daily chart.", None)):
+            message = {"type": "message", "content": [{"type": "output_text", "text": text}]}
+            with self.subTest(text=text), patch.object(summaries, "_post", return_value={"output": [message]}):
+                self.assertEqual(generate(*args), expected)
+
+    def test_synced_members_get_setup_summaries_in_each_view_until_membership_changes(self):
+        cloud = self.enterContext(patch("watchlist_dashboard.read_selector_watchlists",
+                                        return_value={"daily": ["SYNC"], "weekly": ["SYNC"]}))
+        snapshot = self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=None))
+        self.enterContext(patch("watchlist_dashboard._last_memberships", None))
+        handles = {}
+        for view, timeframe in (("all", "daily and weekly"), ("daily", "daily"), ("weekly", "weekly")):
+            with self.subTest(view=view):
+                page = scanner_page("SYNC", view)
+                handle, = re.findall(r'data-selector-summary="([a-f0-9]{64})"', page)
+                handles[view] = handle
+                result = request_selector_summary(handle)
+                self.assertTrue(result["pending"])
+                self.assertIn(timeframe + " DR1", result["text"])
+                self.assertIn("confirming candle is unavailable locally", result["text"])
+                facts = json.loads(self.submit.call_args.args[-1])
+                self.assertEqual(facts, dict(timeframe=timeframe, setup=result["text"]))
+                self.assertNotIn("SYNC", json.dumps(facts))
+        self.assertEqual(cloud.call_count, 3)
+
+        # A local confirmation supersedes the membership-only summary on that timeframe.
+        plan = dict(self.plan, symbol="SYNC")
+        snapshot.return_value = dict(plans=[plan], removed=[], updated=100, mode="shadow", status="Ready")
+        self.assertIsNone(request_selector_summary(handles["weekly"]))
+        self.assertIsNone(request_selector_summary(handles["all"]))
+        self.assertTrue(request_selector_summary(handles["daily"])["pending"])
+        self.assertIn("Bullish Pin", request_selector_summary(decision_key(plan))["text"])
+
+        # A successful empty broker read also invalidates a still-saved local plan.
+        cloud.return_value = {"daily": [], "weekly": []}
+        self.assertNotIn("data-selector-summary=", scanner_page("SYNC"))
+        for handle in (*handles.values(), decision_key(plan)):
+            self.assertIsNone(request_selector_summary(handle))
+        self.assertEqual(self.submit.call_count, 4)
 
     def test_http_poll_uses_the_current_decision_and_same_origin(self):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
@@ -64,6 +129,9 @@ class SelectorSummaryTests(unittest.TestCase):
         self.enterContext(patch.object(Handler, "log_message"))
         snapshot = dict(plans=[self.plan])
         self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=snapshot))
+        self.enterContext(patch("watchlist_dashboard._last_memberships", None))
+        self.enterContext(patch("watchlist_dashboard.read_selector_watchlists",
+                                return_value={"weekly": [self.plan["symbol"]]}))
         conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
         self.addCleanup(conn.close)
         headers = {"X-Selector-Decision": decision_key(self.plan),
@@ -90,7 +158,7 @@ class SelectorSummaryTests(unittest.TestCase):
     def test_failed_or_invalid_generation_is_cached_temporarily(self):
         self.assertTrue(summaries.summary_status(self.plan)[1])
         fn, *args = self.submit.call_args.args
-        invented_mode = {"type": "output_text", "text": "The weekly decision was deferred in shadow mode."}
+        invented_mode = {"type": "output_text", "text": "The weekly pullback entry was deferred in shadow mode."}
         for reply in (RuntimeError(), {"output": []},
                       {"output": [{"type": "message", "content": [invented_mode]}]},
                       {"output": [{"type": "message", "content": [{"type": "output_text", "text": "<x>"}]}]}):

@@ -1,4 +1,4 @@
-"""Short, read-only descriptions of saved selector decisions."""
+"""Short, read-only setup descriptions for DR1 watchlist members."""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -16,6 +16,9 @@ _STATES = {
     "skipped": "skipped",
     "removed": "removed",
 }
+_FRAMES = ("daily", "weekly", "daily and weekly")
+_FORMATIONS = ("Bullish Pin", "Mark Up", "Bullish Ice Cream", "Bullish Force Strike")
+_ENTRY_TYPES = ("breakout", "pullback")
 # Only these selector-authored reasons can leave the dashboard. Snapshots from
 # other versions may contain free-form text or broker errors; keep those local.
 _REASONS = frozenset("""
@@ -61,24 +64,46 @@ _MAX_PENDING = 4
 _RETRY_SECONDS = 300
 
 
-def fallback(plan):
-    """Immediately available local description, including for older snapshots."""
+def setup_description(plan):
+    """Use only known DR1 vocabulary when describing evidence outside the dashboard."""
     frame = plan.get("frame")
-    subject = f"{frame.title()} plan" if frame in ("daily", "weekly") else "Plan"
+    timeframe = frame + " " if frame in _FRAMES else ""
+    evidence = plan.get("evidence")
+    if not isinstance(evidence, dict):
+        evidence = {}
+    formation = evidence.get("confirmation")
+    entry = evidence.get("entry_type")
+    if formation in _FORMATIONS:
+        reclaim = f"A {formation} formation reclaimed support on the {timeframe}chart"
+        return reclaim + (f", with a planned {entry} entry." if entry in _ENTRY_TYPES else ".")
+    if entry in _ENTRY_TYPES:
+        return f"The saved {timeframe}DR1 setup calls for a {entry} entry."
+    subject = "watchlists track" if frame == "daily and weekly" else "watchlist tracks"
+    rule = f"The {timeframe}DR1 {subject} a sweep below support followed by a bullish close back above it."
+    return rule if "bar" in plan else rule + " The confirming candle is unavailable locally."
+
+
+def fallback(plan):
+    """Show the setup immediately, with the local selector decision when available."""
+    setup = setup_description(plan)
+    if not plan.get("state"):
+        return setup
     state = _STATES.get(plan.get("state"), "under review")
     reason = " ".join(str(plan.get("detail") or "").split()).removeprefix("Waiting: ")
     if len(reason) > 160:
         reason = reason[:157].rsplit(" ", 1)[0] + "…"
-    return f"{subject} {state}. {reason[:1].upper()}{reason[1:]}".strip()
+    return f"{setup} The plan is {state}. {reason[:1].upper()}{reason[1:]}".strip()
 
 
-def _generate(key, model, frame, decision, reason):
+def _generate(key, model, facts_json):
     body = dict(model=model, store=False, max_output_tokens=256,
-                instructions="Summarize this saved selector decision in one plain-English sentence of at most "
-                             "25 words. Explain the timeframe, decision and reason using only the supplied "
-                             "facts. Mention an order or execution mode only if the input explicitly names it. "
+                instructions="Describe the watchlisted DR1 setup and timeframe in at most 25 words. "
+                             "Use the supplied formation and planned entry type when available. "
+                             "If only the watchlist rule is known, describe what it tracks and say the "
+                             "confirming candle is unavailable locally. Include a selector decision, reason "
+                             "or order only when supplied. Use only the supplied facts. "
                              "Omit advice, predictions and markup.",
-                input=json.dumps(dict(timeframe=frame, decision=decision, reason=reason)))
+                input=facts_json)
     if model.startswith("gpt-6-luna"):
         body["reasoning"] = {"effort": "none"}
     try:
@@ -87,8 +112,12 @@ def _generate(key, model, frame, decision, reason):
         if part["type"] != "output_text":
             return None
         text = " ".join(part["text"].split())
-        facts = (decision + " " + reason).lower()
-        if any(term in text.lower() and term not in facts for term in ("shadow", "paper", "live trading")):
+        wording, supplied = text.lower(), facts_json.lower()
+        setup_terms = ("support", "sweep", "reclaim", *_FORMATIONS, *_ENTRY_TYPES)
+        if not any(term.lower() in wording and term.lower() in supplied for term in setup_terms):
+            return None
+        specific_terms = (*_FORMATIONS, *_ENTRY_TYPES, "shadow", "paper", "live trading", "submitted", "filled")
+        if any(term.lower() in wording and term.lower() not in supplied for term in specific_terms):
             return None
         if text and len(text) <= 200 and len(text.split()) <= 30 and not any(c in text for c in "<>"):
             return text
@@ -100,14 +129,19 @@ def _generate(key, model, frame, decision, reason):
 def summary_status(plan):
     """Return (summary, pending), scheduling one request per distinct set of facts."""
     local = fallback(plan)
-    frame, reason = plan.get("frame"), plan.get("detail")
-    state = _STATES.get(plan.get("state"))
-    if frame not in ("daily", "weekly") or not state or reason not in _REASONS:
+    frame = plan.get("frame")
+    if frame not in _FRAMES:
         return local, False
     key, model = settings()
     if not key:
         return local, False
-    identity = (model, frame, state, reason)
+    facts = dict(timeframe=frame, setup=setup_description(plan))
+    state, reason = _STATES.get(plan.get("state")), plan.get("detail")
+    if state:
+        facts["decision"] = state
+    if isinstance(reason, str) and reason in _REASONS:
+        facts["reason"] = reason
+    identity = (model, json.dumps(facts))
     with _lock:
         if identity in _cache:
             future, started = _cache[identity]

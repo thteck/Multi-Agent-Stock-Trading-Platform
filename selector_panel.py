@@ -8,7 +8,7 @@ import re
 import time
 from urllib.parse import urlencode
 
-from selector_summary import fallback
+from selector_summary import fallback, setup_description
 from signal_chart import session_date, signal_detail
 
 
@@ -59,8 +59,9 @@ def _priority(plan):
 
 
 def decision_key(plan):
-    # Quote refreshes leave the decision valid, while a changed reason or state invalidates it.
+    # Quote refreshes leave the summary valid. A change to the setup or decision invalidates it.
     fields = [plan.get(k) for k in ("symbol", "frame", "bar", "state", "detail")]
+    fields.append(setup_description(plan))
     return sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -75,9 +76,7 @@ def _detail(plan, plans):
                           for p in plans if p is not plan)
     return f'''<div class="signal-chart">{quote_panel([symbol])}
         <p>{escape(plan["frame"].title())} analyst &middot; Saved setup at confirmation.
-        <a href="/orders#orders">View actual Alpaca orders</a>{chart_links}</p>{chart}</div>
-        <section class="selector-panel"><h2>Decision summary</h2>
-        <p data-selector-summary="{decision_key(plan)}" aria-live="polite">{escape(fallback(plan))}</p></section>'''
+        <a href="/orders#orders">View actual Alpaca orders</a>{chart_links}</p>{chart}</div>'''
 
 
 def _history(snapshot, frame):
@@ -94,7 +93,7 @@ def _history(snapshot, frame):
             f'<ul class="selector-removals">{"".join(items)}</ul></details></section>' if items else '')
 
 
-def selector_page(snapshot, selected, frame, memberships, warning=""):
+def watchlist_views(snapshot, memberships):
     # Alpaca supplies membership. A local scan supplies optional evidence for
     # the same symbol and timeframe, even when only one machine has scanned it.
     frames = {name: dict.fromkeys(sorted(memberships.get(name, ()))) for name in ("daily", "weekly")}
@@ -106,7 +105,20 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
             members[symbol] = plan
             if all_symbols[symbol] is None:
                 all_symbols[symbol] = plan
-    lists = {"all": all_symbols, **frames}
+    return {"all": all_symbols, **frames}
+
+
+def member_setup(lists, frame, symbol):
+    plan = lists[frame][symbol]
+    if plan is not None:
+        return plan
+    if frame == "all":
+        frame = " and ".join(name for name in ("daily", "weekly") if symbol in lists[name])
+    return dict(symbol=symbol, frame=frame)
+
+
+def selector_page(snapshot, selected, frame, memberships, warning=""):
+    lists = watchlist_views(snapshot, memberships)
     visible = lists[frame]
     ranked = sorted((plan for plan in visible.values() if plan), key=_priority)
     symbols = [plan["symbol"] for plan in ranked] + [s for s, plan in visible.items() if plan is None]
@@ -123,7 +135,7 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
         plan = visible[symbol]
         label = frame.title()
         if frame == "all":
-            timeframes = [name for name in frames if symbol in frames[name]]
+            timeframes = [name for name in ("daily", "weekly") if symbol in lists[name]]
             label = "Both" if len(timeframes) == 2 else timeframes[0].title()
         status = f" · {_state(plan)}" if plan else ""
         active = ' aria-current="true"' if selected == symbol else ''
@@ -136,19 +148,24 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
         detail = '<section><h2>Awaiting first sync to Alpaca</h2></section>'
     if selected:
         plan = visible[selected]
+        setup = member_setup(lists, frame, selected)
+        heading = "Setup summary"
         if plan:
-            local = [members[selected] for members in frames.values() if members.get(selected)]
+            local = [lists[name][selected] for name in ("daily", "weekly") if lists[name].get(selected)]
             detail = _detail(plan, local)
         else:
-            detail = (f'<section><h2>{escape(selected)}</h2><p>On the Alpaca watchlist. '
-                      'Chart and decision details will appear after this computer confirms the setup.</p></section>')
+            heading = f"{escape(selected)} · {heading}"
+            detail = ""
+        detail += (f'<section class="selector-panel"><h2>{heading}</h2>'
+                   f'<p data-selector-summary="{decision_key(setup)}" aria-live="polite">'
+                   f'{escape(fallback(setup))}</p></section>')
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     source = '<a href="/?frame=cloud">Alpaca paper watchlists</a>'
     if warning:
         source = f'<strong role="status">{escape(warning)} Showing local scan results.</strong> · {source}'
     version = [snapshot["updated"] if snapshot else None, warning, sorted(memberships),
-               list(frames["daily"]), list(frames["weekly"])]
+               list(lists["daily"]), list(lists["weekly"])]
     revision = sha256(json.dumps(version).encode()).hexdigest()
     return f'''{snapshot_note(snapshot) if snapshot else ""}
         <div class="market-toolbar"><p>{source} · <a href="/?frame=legacy">Read-only Alpaca DR1 list</a>

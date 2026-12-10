@@ -4,6 +4,7 @@ import json
 import time
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlencode
 
 import alpaca
@@ -14,7 +15,7 @@ from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
 from signal_selection import market_selection
 from review_panel import render, script
-from selector_panel import decision_key, selector_page, snapshot_note
+from selector_panel import decision_key, member_setup, selector_page, snapshot_note, watchlist_views
 from selector_store import read_snapshot
 from strategy_review import compare
 from weekly import completed_weeks, price_rows
@@ -80,43 +81,61 @@ def selected_chart(symbol, selection):
                 'This ticker remains in the DR1 watchlist; prices will be retried on refresh.</p></section>'), render(None)
 
 
+def _local_snapshot():
+    try:
+        return read_snapshot()
+    except (OSError, ValueError):
+        return None
+
+
+_membership_lock = Lock()
+_last_memberships = None
+
+
+def _selector_memberships(snapshot, *, refresh):
+    """Page loads refresh Alpaca. Summary polls reuse that read for up to a minute."""
+    global _last_memberships
+    with _membership_lock:
+        if refresh or _last_memberships is None or time.monotonic() >= _last_memberships[0]:
+            try:
+                memberships, warning = read_selector_watchlists(), ""
+            except alpaca.AlpacaError as exc:
+                memberships, warning = {}, f"Cloud watchlists unavailable. {exc}"
+            _last_memberships = time.monotonic() + 60, memberships, warning
+        _, memberships, warning = _last_memberships
+    if warning and snapshot:
+        memberships = {name: [p["symbol"] for p in snapshot["plans"] if p["frame"] == name]
+                       for name in SELECTOR_WATCHLISTS}
+    return memberships, warning
+
+
 def request_selector_summary(key):
     from selector_summary import summary_status
     if not key or len(key) != 64:
         return None
-    try:
-        snapshot = read_snapshot()
-    except (OSError, ValueError):
-        return None
-    for plan in (snapshot or {}).get("plans", []):
-        if decision_key(plan) == key:
-            text, pending = summary_status(plan)
-            return dict(text=text, pending=pending)
+    snapshot = _local_snapshot()
+    memberships, _ = _selector_memberships(snapshot, refresh=False)
+    lists = watchlist_views(snapshot, memberships)
+    for frame, members in lists.items():
+        for symbol in members:
+            setup = member_setup(lists, frame, symbol)
+            if decision_key(setup) == key:
+                text, pending = summary_status(setup)
+                return dict(text=text, pending=pending)
     return None
 
 
 def scanner_page(selected=None, frame="all"):
     # Local import keeps the existing layout/quote components reusable.
     from dashboard import layout, quote_script, selection_notice
-    try:
-        snapshot = read_snapshot()
-    except (OSError, ValueError):
-        snapshot = None
+    snapshot = _local_snapshot()
     selection = market_selection()
     if frame == "legacy":
         body = _legacy_page(selected, selection, snapshot)
     else:
-        warning = ""
-        try:
-            memberships = read_selector_watchlists()
-        except alpaca.AlpacaError as exc:
-            warning = f"Cloud watchlists unavailable. {exc}"
-            if frame == "cloud" or not (snapshot and snapshot["plans"]):
-                return layout("Market signals", _cloud_page({}, warning))
-            memberships = {name: [p["symbol"] for p in snapshot["plans"] if p["frame"] == name]
-                           for name in SELECTOR_WATCHLISTS}
-        if frame == "cloud":
-            return layout("Market signals", _cloud_page(memberships))
+        memberships, warning = _selector_memberships(snapshot, refresh=True)
+        if frame == "cloud" or (warning and not any(memberships.values())):
+            return layout("Market signals", _cloud_page(memberships, warning))
         if frame not in ("daily", "weekly"):
             frame = "all"
         body = selector_page(snapshot, selected, frame, memberships, warning)
@@ -136,8 +155,11 @@ def _cloud_page(lists, warning=""):
             elif not lists[frame]:
                 members = '<p>No tickers in this watchlist.</p>'
             else:
-                members = '<ul>' + ''.join(f'<li>{html.escape(symbol)}</li>'
-                                           for symbol in sorted(lists[frame])) + '</ul>'
+                rows = []
+                for symbol in sorted(lists[frame]):
+                    query = html.escape(urlencode(dict(frame=frame, signal=symbol)))
+                    rows.append(f'<li><a href="/?{query}">{html.escape(symbol)}</a></li>')
+                members = '<ul>' + ''.join(rows) + '</ul>'
             cards.append(f'<section><h2>{name}</h2>{members}</section>')
         content = '<div class="grid">' + ''.join(cards) + '</div>'
     return (f'<p>Alpaca paper watchlists · Refreshes every minute</p><nav>{" · ".join(links)}</nav>'
