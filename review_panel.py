@@ -6,11 +6,10 @@ from pathlib import Path
 from threading import Lock
 
 from paper import STARTING_CASH
+from strategy_review import ENTRY_RULES
 
 _snapshots = {}
 _lock = Lock()
-_labels = dict(daily="Daily DR1", weekly="Weekly DR1", combined="Either signal",
-               confirmed="Daily with weekly confirmation")
 
 
 def _register(evidence):
@@ -55,7 +54,7 @@ def _timeframe(key, evidence):
                if data.get("current_week_status") == "Waiting for close" else "")
     price = f' · ${_e(data["close"])}' if data["close"] is not None else ""
     active = " positive" if data["status"] == "Triggered" else ""
-    return f'''<div><h3>{_labels[key]}</h3><strong class="review-state{active}">{_e(data["status"])}</strong>
+    return f'''<div><h3>{ENTRY_RULES[key]}</h3><strong class="review-state{active}">{_e(data["status"])}</strong>
         <p>Last completed bar · {_e(data["bar_date"])}{price}<br>
         Available from (UTC) · {_e(data["available_date"])}</p>{current}{_levels(data["signal"])}
         <p data-note="{key}"></p></div>'''
@@ -63,17 +62,17 @@ def _timeframe(key, evidence):
 
 def _ledgers(ledgers):
     rows, logs = [], []
-    for key, name in _labels.items():
+    for key, name in ENTRY_RULES.items():
         book = ledgers[key]
         state = "Open" if book["open_count"] else "Pending" if book["pending"] else "Flat"
         rows.append(f'<tr><th scope="row">{name}</th><td>{state}</td><td>{len(book["history"])}</td>'
                     f'<td>{book["unrealised"]:+,.2f}</td><td>{book["equity"]:,.2f}</td></tr>')
         items = []
         for decision in reversed(book["decisions"]):
-            tags = " + ".join(_labels[k] for k in decision["strategies"])
+            tags = " + ".join(ENTRY_RULES[k] for k in decision["strategies"])
             items.append(f'<li><strong>{_e(decision["available_date"])} · {tags} · '
                          f'{_e(decision["action"])}</strong> · {_e(decision["reason"])}'
-                         + ''.join(f'<p>{_labels[k]} · {_e(s["time"])}</p>' + _levels(s)
+                         + ''.join(f'<p>{ENTRY_RULES[k]} · {_e(s["time"])}</p>' + _levels(s)
                                    for k, s in decision["signals"].items()) + '</li>')
         if items:
             logs.append(f'<details><summary>{name} · {len(items)} decisions</summary>'

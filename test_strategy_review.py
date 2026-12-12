@@ -1,8 +1,8 @@
 import unittest
 
 from dashboard import FIXTURE
-from signal_selection import RULES, SignalSelection
-from strategy_review import compare, DAY
+from signal_selection import RULES, SignalSelection, session_date
+from strategy_review import backtest, compare, DAY
 
 
 def fixture():
@@ -16,6 +16,16 @@ def review(bars, now):
 
 
 class StrategyReviewTests(unittest.TestCase):
+    def test_backtest_matches_every_existing_rule_and_fill(self):
+        bars = fixture()
+        reference = review(bars, bars[-1][0] + DAY)["ledgers"]
+        for mode, expected in reference.items():
+            with self.subTest(mode=mode):
+                result = backtest(bars, session_date(bars[0][0]), session_date(bars[-1][0]),
+                                  mode, selection=RULES)
+                self.assertEqual({key: result[key] for key in expected}, expected)
+                self.assertEqual(result["equity_curve"][-1][1], expected["equity"])
+
     def test_concurrent_confirmations_create_one_tagged_bracket(self):
         bars = fixture()
         friday = bars[6][0]

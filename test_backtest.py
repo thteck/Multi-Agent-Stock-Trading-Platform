@@ -1,0 +1,116 @@
+import unittest
+from datetime import date, timedelta
+from decimal import Decimal
+from io import BytesIO
+from math import sqrt
+from unittest.mock import Mock, patch
+
+from dashboard import Handler
+from paper import STARTING_CASH
+from review_cases import demo_bars
+from signal_selection import RULES
+from strategy_review import backtest
+
+
+class BacktestTests(unittest.TestCase):
+    def setUp(self):
+        self.bars = demo_bars()
+        self.signal = date(2025, 5, 6)
+
+    def run_window(self, start, end):
+        return backtest(self.bars, start, end, selection=RULES)
+
+    def test_open_position_daily_marks_and_sharpe_include_cash_session(self):
+        result = self.run_window(self.signal, date(2025, 5, 8))
+        self.assertEqual(result["history"], [])
+        self.assertEqual(result["open_count"], 1)
+        self.assertEqual(result["equity_curve"], [
+            ("2025-05-06", 100000), ("2025-05-07", 100051), ("2025-05-08", 100501)])
+        self.assertEqual(result["roi"], Decimal("0.00501"))
+        returns = [0, 51 / 100000, 450 / 100051]
+        average = sum(returns) / 3
+        sample_sd = sqrt(sum((r - average) ** 2 for r in returns) / 2)
+        self.assertAlmostEqual(float(result["sharpe"]), sqrt(252) * average / sample_sd)
+
+    def test_no_orders_or_capital_carried_in_from_warmup(self):
+        for start in (date(2025, 5, 7), date(2025, 5, 8)):
+            with self.subTest(start=start):
+                result = self.run_window(start, date(2025, 5, 9))
+                self.assertEqual((result["history"], result["open_count"], result["pending"]), ([], 0, None))
+                self.assertTrue(all(equity == STARTING_CASH for _, equity in result["equity_curve"]))
+                self.assertEqual(result["roi"], 0)
+                self.assertIsNone(result["sharpe"])
+
+    def test_both_exits_touched_on_entry_day_preserves_stop_priority(self):
+        stamp = self.bars[47][0]
+        self.bars[47] = (stamp, 99, 111, 104, 105, 1000)
+        result = self.run_window(self.signal, date(2025, 5, 7))
+        trade, = result["history"]
+        self.assertEqual((trade["reason"], trade["pnl"]), ("stop", -999))
+        self.assertEqual(result["roi"], Decimal("-0.00999"))
+        self.assertAlmostEqual(float(result["sharpe"]), -sqrt(126))
+
+    def test_one_session_and_empty_window(self):
+        result = self.run_window(self.signal, self.signal)
+        self.assertIsNotNone(result["pending"])
+        self.assertIsNone(result["sharpe"])
+        self.assertEqual(result["equity_curve"], [(self.signal.isoformat(), STARTING_CASH)])
+        with self.assertRaisesRegex(ValueError, "No completed trading sessions"):
+            self.run_window(date(2025, 5, 10), date(2025, 5, 11))
+
+
+class BacktestPageTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
+        self.enterContext(patch.object(Handler, "log_message"))
+        self.fetch = self.enterContext(patch("backtest_dashboard.download_daily_bars", return_value=demo_bars()))
+
+    def get(self, path):
+        connection = Mock()
+        connection.makefile.return_value = BytesIO(f"GET {path} HTTP/1.0\r\nHost: localhost:8765\r\n\r\n".encode())
+        response = bytearray()
+        connection.sendall.side_effect = response.extend
+        Handler(connection, ("127.0.0.1", 0), Mock(server_port=8765))
+        headers, body = response.decode().split("\r\n\r\n", 1)
+        return int(headers.split()[1]), body
+
+    def test_offline_example_and_market_submission(self):
+        status, page = self.get("/backtest")
+        self.fetch.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertIn('href="/backtest" aria-current="page"', page)
+        self.assertIn('Fictional example', page)
+        self.assertIn('Annualized Sharpe ratio</dt><dd>2.68', page)
+        self.assertNotIn('http-equiv="refresh"', page)
+        status, page = self.get("/backtest?symbol=msft&start=2025-05-06&end=2025-05-09&mode=daily")
+        symbol, first, until = self.fetch.call_args.args
+        self.assertEqual((symbol, until), ("MSFT", date(2025, 5, 10)))
+        self.assertLess(first, date(2025, 5, 6) - timedelta(weeks=52))
+        self.assertEqual(status, 200)
+        for value in ('MSFT', 'Yahoo Finance daily prices', '2.00%', '$101,998.00', 'Take profit (TP)'):
+            self.assertIn(value, page)
+        self.assertNotIn('Fictional example', page)
+
+    def test_invalid_inputs_and_unavailable_history_keep_the_form(self):
+        for query in ("symbol=", "symbol=%3Cscript%3E", "mode=other", "start=bad",
+                      "start=2025-06-01&end=2025-05-31", "end=9999-01-01"):
+            with self.subTest(query=query):
+                status, page = self.get("/backtest?" + query)
+                self.assertEqual(status, 400)
+                self.assertIn("Run backtest", page)
+                self.assertNotIn('<dl class="backtest-metrics">', page)
+        self.fetch.assert_not_called()
+        self.fetch.side_effect = OSError("offline")
+        status, page = self.get("/backtest?symbol=MSFT")
+        self.assertEqual(status, 503)
+        self.assertIn("Daily price history for MSFT is unavailable", page)
+        self.assertNotIn('<dl class="backtest-metrics">', page)
+
+    def test_cancelled_entry_explains_flat_performance(self):
+        bars = self.fetch.return_value
+        bars[47] = (bars[47][0], 98, 101, 99, 100, 1000)
+        status, page = self.get("/backtest?symbol=MSFT&start=2025-05-06&end=2025-05-09")
+        self.assertEqual(status, 200)
+        self.assertIn("Opened at or below stop before entry", page)
+        self.assertIn("Annualized Sharpe ratio</dt><dd>N/A", page)
+

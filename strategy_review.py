@@ -1,5 +1,7 @@
 """Point-in-time, single-symbol DR1 comparison. No broker or model access."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from statistics import mean, stdev
 
 import dr1
 import paper
@@ -9,6 +11,8 @@ from signal_selection import configured_selection, RULES
 
 
 DAY = weekly.DAY
+ENTRY_RULES = dict(daily="Daily DR1", weekly="Weekly DR1", combined="Either signal",
+                   confirmed="Daily with weekly confirmation")
 
 
 def _date(stamp):
@@ -34,7 +38,7 @@ def _snapshot(version, rows, available=None, signal=None):
                 available_date=_date(available) if rows else None, signal=signal)
 
 
-def _ledger(rows, events, mode):
+def _ledger(rows, events, mode, *, record_equity=False):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
     decisions, scheduled = [], {}
     for available, group in sorted(events.items()):
@@ -44,6 +48,9 @@ def _ledger(rows, events, mode):
             continue
         source = "daily" if "daily" in signals else "weekly"
         signal = signals[source]
+        # Earlier signals can confirm a daily setup, but cannot queue a warm-up trade.
+        if signal["time"] < rows[0]["time"]:
+            continue
         reason = f"The {source} DR1 confirmation qualifies for a simulated bracket."
         action = "Queue"
         if mode == "combined" and len(signals) == 2:
@@ -76,7 +83,7 @@ def _ledger(rows, events, mode):
                        ("entry_type", "entry", "stop", "target", "entry_floor", "reward_r")}
             row = dict(row, **bracket)
         annotated.append(row)
-    ledger = paper.replay(annotated)
+    ledger = paper.replay(annotated, record_equity=record_equity)
     for blocked in ledger["blocked"]:
         # A later cancellation is not known on the decision date.
         if "time" not in blocked:
@@ -104,13 +111,7 @@ def _weekly_history(daily, now, events):
     return week
 
 
-def compare(symbol, daily, now, selection=None):
-    """Compare rules on the supplied continuous daily history through now (Unix UTC).
-
-    Availability is inferred from the feed calendar, not actual arrival times.
-    All ledgers use daily fills and independent capital. Input sessions must
-    be complete and ordered, with no weekend bars or ambiguous gaps.
-    """
+def _signal_history(daily, now, selection):
     if (selection or configured_selection()) != RULES:
         raise ValueError("Daily and weekly comparison requires DR1 rules mode.")
     daily = [b for b in daily if b[0] // DAY < now // DAY]
@@ -138,9 +139,20 @@ def compare(symbol, daily, now, selection=None):
     if last is not None and now // DAY - last // DAY >= 4:
         day.update(status="Data unavailable", signal=None)
     week["current_week_status"] = "Waiting for close" if now // DAY - weekly.monday(now) < 5 else "Closed"
+    return rows, events, day, week
+
+
+def compare(symbol, daily, now, selection=None):
+    """Compare rules on the supplied continuous daily history through now (Unix UTC).
+
+    Availability is inferred from the feed calendar, not actual arrival times.
+    All ledgers use daily fills and independent capital. Input sessions must
+    be complete and ordered, with no weekend bars or ambiguous gaps.
+    """
+    rows, events, day, week = _signal_history(daily, now, selection)
     with observe("Paper Simulator", "agent"):
         ledgers = {mode: call_tool("replay_" + mode, _ledger, rows, events, mode)
-                   for mode in ("daily", "weekly", "combined", "confirmed")}
+                   for mode in ENTRY_RULES}
     latest = max((s["available_date"] for s in (day, week) if s["available_date"]), default=None)
     decision = dict(action="No entry", reason="Neither strategy supplied a new confirmation at this check.",
                     strategies=[], available_date=latest)
@@ -151,3 +163,27 @@ def compare(symbol, daily, now, selection=None):
         if recent["available_date"] == latest:
             decision = {k: recent[k] for k in decision}
     return dict(evidence=dict(symbol=symbol, daily=day, weekly=week, decision=decision), ledgers=ledgers)
+
+
+def backtest(daily, start: date, end: date, mode="combined", *, selection=None):
+    """Start in cash, warm up on earlier bars and score sessions in the inclusive window."""
+    if start > end:
+        raise ValueError("Start date must be on or before the end date.")
+    if mode not in ENTRY_RULES:
+        raise ValueError("Choose a supported DR1 entry rule.")
+    until = ((end - date(1970, 1, 1)).days + 1) * DAY
+    rows, events, _, _ = _signal_history(daily, until, selection)
+    first = start.isoformat()
+    window = [row for row in rows if row["time"] >= first]
+    if not window:
+        raise ValueError("No completed trading sessions in the selected period.")
+    ledger = _ledger(window, events, mode, record_equity=True)
+    previous = paper.STARTING_CASH
+    returns = []
+    for _, equity in ledger["equity_curve"]:
+        returns.append(equity / previous - 1)
+        previous = equity
+    volatility = stdev(returns) if len(returns) >= 2 else 0
+    ledger["sharpe"] = mean(returns) / volatility * Decimal(252).sqrt() if volatility else None
+    ledger["roi"] = ledger["equity"] / paper.STARTING_CASH - 1
+    return ledger

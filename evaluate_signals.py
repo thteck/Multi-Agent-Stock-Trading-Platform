@@ -13,6 +13,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -47,6 +48,35 @@ def screen_sample(path, sample_size):
                                              screen_min_price_usd=price, sampling="first N by SHA-256 of symbol")
 
 
+def download_daily_bars(symbol, start, end):
+    """Return regular-session daily OHLCV from the scanner's feed. End is exclusive."""
+    if start >= end:
+        raise ValueError("History start must be before the end date")
+    epoch = date(1970, 1, 1)
+    first, until = (start - epoch).days * 86400, (end - epoch).days * 86400
+    url = chart_url(symbol, period1=first, period2=until, interval="1d", includePrePost="false")
+    for attempt in range(3):
+        try:
+            payload = json.loads(read_url(url))
+            break
+        except (HTTPError, URLError, TimeoutError) as exc:
+            if attempt == 2 or isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+                raise
+            time.sleep(2 ** attempt)
+    bars = stock_bars(payload, symbol)
+    if payload["chart"]["result"][0]["meta"].get("dataGranularity") != "1d":
+        raise ValueError("Feed did not return daily candles")
+    completed = []
+    for bar in bars:
+        stamp, low, high, opening, close, volume = bar
+        if first <= stamp < until:
+            if not math.isfinite(volume) or volume < 0:
+                raise ValueError("Invalid daily volume")
+            Candle.from_row(dict(time=stamp, open=opening, high=high, low=low, close=close))
+            completed.append(bar)
+    return completed
+
+
 def download_history(symbols, start, end):
     """Retrieve split-adjusted, regular-session OHLC from the same feed as the scanner."""
     if start >= end:
@@ -54,35 +84,14 @@ def download_history(symbols, start, end):
     symbols = sorted(set(s.strip().upper() for s in symbols))
     if not symbols or not all(valid_symbol(s) for s in symbols):
         raise ValueError("Expected US equity symbols such as AAPL or BRK-B")
-    epoch = date(1970, 1, 1)
-    first, until = (start - epoch).days * 86400, (end - epoch).days * 86400
     history = {}
     for symbol in symbols:
-        url = chart_url(symbol, period1=first, period2=until, interval="1d", includePrePost="false")
         try:
-            for attempt in range(3):
-                try:
-                    payload = json.loads(read_url(url))
-                    break
-                except (HTTPError, URLError, TimeoutError) as exc:
-                    if attempt == 2 or isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
-                        raise
-                    time.sleep(2 ** attempt)
-            bars = stock_bars(payload, symbol)
-            if payload["chart"]["result"][0]["meta"].get("dataGranularity") != "1d":
-                raise ValueError("Feed did not return daily candles")
-            rows = []
-            for stamp, low, high, opening, close, volume in bars:
-                if first <= stamp < until:
-                    if not math.isfinite(volume) or volume < 0:
-                        raise ValueError("Invalid daily volume")
-                    row = dict(time=stamp, open=opening, high=high, low=low, close=close)
-                    Candle.from_row(row)
-                    rows.append(row)
-            if len(rows) < 2:
+            bars = download_daily_bars(symbol, start, end)
+            if len(bars) < 2:
                 raise ValueError("Fewer than two completed bars in the requested period")
-            history[symbol] = rows
-        except (OSError, ValueError, TypeError, IndexError, KeyError, ArithmeticError) as exc:
+            history[symbol] = [dict(time=t, open=o, high=h, low=l, close=c) for t, l, h, o, c, _ in bars]
+        except (HTTPException, OSError, ValueError, TypeError, IndexError, KeyError, ArithmeticError) as exc:
             raise ValueError(f"Cannot evaluate requested universe: {symbol} history failed ({exc})") from exc
     return history
 

@@ -171,7 +171,7 @@ def page(source, question, symbol=None):
     <title>Paper portfolio</title><style>body{{font:18px system-ui;background:#f1f5f4;color:#19342e;max-width:960px;margin:5vh auto;padding:20px}}a{{color:#075e51}} nav,article{{padding:20px;background:white;border-radius:12px;margin:12px 0}}pre{{overflow:auto;font:14px monospace}}</style>
     <style>dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}dl div{{background:#163e36;color:white;padding:14px;border-radius:8px}}dt,caption{{font-size:14px}}dd{{margin:6px 0 0;font-size:22px}}article{{overflow:auto}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{padding:8px;text-align:left;border-bottom:1px solid #cedbd5}}caption{{text-align:left;margin-bottom:8px}}</style>
     <h1>Single-stock strategy replay</h1><nav><a href="/trades">Paper account</a> · <a href="/?source=demo">Synthetic walkthrough</a> ·
-    {' · '.join(f'<a href="/?source=live&symbol={ticker}">{ticker}</a>' for ticker in WATCHLIST)}</nav>
+    {' · '.join(f'<a href="/?source=live&symbol={ticker}">{ticker}</a>' for ticker in WATCHLIST)} · <a href="/backtest">Backtesting</a></nav>
     {quote_panel([symbol]) if source == "live" else ""}
     <section id="market"><h2>{label}</h2>{selection_notice(selection)}<p>Latest completed bar opened {rows[-1]['time']} · Close USD {float(rows[-1]['close']):,.2f}</p>
     {portfolio_panel(result["ledger"])}</section><article>
@@ -274,17 +274,20 @@ def layout(title, body, *, simulation=False):
     refresh = '<meta http-equiv="refresh" content="60">'
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
-    if title == "Strategy review demo":
+    if title in ("Backtesting", "Strategy review demo"):
         refresh = ""
     broker_links = ()
     if title == "IBKR paper":
         broker_links += (("/ibkr", "IBKR paper"),)
     account_links = SIMULATION_PAGES if simulation else ACCOUNT_LINKS
+    pages = (("/", "Market signals"), *account_links.items(), *broker_links, ("/backtest", "Backtesting"))
     nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{html.escape(name)}</a>' for url, name in (("/", "Market signals"), *account_links.items(), *broker_links))
+                  + f'>{html.escape(name)}</a>' for url, name in pages)
     label = "Local simulation" if simulation else "Alpaca paper account"
     if title == "Market signals":
         label = "DR1 scanner"
+    elif title == "Backtesting":
+        label = "DR1 paper simulation"
     elif title == "IBKR paper":
         label = "IBKR paper account"
     title = html.escape(title)
@@ -344,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path in ("/", "/review-demo") and not self.local_page():
+        if url.path in ("/", "/backtest", "/review-demo") and not self.local_page():
             self.send_error(403)
             return
         if url.path in ("/market-quote", "/market-quotes.js"):
@@ -374,12 +377,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return
-        if url.path not in ("/", "/review-demo", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
+        if url.path not in ("/", "/backtest", "/review-demo", "/ibkr", "/alpaca") and url.path not in ACCOUNT_PAGES and url.path not in SIMULATION_PAGES:
             self.send_error(404)
             return
-        query = parse_qs(url.query)
+        query = parse_qs(url.query, keep_blank_values=url.path == "/backtest")
+        status = 200
         try:
-            if url.path == "/review-demo":
+            if url.path == "/backtest":
+                from backtest_dashboard import backtest_page
+                status, body = backtest_page(query)
+                content = layout("Backtesting", body)
+            elif url.path == "/review-demo":
                 from review_cases import demo
                 from review_panel import render, script
                 with workflow("DR1 strategy replay", scope="dr1.replay"):
@@ -405,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.send_error(400, str(exc))
             return
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cache-Control", "no-store")

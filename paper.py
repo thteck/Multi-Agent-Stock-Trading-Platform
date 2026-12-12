@@ -109,13 +109,14 @@ def closed_trade(position, bar, exit_price, reason):
                 pnl=change * position["qty"], realised_r=change / (position["entry"] - position["stop"]))
 
 
-def replay(rows, min_hold=None):
+def replay(rows, min_hold=None, *, record_equity=False):
     if min_hold is not None and min_hold < 0:
         raise ValueError("Negative holding period")
     session = pending_session = 0
     capital = STARTING_CASH
+    unrealised = 0
     pending = position = previous = last_bar = None
-    history, blocked = [], []
+    history, blocked, equity_curve = [], [], []
     for row in rows:
         bar = Candle.from_row(row)
         when = bar.timestamp
@@ -158,12 +159,17 @@ def replay(rows, min_hold=None):
             else:
                 pending = order
                 pending_session = session
+        unrealised = (bar.close - position["entry"]) * position["qty"] if position else 0
+        if record_equity:
+            equity_curve.append((bar.time, capital + unrealised))
     if pending and pending["entry"] is None:
         pending = (pending["stop"], pending["signal"])
-    unrealised = (bar.close - position["entry"]) * position["qty"] if position else 0
-    return dict(equity=capital + unrealised, unrealised=unrealised, open_count=int(bool(position)),
+    ledger = dict(equity=capital + unrealised, unrealised=unrealised, open_count=int(bool(position)),
                 position=position, pending=pending, history=history, blocked=blocked,
                 win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
+    if record_equity:
+        ledger["equity_curve"] = equity_curve
+    return ledger
 
 
 def replay_csv(source, *, symbol=None, selection=None):

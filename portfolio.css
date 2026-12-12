@@ -461,3 +461,29 @@ header nav a:hover{background:#223b52}
 .selector-panel p {margin:8px 0 0;font-size:16px;line-height:1.5;color:#304a5e}
 .selector-removals {padding-left:18px;font-size:14px;color:#304a5e;overflow-wrap:anywhere}
 .selector-removals li {margin:10px 0}
+
+.backtest-controls h2, .backtest-details h2 {font-size:17px}
+.backtest-controls form {display:flex;align-items:end;flex-wrap:wrap;gap:10px 12px}
+.backtest-controls label {display:grid;gap:6px;font-size:13px;font-weight:600;color:#405969}
+.backtest-controls :is(input,select,button) {min-height:40px;border-radius:6px;font:inherit;padding:8px 11px}
+.backtest-controls :is(input,select) {background:white;color:#1d3040;border:1px solid #aabcc8}
+.backtest-controls input[name="symbol"] {width:8em;text-transform:uppercase}
+.backtest-controls button {border:1px solid #175d85;background:#175d85;color:white;font-weight:600;cursor:pointer}
+.backtest-controls button:hover {background:#104a6c}
+.backtest-heading {margin:24px 0 12px}
+.backtest-heading h2 {margin:0;font-size:22px}
+.backtest-heading p {margin:4px 0;font-size:14px}
+.backtest-metrics {grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0}
+.backtest-metrics dd {font-size:clamp(20px,2vw,32px)}
+.backtest-outcome {margin:10px 0 18px;font-size:14px}
+.backtest-analysis {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(270px,1fr);gap:14px}
+.backtest-analysis .journal-plot {max-height:260px}
+.backtest-details {margin:0}
+.backtest-details p {font-size:14px;margin:8px 0}
+@media(max-width:760px) {
+  .backtest-analysis {grid-template-columns:1fr}
+  .backtest-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .backtest-controls form {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .backtest-controls :is(input,select), .backtest-controls input[name="symbol"] {width:100%;min-width:0}
+  .backtest-controls button {grid-column:1/-1}
+}
