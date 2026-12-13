@@ -149,12 +149,19 @@ def replay_account(db, since):
 
 def replay_sessions(observations, *, record_equity=False):
     """Replay (session date, symbol, annotated bar) rows ordered by date and symbol."""
+    days = ((day, ((symbol, row) for _, symbol, row in group))
+            for day, group in groupby(observations, key=lambda r: r[0]))
+    return replay_days(days, record_equity=record_equity)
+
+
+def replay_days(days, *, record_equity=False):
+    """Apply each date's orders and marks, including cash days with no active symbols."""
     cash = equity = STARTING_CASH
     pending, positions, marks, last_day = {}, {}, {}, {}
     history, equity_curve = [], []
-    for day, group in groupby(observations, key=lambda r: r[0]):
+    for day, group in days:
         session = {}
-        for _, symbol, row in group:
+        for symbol, row in group:
             # Keep an outstanding trade at its last verified mark until a long data gap is backfilled.
             if (symbol in pending or symbol in positions) and (day - last_day[symbol]).days > 7:
                 continue

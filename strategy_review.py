@@ -1,14 +1,14 @@
 """Point-in-time DR1 comparisons and portfolio replays. No broker or model access."""
+from collections import deque
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from heapq import merge
 from statistics import mean, stdev
 
 import dr1
 import paper
 import weekly
 from langfuse_trace import call_tool, observe
-from portfolio import replay_sessions
+from portfolio import replay_days
 from signal_selection import configured_selection, RULES
 
 
@@ -80,10 +80,11 @@ def _ledger(rows, events, mode, *, record_equity=False, include_sessions=False):
     for row in rows:
         decision = scheduled.get(row["time"])
         if decision:
-            signal = decision["signals"][decision["strategies"][0]]
+            frame = decision["strategies"][0]
+            signal = decision["signals"][frame]
             bracket = {"confirmed_" + k: signal[k] for k in
                        ("entry_type", "entry", "stop", "target", "entry_floor", "reward_r")}
-            row = dict(row, **bracket)
+            row = dict(row, confirmed_pattern=signal["confirmation"], confirmed_frame=frame, **bracket)
         annotated.append(row)
     ledger = paper.replay(annotated, record_equity=record_equity)
     if include_sessions:
@@ -100,14 +101,16 @@ def _ledger(rows, events, mode, *, record_equity=False, include_sessions=False):
     return dict(ledger, decisions=decisions)
 
 
-def _weekly_history(daily, now, events):
+def _weekly_history(daily, now, events, first_release=None):
     week = _snapshot(weekly.STRATEGY, [])
-    # Rebuild the trailing 52 weeks at each Saturday to preserve historical pivots.
-    releases = sorted({(weekly.monday(b[0]) + 5) * DAY for b in daily})
-    for release in releases:
-        if release > now:
-            break
-        bars, signals = dr1.scan(_rows(weekly.completed_weeks(daily, release)))
+    # Aggregate once, then use only the trailing year known at each Saturday.
+    # A new scan is needed as old pivots fall out of the 52-week window.
+    history = deque(maxlen=weekly.WEEKS)
+    for release, candle in weekly.released_weeks(daily, now):
+        history.append(candle)
+        if first_release is not None and release < first_release:
+            continue
+        bars, signals = dr1.scan(_rows(history))
         signal = None
         if signals and signals[-1]["time"] == bars[-1]["time"]:
             signal = dict(signals[-1], strategy=weekly.STRATEGY)
@@ -116,7 +119,7 @@ def _weekly_history(daily, now, events):
     return week
 
 
-def _signal_history(daily, now, selection):
+def _signal_history(daily, now, selection, *, mode=None, first_release=None):
     if (selection or configured_selection()) != RULES:
         raise ValueError("Daily and weekly comparison requires DR1 rules mode.")
     daily = [b for b in daily if b[0] // DAY < now // DAY]
@@ -136,8 +139,10 @@ def _signal_history(daily, now, selection):
     last = max(availability.values(), default=None)
     day = _snapshot(dr1.STRATEGY, rows, last, events.get(last, {}).get("daily"))
 
+    if mode == "daily":
+        return rows, events, day, None
     with observe("Weekly Analyst", "agent"):
-        week = call_tool("scan_weekly_history", _weekly_history, daily, now, events)
+        week = call_tool("scan_weekly_history", _weekly_history, daily, now, events, first_release)
 
     if week["available_date"] != _date(_saturday(now)):
         week.update(status="Data unavailable", signal=None)
@@ -176,8 +181,11 @@ def backtest(daily, start: date, end: date, mode="combined", *, selection=None, 
         raise ValueError("Start date must be on or before the end date.")
     if mode not in ENTRY_RULES:
         raise ValueError("Choose a supported DR1 entry rule.")
-    until = ((end - date(1970, 1, 1)).days + 1) * DAY
-    rows, events, _, _ = _signal_history(daily, until, selection)
+    epoch = date(1970, 1, 1)
+    until = ((end - epoch).days + 1) * DAY
+    # A daily setup on day one can use the last already-completed week.
+    first_release = _saturday(((start - epoch).days + 1) * DAY)
+    rows, events, _, _ = _signal_history(daily, until, selection, mode=mode, first_release=first_release)
     first = start.isoformat()
     window = [row for row in rows if row["time"] >= first]
     if not window:
@@ -186,17 +194,36 @@ def backtest(daily, start: date, end: date, mode="combined", *, selection=None, 
     return _performance(ledger)
 
 
+class PortfolioBacktest:
+    """Collect each stock's instructions, then replay one shared account in date order."""
+
+    def __init__(self):
+        self.days = {}
+
+    def add(self, symbol, ledger):
+        # Before the first order only the calendar matters. After it we need
+        # every candle, even if the independent account skipped a later entry.
+        active = False
+        for row in ledger["sessions"]:
+            session = self.days.setdefault(row["time"], [])
+            if row.get("confirmed_entry"):
+                active = True
+            if active:
+                session.append((symbol, row))
+
+    def replay(self):
+        if not self.days:
+            raise ValueError("No stocks have usable price history for this period.")
+        days = ((date.fromisoformat(day), sorted(rows)) for day, rows in sorted(self.days.items()))
+        return _performance(replay_days(days, record_equity=True))
+
+
 def portfolio_backtest(stocks):
     """Use a single balance and record one equity mark per distinct trading day."""
-    if not stocks:
-        raise ValueError("No stocks have usable price history for this period.")
-
-    def observations(symbol, ledger):
-        for row in ledger["sessions"]:
-            yield date.fromisoformat(row["time"]), symbol, row
-
-    streams = [observations(symbol, ledger) for symbol, ledger in stocks.items()]
-    return _performance(replay_sessions(merge(*streams), record_equity=True))
+    portfolio = PortfolioBacktest()
+    for symbol, ledger in stocks.items():
+        portfolio.add(symbol, ledger)
+    return portfolio.replay()
 
 
 def _performance(ledger):

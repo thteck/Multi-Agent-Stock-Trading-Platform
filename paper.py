@@ -39,6 +39,8 @@ def order_from_row(row, bar):
             raise ValueError("A pullback needs the lower bound of its entry range")
     order = dict(signal=bar.time, stop=stop, entry=entry, target=target,
                  entry_type=entry_type, entry_floor=floor)
+    if row.get("confirmed_pattern") and row.get("confirmed_frame"):
+        order.update(confirmation=row["confirmed_pattern"], frame=row["confirmed_frame"])
     reward_r = row.get("confirmed_reward_r")
     if reward_r not in (None, ""):
         if str(reward_r) != str(REWARD_R) or entry is None or target != profit_target(entry, stop):
@@ -98,9 +100,12 @@ def filled_position(order, bar, fill, equity, cash):
     target = order["target"]
     if order.get("reward_r") == REWARD_R or target is None:
         target = profit_target(fill, order["stop"])
-    return dict(signal=order["signal"], entry_time=bar.time, entry=fill,
-                entry_type=order["entry_type"], planned_entry=order["entry"],
-                stop=order["stop"], target=target, qty=qty)
+    position = dict(signal=order["signal"], entry_time=bar.time, entry=fill,
+                    entry_type=order["entry_type"], planned_entry=order["entry"],
+                    stop=order["stop"], target=target, qty=qty)
+    if "confirmation" in order:
+        position.update(confirmation=order["confirmation"], frame=order["frame"])
+    return position
 
 
 def closed_trade(position, bar, exit_price, reason):

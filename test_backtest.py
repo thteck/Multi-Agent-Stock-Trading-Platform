@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 from datetime import date, timedelta
@@ -6,9 +7,11 @@ from html import unescape
 from io import BytesIO
 from math import sqrt
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from alpaca import AlpacaError
 from dashboard import DashboardServer, Handler
+from evaluate_signals import download_daily_bars
 from paper import STARTING_CASH
 from review_cases import demo_bars
 from signal_selection import RULES
@@ -131,7 +134,8 @@ class BacktestPageTests(unittest.TestCase):
         status, page = self.get("/backtest")
         self.fetch.assert_not_called()
         self.watchlist.assert_not_called()
-        self.assertIn('<option value="dr1" selected>DR1 watchlist', page)
+        self.assertIn('<option value="market" selected>All supported US listings', page)
+        self.assertIn('<option value="dr1">DR1 watchlist', page)
         self.assertEqual(status, 200)
         self.assertIn('href="/backtest" aria-current="page"', page)
         self.assertIn('Fictional example', page)
@@ -146,6 +150,81 @@ class BacktestPageTests(unittest.TestCase):
             self.assertIn(value, page)
         self.assertNotIn('Fictional example', page)
         self.watchlist.assert_not_called()
+
+    def test_default_rescans_listings_without_current_quotes_or_watchlist_filters(self):
+        directories = [b"Symbol|Test Issue|ETF\nAAA|N|N\nOFF|N|N\nTEST|Y|N\n",
+                       b"ACT Symbol|Test Issue|ETF\nAAA|N|N\nBRK.B|N|N\nNEW|N|N\nETF|N|Y\n"]
+
+        def history(url):
+            symbol = urlsplit(url).path.split("/")[-1]
+            bars = demo_bars()
+            if symbol == "BRK-B":  # The historical low hits the stop on the fill day.
+                bars[47] = (bars[47][0], 99, 105, 104, 102, 1000)
+            elif symbol == "NEW":
+                bars = bars[47:50]  # No setup or invented pre-listing candles.
+            times, lows, highs, opens, closes, volumes = zip(*bars)
+            quote = dict(low=lows, high=highs, open=opens, close=closes, volume=volumes)
+            meta = dict(symbol=symbol, instrumentType="EQUITY", currency="USD", dataGranularity="1d",
+                        regularMarketPrice=0.01)
+            feed = dict(meta=meta, timestamp=times, indicators=dict(quote=[None if symbol == "OFF" else quote]))
+            return json.dumps({"chart": {"result": [feed]}})
+
+        self.fetch.side_effect = download_daily_bars
+        with (patch("market_scan.read_url", side_effect=directories) as listings,
+              patch("evaluate_signals.read_url", side_effect=history),
+              patch("market_scan.stock_fundamentals") as screen,
+              patch("dashboard.latest_quote") as quote,
+              patch("backtest_dashboard.watchlist_symbols") as watchlist):
+            status, page = self.get("/backtest?mode=daily&start=2025-05-06&end=2025-05-09")
+        self.assertEqual(status, 200)
+        self.assertEqual(listings.call_count, 2)
+        screen.assert_not_called()
+        quote.assert_not_called()
+        watchlist.assert_not_called()
+        self.assertCountEqual([c.args[0] for c in self.fetch.call_args_list], ["AAA", "BRK-B", "NEW", "OFF"])
+        self.assertIn("All supported US listings portfolio · 3 of 4 stocks", page)
+        self.assertIn("2 trades filled across independent tests", page)
+        self.assertIn("Trades filled</dt><dd>2", page)
+        self.assertIn("Closed trades 2 · Take profits 1 · Stop losses 1", page)
+        self.assertIn("Daily · Bullish Pin</td><td>100.00</td><td>109.99", page)
+        self.assertIn("Take profit (TP)", page)
+        self.assertIn("Stop loss (SL)", page)
+        self.assertIn("No trade</td><td>0", page)
+        self.assertIn("Excluded · Daily price history for OFF is unavailable", page)
+        self.assertIn("$100,999.00", page)
+
+    def test_unavailable_listing_directory_does_not_fall_back_to_watchlists(self):
+        with patch("market_scan.universe", side_effect=OSError("offline")):
+            status, page = self.get("/backtest?scope=market")
+        self.assertEqual(status, 503)
+        self.assertIn("Could not load the US listing directories", page)
+        self.watchlist.assert_not_called()
+        self.fetch.assert_not_called()
+
+    def test_market_form_streams_progress_and_one_final_report(self):
+        path = "/backtest?scope=market&progress=1&mode=daily&start=2025-05-06&end=2025-05-09"
+        with patch("market_scan.universe", return_value={"ZZZ", "AAA"}):
+            status, page = self.get(path)
+            self.assertEqual(status, 200)
+            self.assertEqual(page.count("<!doctype html>"), 1)
+            self.assertLess(page.index('max="2" value="0"'), page.index('reportScan(2, "Checked 2 stocks'))
+            self.assertLess(page.index('reportScan(2,'), page.index("portfolio · 2 of 2 stocks"))
+            self.assertTrue(page.endswith("</main></body></html>"))
+            self.assertEqual(self.fetch.call_count, 2)
+            self.fetch.side_effect = OSError("offline")
+            _, failed = self.get(path)
+            self.assertIn("No stocks could be tested", failed)
+            self.assertEqual(failed.count("Excluded ·"), 2)
+            self.assertNotIn('<dl class="backtest-metrics">', failed)
+
+    def test_all_fills_count_independently_even_when_shared_cash_runs_out(self):
+        with patch("market_scan.universe", return_value={"EE", "DD", "CC", "BB", "AA"}):
+            status, page = self.get("/backtest?scope=market&start=2025-05-06&end=2025-05-08")
+        self.assertEqual(status, 200)
+        self.assertIn("5 trades filled across independent tests", page)
+        self.assertIn("Trades filled</dt><dd>4", page)
+        self.assertIn("Open positions · 4", page)
+        self.assertIn("Daily · Bullish Pin</td><td>103.33</td><td>100.00</td><td>109.99", page)
 
     def test_whole_list_runs_once_per_ticker_and_links_preserve_settings(self):
         status, page = self.get("/backtest?scope=dr1&mode=daily&start=2025-05-06&end=2025-05-09")

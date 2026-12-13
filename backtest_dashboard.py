@@ -1,26 +1,30 @@
-"""Read-only DR1 backtests for watchlists and single stocks."""
-from concurrent.futures import ThreadPoolExecutor
+"""Read-only DR1 backtests for US listings, watchlists and individual stocks."""
+import csv
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from html import escape
 from http.client import HTTPException
+from itertools import islice
+from time import monotonic
 from urllib.parse import urlencode
 
+import market_scan
 from alpaca import AlpacaError
 from alpaca_watchlist import SELECTOR_WATCHLISTS, WATCHLIST_NAME
 from evaluate_signals import download_daily_bars
 from journal_view import chart, performance
-from market_scan import SCAN_WORKERS
 from monitor import valid_symbol
 from paper import STARTING_CASH
 from review_cases import demo_bars
 from risk_agent import RISK_FRACTION
 from signal_selection import RULES, session_date
-from strategy_review import ENTRY_RULES, backtest, portfolio_backtest
+from strategy_review import ENTRY_RULES, PortfolioBacktest, backtest
 from watchlist_dashboard import watchlist_symbols
 
 
-SCOPES = {"dr1": f"{WATCHLIST_NAME} watchlist", "all": "Market signals · All",
+SCOPES = {"market": "All supported US listings", "dr1": f"{WATCHLIST_NAME} watchlist",
+          "all": "Market signals · All",
           **SELECTOR_WATCHLISTS, "single": "Single stock"}
 
 
@@ -38,7 +42,10 @@ def _form(scope, symbol, mode, start, end, latest):
         <label>Entry rule<select name="mode">{_options(ENTRY_RULES, mode)}</select></label>
         <label>Start date<input type="date" name="start" value="{escape(start)}" max="{latest}" required></label>
         <label>End date<input type="date" name="end" value="{escape(end)}" max="{latest}" required></label>
-        <button type="submit">Run backtest</button></form></section>''' + '''
+        <button type="submit">Run backtest</button></form>
+        <p id="market-note"{'' if scope == 'market' else ' hidden'}>A full scan can take a while.
+        It uses today’s US listing directories, which can omit delisted stocks.
+        Only historical candles determine setups and fills.</p></section>''' + '''
         <script>
         const form = document.querySelector('.backtest-controls form');
         const {scope, symbol} = form.elements;
@@ -46,11 +53,15 @@ def _form(scope, symbol, mode, start, end, latest):
         function updateForm() {
             symbol.required = scope.value === 'single';
             symbol.disabled = symbol.closest('label').hidden = !symbol.required;
+            document.getElementById('market-note').hidden = scope.value !== 'market';
             button.disabled = false;
             button.textContent = 'Run backtest';
         }
         scope.addEventListener('change', updateForm);
         window.addEventListener('pageshow', updateForm);
+        form.addEventListener('formdata', event => {
+            if (scope.value === 'market') event.formData.set('progress', '1');
+        });
         form.addEventListener('submit', () => {
             button.disabled = true;
             button.textContent = 'Running…';
@@ -66,10 +77,15 @@ def _outcome(ledger):
         return (f'Shared starting balance ${STARTING_CASH:,.0f} · Pending entries {len(ledger["pending"])} · '
                 '<a href="#stocks">Results by stock</a> · <a href="#activity">Portfolio trades</a>')
     if ledger["position"]:
-        return (f'{ledger["position"]["qty"]} shares open at the end of the period · '
+        position = ledger["position"]
+        return (f'{position["qty"]} shares open · {_pattern(position)} · '
+                f'Entry {position["entry_time"]} at ${position["entry"]:,.2f} · '
+                f'Stop ${position["stop"]:,.2f} · Target ${position["target"]:,.2f} · '
                 f'Unrealised P&amp;L ${ledger["unrealised"]:+,.2f}.')
-    if ledger["pending"] or ledger["history"]:
-        return "The account ended in cash." + pending_text(ledger)
+    if ledger["pending"]:
+        return _pattern(ledger["pending"]) + " ·" + pending_text(ledger)
+    if ledger["history"]:
+        return "The account ended in cash."
     if ledger["blocked"]:
         last = ledger["blocked"][-1]
         return (f'Latest unfilled entry · {escape(last.get("time", last["signal"]))} · '
@@ -83,24 +99,39 @@ def _sharpe(ledger):
     return "N/A" if ledger["sharpe"] is None else f'{ledger["sharpe"]:,.2f}'
 
 
+def _pattern(order):
+    return escape(f'{order["frame"].title()} · {order["confirmation"]}')
+
+
+def _exit_counts(ledger):
+    history = ledger["history"]
+    targets = sum(trade["reason"] in ("target", "gap target") for trade in history)
+    stops = sum(trade["reason"] in ("stop", "gap stop") for trade in history)
+    return targets, stops
+
+
 def _open_positions(ledger):
     positions = ledger["positions"]
     heading = f'<h2>Open positions · {len(positions)}</h2>'
     if not positions:
         return heading + "<p>The portfolio ended in cash.</p>"
     rows = "".join(f'<tr><td>{escape(symbol)}</td><td>{position["qty"]:,}</td>'
+                   f'<td>{_pattern(position)}</td><td>{position["entry"]:,.2f}</td>'
+                   f'<td>{position["stop"]:,.2f}</td><td>{position["target"]:,.2f}</td>'
                    f'<td>{performance(position["unrealised"])}</td></tr>'
                    for symbol, position in sorted(positions.items()))
-    return (heading + '<table><thead><tr><th>Ticker</th><th>Shares</th><th>Open P&amp;L (USD)</th></tr></thead>'
-            f'<tbody>{rows}</tbody><tfoot><tr><td colspan="2">Total</td>'
+    return (heading + '<table><thead><tr><th>Ticker</th><th>Shares</th><th>Pattern</th>'
+            '<th>Entry</th><th>Stop</th><th>Target</th><th>Open P&amp;L (USD)</th></tr></thead>'
+            f'<tbody>{rows}</tbody><tfoot><tr><td colspan="6">Total</td>'
             f'<td>{performance(ledger["unrealised"])}</td></tr></tfoot></table>')
 
 
 def _details(ledger):
     assumptions = f'''<p>The account starts with ${STARTING_CASH:,.0f} and risks up to {RISK_FRACTION:.0%}
-        of equity per trade. Earlier candles establish setups. Breakout and pullback orders can fill
-        from the session after confirmation. When both exits are touched and their order is unknown,
-        the simulator takes the stop.</p>
+        of equity per trade. Pre-period candles supply context only. Each session uses completed daily
+        candles and weeks available by then. Breakout and pullback orders become trades only when
+        filled on a later session. Stops and targets apply from the fill through the last session.
+        When both exits are touched and their order is unknown, the simulator takes the stop.</p>
         <p>ROI includes open shares at the final close. Sharpe divides the mean daily return by its
         sample standard deviation and scales it by √252. Cash days count and the risk-free rate is 0%.
         Returns exclude commissions, slippage and dividends. The broker applies separate screening
@@ -109,7 +140,7 @@ def _details(ledger):
         return "<h2>Replay assumptions</h2>" + assumptions
     return f'''{_open_positions(ledger)}
         <details><summary>Replay assumptions</summary>
-        <p>The portfolio uses a fixed watchlist and Yahoo Finance daily prices. Earlier signals get
+        <p>The portfolio uses Yahoo Finance daily prices. Earlier signals get
         priority, then ticker order. Sale proceeds become available the next session.</p>
         {assumptions}</details>'''
 
@@ -127,18 +158,20 @@ def _results(title, mode, ledger, stock_table=""):
     metrics = (("Return on investment (ROI)", performance(100 * ledger["roi"], "%")),
                ("Annualized Sharpe ratio", _sharpe(ledger)),
                ("Ending equity", f'${ledger["equity"]:,.2f}'),
-               ("Closed trades", len(ledger["history"])))
+               ("Trades filled", len(ledger["history"]) + ledger["open_count"]))
     cards = "".join(f"<div><dt>{name}</dt><dd>{value}</dd></div>" for name, value in metrics)
     portfolio = "positions" in ledger
+    targets, stops = _exit_counts(ledger)
     return f'''<div class="backtest-heading"><h2>{escape(title)}</h2>
-        <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p></div>
+        <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p>
+        <p>Closed trades {len(ledger["history"]):,} · Take profits {targets:,} · Stop losses {stops:,}</p></div>
         <dl class="backtest-metrics">{cards}</dl>
         <p class="backtest-outcome">{_outcome(ledger)}{' ' + reason if reason else ''}</p>
         <div class="backtest-analysis">{chart("Cumulative return", dates, gains, "%")}
         <section class="backtest-details">{_details(ledger)}</section></div>
         {stock_table}
         {trade_history(ledger["history"], "Portfolio trades" if portfolio else "Simulated trades",
-                       show_symbol=portfolio)}'''
+                       show_symbol=portfolio, show_setup=True)}'''
 
 
 def _run_stock(symbol, *, start, end, mode, include_sessions=False):
@@ -146,12 +179,29 @@ def _run_stock(symbol, *, start, end, mode, include_sessions=False):
     warmup = date.fromordinal(max(1, start.toordinal() - 400))
     try:
         bars = download_daily_bars(symbol, warmup, end + timedelta(days=1))
-    except (HTTPException, OSError, ValueError, ArithmeticError, KeyError, TypeError, IndexError):
+    except (HTTPException, OSError, ValueError, ArithmeticError, LookupError, TypeError, AttributeError):
         return 503, f"Daily price history for {symbol} is unavailable. Check the ticker or retry."
     try:
-        return 200, backtest(bars, start, end, mode, include_sessions=include_sessions)
+        return 200, backtest(bars, start, end, mode, selection=RULES, include_sessions=include_sessions)
     except ValueError as exc:
         return 422, str(exc)
+    except (ArithmeticError, OSError, TypeError, IndexError):
+        return 422, f"Invalid daily price history for {symbol}."
+
+
+def _scan_stocks(symbols, run):
+    """Keep at most one history per worker in flight, including on browser disconnect."""
+    remaining = iter(symbols)
+    pending = {}
+    with ThreadPoolExecutor(max_workers=market_scan.SCAN_WORKERS) as pool:
+        while True:
+            for symbol in islice(remaining, market_scan.SCAN_WORKERS - len(pending)):
+                pending[pool.submit(run, symbol)] = symbol
+            if not pending:
+                return
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield pending.pop(future), future.result()
 
 
 def _stock_status(ledger):
@@ -166,29 +216,34 @@ def _stock_status(ledger):
     return "No trade"
 
 
-def _stock_table(results, mode, start, end):
-    rows = []
-    for symbol, (status, result) in results.items():
-        params = urlencode(dict(scope="single", symbol=symbol, mode=mode, start=start, end=end))
-        link = f'<a href="/backtest?{escape(params)}">{escape(symbol)}</a>'
-        if status != 200:
-            rows.append(f'<tr><td>{link}</td><td colspan="6" class="backtest-error">Excluded · {escape(result)}</td></tr>')
-            continue
-        rows.append(f'''<tr><td>{link}</td><td>{len(result["equity_curve"])}</td>
-            <td>{_stock_status(result)}</td><td>{len(result["history"])}</td>
-            <td>{performance(result["equity"] - STARTING_CASH)}</td>
-            <td>{performance(100 * result["roi"], "%")}</td><td>{_sharpe(result)}</td></tr>''')
+def _stock_row(symbol, status, result, mode, start, end):
+    params = urlencode(dict(scope="single", symbol=symbol, mode=mode, start=start, end=end))
+    link = f'<a href="/backtest?{escape(params)}">{escape(symbol)}</a>'
+    if status != 200:
+        return f'<tr><td>{link}</td><td colspan="8" class="backtest-error">Excluded · {escape(result)}</td></tr>'
+    targets, stops = _exit_counts(result)
+    return f'''<tr><td>{link}</td><td>{len(result["equity_curve"])}</td>
+        <td>{_stock_status(result)}</td><td>{len(result["history"]) + result["open_count"]}</td>
+        <td>{targets}</td><td>{stops}</td>
+        <td>{performance(result["equity"] - STARTING_CASH)}</td>
+        <td>{performance(100 * result["roi"], "%")}</td><td>{_sharpe(result)}</td></tr>'''
+
+
+def _stock_table(rows, fills):
     return f'''<article class="backtest-stocks" id="stocks"><h2>Results by stock</h2>
-        <table><caption>Each stock is tested separately with ${STARTING_CASH:,.0f}. Select a ticker to see its trades.</caption>
-        <thead><tr><th>Ticker</th><th>Sessions</th><th>Status</th><th>Closed trades</th>
+        <div class="account-scroll" tabindex="0"><table><caption>{fills:,} {'trade' if fills == 1 else 'trades'} filled across independent tests.
+        Each stock starts with ${STARTING_CASH:,.0f}. The shared portfolio may have less cash available.
+        Select a ticker to see its trades.</caption>
+        <thead><tr><th>Ticker</th><th>Sessions</th><th>Status</th><th>Trades filled</th>
+        <th>Take profits</th><th>Stop losses</th>
         <th>P&amp;L (USD)</th><th>ROI</th><th>Annualized Sharpe</th></tr></thead>
-        <tbody>{"".join(rows)}</tbody></table></article>'''
+        <tbody>{"".join(rows)}</tbody></table></div></article>'''
 
 
-def backtest_page(query):
+def backtest_page(query, *, progress=None):
     """Render market results on submission and a labelled offline example on first visit."""
     latest = datetime.now(timezone.utc).date() - timedelta(days=1)
-    scope = query.get("scope", ["single" if "symbol" in query else "dr1"])[0]
+    scope = query.get("scope", ["single" if "symbol" in query else "market"])[0]
     symbol = query.get("symbol", ["AAPL"])[0].strip().upper()
     mode = query.get("mode", ["combined"])[0]
     start_text = query.get("start", [(latest - timedelta(days=364)).isoformat()])[0]
@@ -204,7 +259,7 @@ def backtest_page(query):
                         '<a href="/backtest">View the fictional example</a></section>')
 
     if scope not in SCOPES:
-        return message(400, "Choose a watchlist or a single stock.")
+        return message(400, "Choose US listings, a watchlist or a single stock.")
     if scope == "single" and not valid_symbol(symbol):
         return message(400, "Enter a US stock ticker such as AAPL or BRK-B.")
     if mode not in ENTRY_RULES:
@@ -223,22 +278,43 @@ def backtest_page(query):
         return 200, form + _results(f"{symbol} · Yahoo Finance daily prices", mode, result)
 
     label = SCOPES[scope]
-    try:
-        symbols, warning = watchlist_symbols(scope)
-    except AlpacaError:
-        return message(503, f"Could not load {label} from Alpaca. Check the connection or retry.")
-    if warning:
-        form += f'<p role="status">{escape(warning)}</p>'
+    if scope == "market":
+        # Listing identifiers only. Today's price, cap and signal screen would
+        # select the historical universe using information from a later date.
+        try:
+            symbols = sorted(market_scan.universe())
+        except (HTTPException, OSError, ValueError, LookupError, TypeError, AttributeError, csv.Error):
+            return message(503, "Could not load the US listing directories. Check the connection or retry.")
+    else:
+        try:
+            symbols, warning = watchlist_symbols(scope)
+        except AlpacaError:
+            return message(503, f"Could not load {label} from Alpaca. Check the connection or retry.")
+        if warning:
+            form += f'<p role="status">{escape(warning)}</p>'
     if not symbols:
         return message(422, f"{label} has no stocks to test. Choose another watchlist or a single stock.")
 
-    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
-        results = dict(zip(symbols, pool.map(run, symbols)))
-    stocks = {s: result for s, (status, result) in results.items() if status == 200}
-    table = _stock_table(results, mode, start, end)
-    if not stocks:
-        status = max(code for code, _ in results.values())
-        return status, form + '<p role="status">No stocks could be tested for this period.</p>' + table
-    count = f"{len(stocks)} of {len(symbols)} stocks" if len(symbols) > 1 else "1 stock"
+    portfolio = PortfolioBacktest()
+    rows = {}
+    tested = fills = error = 0
+    if progress:
+        progress(0, len(symbols))
+    last_update = monotonic()
+    for symbol, (status, result) in _scan_stocks(symbols, run):
+        rows[symbol] = _stock_row(symbol, status, result, mode, start, end)
+        if status == 200:
+            portfolio.add(symbol, result)
+            tested += 1
+            fills += len(result["history"]) + result["open_count"]
+        else:
+            error = max(error, status)
+        if progress and (len(rows) == len(symbols) or monotonic() - last_update >= 1):
+            progress(len(rows), len(symbols))
+            last_update = monotonic()
+    table = _stock_table((rows[symbol] for symbol in symbols), fills)
+    if not tested:
+        return error, form + '<p role="status">No stocks could be tested for this period.</p>' + table
+    count = f"{tested} of {len(symbols)} stocks" if len(symbols) > 1 else "1 stock"
     title = f"{label} portfolio · {count}"
-    return 200, form + _results(title, mode, portfolio_backtest(stocks), table)
+    return 200, form + _results(title, mode, portfolio.replay(), table)

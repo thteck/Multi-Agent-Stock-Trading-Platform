@@ -110,17 +110,20 @@ def portfolio_panel(ledger, symbol=None, include_history=True):
     return holdings + (trade_history(history) if include_history else "")
 
 
-def trade_history(history, title="Trade history", *, show_symbol=False):
+def trade_history(history, title="Trade history", *, show_symbol=False, show_setup=False):
     symbol_heading = "<th>Symbol</th>" if show_symbol else ""
+    setup_heading = "<th>Pattern</th><th>Stop loss</th><th>Take profit</th>" if show_setup else ""
     rows = []
     for t in reversed(history):
         symbol_cell = f'<td>{html.escape(t["symbol"])}</td>' if show_symbol else ""
-        rows.append(f'<tr>{symbol_cell}<td>{trade_date(t["signal"])}</td><td>{trade_date(t["entry_time"])}</td>'
+        setup = (f'<td>{html.escape(t["frame"].title())} · {html.escape(t["confirmation"])}</td>'
+                 f'<td>{t["stop"]:,.2f}</td><td>{t["target"]:,.2f}</td>' if show_setup else "")
+        rows.append(f'<tr>{symbol_cell}<td>{trade_date(t["signal"])}</td>{setup}<td>{trade_date(t["entry_time"])}</td>'
                     f'<td>{trade_date(t["exit_time"])}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td>'
                     f'<td>{t["entry"]:,.2f}</td><td>{t["exit"]:,.2f}</td><td>{EXIT_REASONS[t["reason"]]}</td>'
                     f'<td>{t["pnl"]:+,.2f}</td><td>{t["realised_r"]:+.2f}R</td></tr>')
     table = (f"<table><caption>Latest exits first · prices and P&L in USD</caption>"
-             f"<tr>{symbol_heading}<th>Placed</th><th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
+             f"<tr>{symbol_heading}<th>Placed</th>{setup_heading}<th>Entry date</th><th>Exit date</th><th>Sessions held</th><th>Shares</th><th>Entry</th><th>Exit</th>"
              f"<th>Reason</th><th>P&L</th><th>Realised R</th></tr>{''.join(rows)}</table>"
              if history else "<p>No trades have closed in this replay.</p>")
     return f"<article id='activity'><h2>{title}</h2>{table}</article>"
@@ -335,6 +338,47 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
                 and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))
 
+    def send_html(self, status, content):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content.encode())
+
+    def serve_backtest(self, query):
+        from backtest_dashboard import backtest_page
+
+        # Stream progress on the same request so a market scan needs no saved
+        # jobs, polling or second download of the results.
+        footer = None
+
+        def progress(done, total):
+            nonlocal footer
+            if not done:
+                header, footer = layout("Backtesting", "<!--scan-->").split("<!--scan-->")
+                self.send_html(200, header + f'''<section id="scan">
+                    <h2 id="scan-label">Checking {total:,} stocks</h2>
+                    <progress aria-labelledby="scan-label" max="{total}" value="0"></progress>
+                    <script>function reportScan(count, label) {{
+                        document.querySelector('#scan progress').value = count;
+                        document.getElementById('scan-label').textContent = label;
+                    }}</script></section>''')
+            else:
+                label = (f"Checked {done:,} of {total:,} stocks" if done < total
+                         else f"Checked {total:,} stocks · Replaying portfolio")
+                self.wfile.write(f'<script>reportScan({done}, "{label}")</script>'.encode())
+
+        stream = query.get("progress") == ["1"] and query.get("scope") == ["market"]
+        try:
+            status, body = backtest_page(query, progress=progress if stream else None)
+            if footer is None:
+                self.send_html(status, layout("Backtesting", body))
+            else:
+                self.wfile.write(('<script>document.getElementById("scan").remove()</script>' + body + footer).encode())
+        except ConnectionError:
+            return  # The browser closed the request during the scan.
+
     def do_POST(self):
         if self.path not in ("/strategy-review", "/selector-summary"):
             self.send_error(404)
@@ -397,9 +441,7 @@ class Handler(BaseHTTPRequestHandler):
         status = 200
         try:
             if url.path == "/backtest":
-                from backtest_dashboard import backtest_page
-                status, body = backtest_page(query)
-                content = layout("Backtesting", body)
+                return self.serve_backtest(query)
             elif url.path == "/review-demo":
                 from review_cases import demo
                 from review_panel import render, script
@@ -426,12 +468,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.send_error(400, str(exc))
             return
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(content.encode())
+        self.send_html(status, content)
 
 
 if __name__ == "__main__":

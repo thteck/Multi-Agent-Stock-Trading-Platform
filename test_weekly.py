@@ -7,10 +7,35 @@ from dashboard import FIXTURE
 from market_scan import inspect_frames, inspect_symbol
 from signal_chart import signal_detail
 from signal_selection import RULES, SignalSelection, market_selection
-from weekly import DAY, STRATEGY, completed_weeks
+from weekly import DAY, STRATEGY, completed_weeks, released_weeks
 
 
 class WeeklyStrategyTests(unittest.TestCase):
+    def test_releases_wait_for_saturday_even_on_short_weeks(self):
+        bars = [(4*DAY, 8, 12, 10, 11, 100), (7*DAY, 7, 13, 11, 10, 200),
+                (15*DAY, 9, 15, 10, 14, 50)]
+        first = (9*DAY, (7*DAY, 7, 13, 10, 10, 300))
+        self.assertEqual(list(released_weeks(bars, 9*DAY - 1)), [])
+        self.assertEqual(list(released_weeks(bars, 16*DAY - 1)), [first])
+        self.assertEqual(list(released_weeks(iter(bars), 16*DAY)), [first, (16*DAY, bars[-1])])
+
+    def test_all_releases_preserve_history_beyond_rolling_window(self):
+        bars = [((4 + 7*i)*DAY, 8, 12, 10, 11, 100) for i in range(53)]
+        now = bars[-1][0] + 5*DAY
+        self.assertEqual(list(released_weeks(iter(bars), now)), [(b[0] + 5*DAY, b) for b in bars])
+        self.assertEqual(completed_weeks(iter(bars), now), bars[1:])
+
+    def test_only_validate_candles_in_requested_completed_weeks(self):
+        old = (4*DAY, 8, 12, 10, 11, -1)
+        first = (11*DAY, 8, 12, 10, 11, 100)
+        future = ((4 + 53*7)*DAY, 8, 12, 10, 99, 100)
+        now = future[0]
+        self.assertEqual(completed_weeks([old, first, future], now), [first])
+        with self.assertRaisesRegex(ValueError, "Invalid weekly source candle"):
+            list(released_weeks([old, first], now))
+        with self.assertRaisesRegex(ValueError, "Invalid weekly source candle"):
+            completed_weeks([first, future], now + 5*DAY)
+
     def test_closed_weeks_aggregate_sessions_and_exclude_the_open_week(self):
         # 5 January 1970 is Monday. Thursday is the last session of this holiday week.
         bars = [(day*DAY, *values) for day, values in [
