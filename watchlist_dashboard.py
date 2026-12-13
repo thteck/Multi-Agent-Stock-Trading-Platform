@@ -109,6 +109,19 @@ def _selector_memberships(snapshot, *, refresh):
     return memberships, warning
 
 
+def watchlist_symbols(scope):
+    """Read one fixed set of tickers using the same memberships as Market signals."""
+    if scope == "dr1":
+        return sorted(set(load_watchlist()["symbols"])), ""
+    snapshot = _local_snapshot()
+    memberships, warning = _selector_memberships(snapshot, refresh=True)
+    if warning:
+        if not snapshot:
+            raise alpaca.AlpacaError(warning)
+        warning = f"Alpaca was unavailable. Using the local watchlists from {session_date(snapshot['updated'])}."
+    return list(watchlist_views(None, memberships)[scope]), warning
+
+
 def request_selector_summary(key):
     from selector_summary import summary_status
     if not key or len(key) != 64:

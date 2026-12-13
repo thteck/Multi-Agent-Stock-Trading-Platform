@@ -2,7 +2,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from itertools import groupby
 from math import ceil
 
@@ -142,16 +142,22 @@ def replay_account(db, since):
     reward_column = "reward_r" if "reward_r" in account_columns(db) else "NULL"
     observations = db.execute(f"""SELECT day,symbol,stamp,open,high,low,close,entry,entry_type,entry_floor,stop,target,{reward_column}
         FROM paper_account_bars WHERE stamp>=? ORDER BY day,symbol""", (since,))
+    epoch = date(1970, 1, 1)
+    return replay_sessions((epoch + timedelta(days=day), symbol, dict(zip(fields, values)))
+                           for day, symbol, *values in observations)
+
+
+def replay_sessions(observations, *, record_equity=False):
+    """Replay (session date, symbol, annotated bar) rows ordered by date and symbol."""
     cash = equity = STARTING_CASH
     pending, positions, marks, last_day = {}, {}, {}, {}
-    history = []
+    history, equity_curve = [], []
     for day, group in groupby(observations, key=lambda r: r[0]):
         session = {}
-        for _, symbol, *values in group:
+        for _, symbol, row in group:
             # Keep an outstanding trade at its last verified mark until a long data gap is backfilled.
-            if (symbol in pending or symbol in positions) and day - last_day[symbol] > 7:
+            if (symbol in pending or symbol in positions) and (day - last_day[symbol]).days > 7:
                 continue
-            row = dict(zip(fields, values))
             bar = Candle.from_row(row)
             session[symbol] = (bar, order_from_row(row, bar))
             last_day[symbol] = day
@@ -185,12 +191,17 @@ def replay_account(db, since):
                 pending[symbol] = order
             marks[symbol] = bar.close
         equity = cash + sum(marks[s] * p["qty"] for s, p in positions.items())
+        if record_equity:
+            equity_curve.append((day.isoformat(), equity))
 
     for symbol, position in positions.items():
         position["unrealised"] = (marks[symbol] - position["entry"]) * position["qty"]
-    return dict(cash=cash, equity=equity, pending=pending, positions=positions, history=history,
-                open_count=len(positions), unrealised=sum(p["unrealised"] for p in positions.values()),
-                win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
+    ledger = dict(cash=cash, equity=equity, pending=pending, positions=positions, history=history,
+                  open_count=len(positions), unrealised=sum(p["unrealised"] for p in positions.values()),
+                  win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
+    if record_equity:
+        ledger["equity_curve"] = equity_curve
+    return ledger
 
 
 def load_account(db):

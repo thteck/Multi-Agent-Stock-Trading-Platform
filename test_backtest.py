@@ -2,15 +2,17 @@ import re
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
+from html import unescape
 from io import BytesIO
 from math import sqrt
 from unittest.mock import Mock, patch
 
+from alpaca import AlpacaError
 from dashboard import DashboardServer, Handler
 from paper import STARTING_CASH
 from review_cases import demo_bars
 from signal_selection import RULES
-from strategy_review import backtest
+from strategy_review import ENTRY_RULES, backtest, portfolio_backtest
 
 
 class BacktestTests(unittest.TestCase):
@@ -59,12 +61,44 @@ class BacktestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No completed trading sessions"):
             self.run_window(date(2025, 5, 10), date(2025, 5, 11))
 
+    def test_watchlist_uses_shared_cash_and_one_return_per_day(self):
+        stock = backtest(self.bars, self.signal, date(2025, 5, 9), selection=RULES, include_sessions=True)
+        result = portfolio_backtest(dict.fromkeys(["ZZZ", "CCC", "BBB", "AAA"], stock))
+        # All four trigger together. Only 67 shares of the final stock fit in the account.
+        self.assertEqual([(t["symbol"], t["qty"]) for t in result["history"]],
+                         [("AAA", 300), ("BBB", 300), ("CCC", 300), ("ZZZ", 67)])
+        self.assertEqual(result["equity_curve"], [
+            ("2025-05-06", 100000), ("2025-05-07", Decimal("100164.39")),
+            ("2025-05-08", Decimal("101614.89")), ("2025-05-09", Decimal("106440.22"))])
+        self.assertEqual(result["roi"], Decimal("0.0644022"))
+        self.assertAlmostEqual(float(result["sharpe"]), 11.46018134)
+        self.assertEqual(stock["equity"], 101998)
+
+    def test_one_member_matches_single_stock_for_every_rule(self):
+        for mode in ENTRY_RULES:
+            with self.subTest(mode=mode):
+                stock = backtest(self.bars, self.signal, date(2025, 5, 8), mode,
+                                 selection=RULES, include_sessions=True)
+                result = portfolio_backtest({"AAA": stock})
+                for key in ("equity_curve", "open_count", "unrealised", "roi", "sharpe"):
+                    self.assertEqual(result[key], stock[key])
+
+    def test_different_calendars_keep_last_mark_and_count_each_session_once(self):
+        early = backtest(self.bars, self.signal, date(2025, 5, 7), selection=RULES, include_sessions=True)
+        late = backtest(self.bars, date(2025, 5, 7), date(2025, 5, 9), selection=RULES, include_sessions=True)
+        result = portfolio_backtest({"AAA": early, "BBB": late})
+        self.assertEqual(result["equity_curve"], [
+            ("2025-05-06", 100000), ("2025-05-07", 100051),
+            ("2025-05-08", 100051), ("2025-05-09", 100051)])
+
 
 class BacktestPageTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.enterContext(patch.object(Handler, "log_message"))
         self.fetch = self.enterContext(patch("backtest_dashboard.download_daily_bars", return_value=demo_bars()))
+        self.watchlist = self.enterContext(patch("watchlist_dashboard.load_watchlist",
+                                                return_value={"symbols": ["ZZZ", "AAA", "AAA"]}))
 
     def get(self, path):
         connection = Mock()
@@ -96,6 +130,8 @@ class BacktestPageTests(unittest.TestCase):
     def test_offline_example_and_market_submission(self):
         status, page = self.get("/backtest")
         self.fetch.assert_not_called()
+        self.watchlist.assert_not_called()
+        self.assertIn('<option value="dr1" selected>DR1 watchlist', page)
         self.assertEqual(status, 200)
         self.assertIn('href="/backtest" aria-current="page"', page)
         self.assertIn('Fictional example', page)
@@ -109,9 +145,91 @@ class BacktestPageTests(unittest.TestCase):
         for value in ('MSFT', 'Yahoo Finance daily prices', '2.00%', '$101,998.00', 'Take profit (TP)'):
             self.assertIn(value, page)
         self.assertNotIn('Fictional example', page)
+        self.watchlist.assert_not_called()
+
+    def test_whole_list_runs_once_per_ticker_and_links_preserve_settings(self):
+        status, page = self.get("/backtest?scope=dr1&mode=daily&start=2025-05-06&end=2025-05-09")
+        self.assertEqual(status, 200)
+        self.watchlist.assert_called_once_with()
+        self.assertCountEqual([c.args[0] for c in self.fetch.call_args_list], ["AAA", "ZZZ"])
+        self.assertIn("DR1 watchlist portfolio · 2 of 2 stocks", page)
+        self.assertIn("$103,996.00", page)
+        self.assertIn("4.00%", page)
+        self.assertIn("Portfolio trades", page)
+        self.assertIn("<th>Symbol</th>", page)
+        self.assertEqual(page.count("2.00%"), 2)
+        link = unescape(re.search(r'href="([^"]+)">AAA</a>', page).group(1))
+        status, details = self.get(link)
+        self.assertEqual(status, 200)
+        self.assertIn("AAA · Yahoo Finance daily prices", details)
+        self.assertIn("Daily DR1 · 2025-05-06 to 2025-05-09", details)
+        self.assertIn("$101,998.00", details)
+        self.watchlist.assert_called_once_with()
+
+    def test_market_signals_all_deduplicates_across_frames(self):
+        groups = {"daily": ["AAA", "BBB"], "weekly": ["BBB", "CCC"]}
+        with (patch("watchlist_dashboard._local_snapshot", return_value=None),
+              patch("watchlist_dashboard._selector_memberships", return_value=(groups, ""))):
+            for scope, expected in (("all", ["AAA", "BBB", "CCC"]), *groups.items()):
+                with self.subTest(scope=scope):
+                    self.fetch.reset_mock()
+                    status, page = self.get(f"/backtest?scope={scope}&start=2025-05-06&end=2025-05-09")
+                    self.assertEqual(status, 200)
+                    self.assertCountEqual([c.args[0] for c in self.fetch.call_args_list], expected)
+                    self.assertIn(f'<option value="{scope}" selected>', page)
+        self.watchlist.assert_not_called()
+
+    def test_open_positions_show_portfolio_fills_and_total(self):
+        status, page = self.get("/backtest?scope=dr1&start=2025-05-06&end=2025-05-08")
+        self.assertEqual(status, 200)
+        self.assertIn("Open positions · 2", page)
+        self.assertIn("<td>AAA</td><td>300</td>", page)
+        self.assertIn("<td>ZZZ</td><td>300</td>", page)
+        self.assertIn('class="positive">1,002.00</span>', page)
+        self.assertIn("$101,002.00", page)
+
+    def test_market_signals_discloses_fallback(self):
+        snapshot = {"updated": 1746489600, "plans": [{"frame": "daily", "symbol": "AAA"}]}
+        with (patch("watchlist_dashboard._local_snapshot", return_value=snapshot),
+              patch("watchlist_dashboard.read_selector_watchlists", side_effect=AlpacaError("offline")),
+              patch("watchlist_dashboard._last_memberships", None)):
+            status, page = self.get("/backtest?scope=all&start=2025-05-06&end=2025-05-09")
+        self.assertEqual(status, 200)
+        self.assertIn("Using the local watchlists from 06 May 2025", page)
+        self.assertEqual(self.fetch.call_args.args[0], "AAA")
+
+    def test_unavailable_prices_exclude_only_affected_tickers(self):
+        def fetch(symbol, start, end):
+            if symbol == "ZZZ":
+                raise OSError("offline")
+            return demo_bars()
+
+        path = "/backtest?scope=dr1&start=2025-05-06&end=2025-05-09"
+        self.fetch.side_effect = fetch
+        status, page = self.get(path)
+        self.assertEqual(status, 200)
+        self.assertIn("1 of 2 stocks", page)
+        self.assertIn("Excluded · Daily price history for ZZZ is unavailable", page)
+        self.assertIn("$101,998.00", page)
+        self.fetch.side_effect = OSError("offline")
+        status, page = self.get(path)
+        self.assertEqual(status, 503)
+        self.assertEqual(page.count("Excluded ·"), 2)
+        self.assertNotIn('<dl class="backtest-metrics">', page)
+
+    def test_empty_or_unavailable_watchlist_does_not_substitute_a_stock(self):
+        self.watchlist.return_value = {"symbols": []}
+        status, page = self.get("/backtest?scope=dr1")
+        self.assertEqual(status, 422)
+        self.assertIn("no stocks to test", page)
+        self.watchlist.side_effect = AlpacaError("offline")
+        status, page = self.get("/backtest?scope=dr1")
+        self.assertEqual(status, 503)
+        self.assertIn("Could not load DR1 watchlist", page)
+        self.fetch.assert_not_called()
 
     def test_invalid_inputs_and_unavailable_history_keep_the_form(self):
-        for query in ("symbol=", "symbol=%3Cscript%3E", "mode=other", "start=bad",
+        for query in ("symbol=", "symbol=%3Cscript%3E", "scope=unknown", "mode=other", "start=bad",
                       "start=2025-06-01&end=2025-05-31", "end=9999-01-01"):
             with self.subTest(query=query):
                 status, page = self.get("/backtest?" + query)
@@ -119,6 +237,7 @@ class BacktestPageTests(unittest.TestCase):
                 self.assertIn("Run backtest", page)
                 self.assertNotIn('<dl class="backtest-metrics">', page)
         self.fetch.assert_not_called()
+        self.watchlist.assert_not_called()
         self.fetch.side_effect = OSError("offline")
         status, page = self.get("/backtest?symbol=MSFT")
         self.assertEqual(status, 503)

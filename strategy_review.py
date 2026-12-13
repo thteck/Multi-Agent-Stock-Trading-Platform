@@ -1,12 +1,14 @@
-"""Point-in-time, single-symbol DR1 comparison. No broker or model access."""
+"""Point-in-time DR1 comparisons and portfolio replays. No broker or model access."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from heapq import merge
 from statistics import mean, stdev
 
 import dr1
 import paper
 import weekly
 from langfuse_trace import call_tool, observe
+from portfolio import replay_sessions
 from signal_selection import configured_selection, RULES
 
 
@@ -38,7 +40,7 @@ def _snapshot(version, rows, available=None, signal=None):
                 available_date=_date(available) if rows else None, signal=signal)
 
 
-def _ledger(rows, events, mode, *, record_equity=False):
+def _ledger(rows, events, mode, *, record_equity=False, include_sessions=False):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
     decisions, scheduled = [], {}
     for available, group in sorted(events.items()):
@@ -84,6 +86,9 @@ def _ledger(rows, events, mode, *, record_equity=False):
             row = dict(row, **bracket)
         annotated.append(row)
     ledger = paper.replay(annotated, record_equity=record_equity)
+    if include_sessions:
+        # Replay the original instructions against shared cash, including unfilled orders.
+        ledger["sessions"] = annotated
     for blocked in ledger["blocked"]:
         # A later cancellation is not known on the decision date.
         if "time" not in blocked:
@@ -165,7 +170,7 @@ def compare(symbol, daily, now, selection=None):
     return dict(evidence=dict(symbol=symbol, daily=day, weekly=week, decision=decision), ledgers=ledgers)
 
 
-def backtest(daily, start: date, end: date, mode="combined", *, selection=None):
+def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False):
     """Start in cash, warm up on earlier bars and score sessions in the inclusive window."""
     if start > end:
         raise ValueError("Start date must be on or before the end date.")
@@ -177,7 +182,24 @@ def backtest(daily, start: date, end: date, mode="combined", *, selection=None):
     window = [row for row in rows if row["time"] >= first]
     if not window:
         raise ValueError("No completed trading sessions in the selected period.")
-    ledger = _ledger(window, events, mode, record_equity=True)
+    ledger = _ledger(window, events, mode, record_equity=True, include_sessions=include_sessions)
+    return _performance(ledger)
+
+
+def portfolio_backtest(stocks):
+    """Use a single balance and record one equity mark per distinct trading day."""
+    if not stocks:
+        raise ValueError("No stocks have usable price history for this period.")
+
+    def observations(symbol, ledger):
+        for row in ledger["sessions"]:
+            yield date.fromisoformat(row["time"]), symbol, row
+
+    streams = [observations(symbol, ledger) for symbol, ledger in stocks.items()]
+    return _performance(replay_sessions(merge(*streams), record_equity=True))
+
+
+def _performance(ledger):
     previous = paper.STARTING_CASH
     returns = []
     for _, equity in ledger["equity_curve"]:
