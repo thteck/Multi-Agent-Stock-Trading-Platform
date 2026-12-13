@@ -112,6 +112,9 @@ class BacktestPageTests(unittest.TestCase):
         headers, body = response.decode().split("\r\n\r\n", 1)
         return int(headers.split()[1]), body
 
+    def stock_links(self, page):
+        return re.findall(r'href="/backtest\?scope=single[^"]*">([^<]+)</a>', page)
+
     def test_backtesting_stays_last_after_following_each_main_link(self):
         paths = ["/", "/orders", "/history", "/backtest"]
         with (patch("dashboard.account_overview", return_value=""),
@@ -189,8 +192,7 @@ class BacktestPageTests(unittest.TestCase):
         self.assertIn("Daily · Bullish Pin</td><td>100.00</td><td>109.99", page)
         self.assertIn("Take profit (TP)", page)
         self.assertIn("Stop loss (SL)", page)
-        self.assertIn("No trade</td><td>0", page)
-        self.assertIn("Excluded · Daily price history for OFF is unavailable", page)
+        self.assertEqual(self.stock_links(page), ["AAA", "BRK-B"])
         self.assertIn("$100,999.00", page)
 
     def test_unavailable_listing_directory_does_not_fall_back_to_watchlists(self):
@@ -203,18 +205,20 @@ class BacktestPageTests(unittest.TestCase):
 
     def test_market_form_streams_progress_and_one_final_report(self):
         path = "/backtest?scope=market&progress=1&mode=daily&start=2025-05-06&end=2025-05-09"
+        self.fetch.side_effect = lambda symbol, *_: demo_bars() if symbol == "AAA" else demo_bars()[:47]
         with patch("market_scan.universe", return_value={"ZZZ", "AAA"}):
             status, page = self.get(path)
             self.assertEqual(status, 200)
             self.assertEqual(page.count("<!doctype html>"), 1)
             self.assertLess(page.index('max="2" value="0"'), page.index('reportScan(2, "Checked 2 stocks'))
             self.assertLess(page.index('reportScan(2,'), page.index("portfolio · 2 of 2 stocks"))
+            self.assertEqual(self.stock_links(page), ["AAA"])
             self.assertTrue(page.endswith("</main></body></html>"))
             self.assertEqual(self.fetch.call_count, 2)
             self.fetch.side_effect = OSError("offline")
             _, failed = self.get(path)
             self.assertIn("No stocks could be tested", failed)
-            self.assertEqual(failed.count("Excluded ·"), 2)
+            self.assertEqual(self.stock_links(failed), [])
             self.assertNotIn('<dl class="backtest-metrics">', failed)
 
     def test_all_fills_count_independently_even_when_shared_cash_runs_out(self):
@@ -224,6 +228,7 @@ class BacktestPageTests(unittest.TestCase):
         self.assertIn("5 trades filled across independent tests", page)
         self.assertIn("Trades filled</dt><dd>4", page)
         self.assertIn("Open positions · 4", page)
+        self.assertEqual(self.stock_links(page), ["AA", "BB", "CC", "DD", "EE"])
         self.assertIn("Daily · Bullish Pin</td><td>103.33</td><td>100.00</td><td>109.99", page)
 
     def test_whole_list_runs_once_per_ticker_and_links_preserve_settings(self):
@@ -288,13 +293,30 @@ class BacktestPageTests(unittest.TestCase):
         status, page = self.get(path)
         self.assertEqual(status, 200)
         self.assertIn("1 of 2 stocks", page)
-        self.assertIn("Excluded · Daily price history for ZZZ is unavailable", page)
+        self.assertEqual(self.stock_links(page), ["AAA"])
         self.assertIn("$101,998.00", page)
         self.fetch.side_effect = OSError("offline")
         status, page = self.get(path)
         self.assertEqual(status, 503)
-        self.assertEqual(page.count("Excluded ·"), 2)
+        self.assertIn("No stocks could be tested", page)
+        self.assertEqual(self.stock_links(page), [])
         self.assertNotIn('<dl class="backtest-metrics">', page)
+
+    def test_pending_and_cancelled_orders_do_not_create_stock_rows(self):
+        def history(symbol, *_):
+            bars = demo_bars()
+            if symbol == "AAA":
+                return bars[:47]  # Confirmation with no later session to fill.
+            bars[47] = (bars[47][0], 98, 101, 99, 100, 1000)  # Gap below the stop.
+            return bars
+
+        self.fetch.side_effect = history
+        status, page = self.get("/backtest?scope=dr1&start=2025-05-06&end=2025-05-09")
+        self.assertEqual(status, 200)
+        self.assertIn("2 of 2 stocks", page)
+        self.assertIn("Pending entries 1", page)
+        self.assertIn("No trades filled during the selected period.", page)
+        self.assertEqual(self.stock_links(page), [])
 
     def test_empty_or_unavailable_watchlist_does_not_substitute_a_stock(self):
         self.watchlist.return_value = {"symbols": []}

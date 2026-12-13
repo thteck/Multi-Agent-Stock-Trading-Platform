@@ -474,7 +474,6 @@ header nav a:hover{background:#223b52}
 .backtest-controls button:disabled {cursor:progress;opacity:.72}
 .backtest-stocks td:first-child {font-weight:600}
 .backtest-stocks tr:hover td {background:#f5f8fb}
-.backtest-stocks .backtest-error {text-align:left;color:#92420e;white-space:normal}
 .backtest-heading {margin:24px 0 12px}
 .backtest-heading h2 {margin:0;font-size:22px}
 .backtest-heading p {margin:4px 0;font-size:14px}

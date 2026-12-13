@@ -204,35 +204,26 @@ def _scan_stocks(symbols, run):
                 yield pending.pop(future), future.result()
 
 
-def _stock_status(ledger):
-    if ledger["position"]:
-        return "Open"
-    if ledger["pending"]:
-        return "Pending"
-    if ledger["history"]:
-        return "Closed"
-    if ledger["blocked"]:
-        return "Unfilled"
-    return "No trade"
-
-
-def _stock_row(symbol, status, result, mode, start, end):
+def _stock_row(symbol, result, fills, mode, start, end):
     params = urlencode(dict(scope="single", symbol=symbol, mode=mode, start=start, end=end))
     link = f'<a href="/backtest?{escape(params)}">{escape(symbol)}</a>'
-    if status != 200:
-        return f'<tr><td>{link}</td><td colspan="8" class="backtest-error">Excluded · {escape(result)}</td></tr>'
+    status = "Open" if result["open_count"] else "Closed"
     targets, stops = _exit_counts(result)
     return f'''<tr><td>{link}</td><td>{len(result["equity_curve"])}</td>
-        <td>{_stock_status(result)}</td><td>{len(result["history"]) + result["open_count"]}</td>
+        <td>{status}</td><td>{fills}</td>
         <td>{targets}</td><td>{stops}</td>
         <td>{performance(result["equity"] - STARTING_CASH)}</td>
         <td>{performance(100 * result["roi"], "%")}</td><td>{_sharpe(result)}</td></tr>'''
 
 
 def _stock_table(rows, fills):
-    return f'''<article class="backtest-stocks" id="stocks"><h2>Results by stock</h2>
+    heading = '<article class="backtest-stocks" id="stocks"><h2>Results by stock</h2>'
+    if not fills:
+        return heading + '<p>No trades filled during the selected period.</p></article>'
+    return f'''{heading}
         <div class="account-scroll" tabindex="0"><table><caption>{fills:,} {'trade' if fills == 1 else 'trades'} filled across independent tests.
-        Each stock starts with ${STARTING_CASH:,.0f}. The shared portfolio may have less cash available.
+        Only stocks with filled trades are shown. Each stock starts with ${STARTING_CASH:,.0f}.
+        The shared portfolio may have less cash available.
         Select a ticker to see its trades.</caption>
         <thead><tr><th>Ticker</th><th>Sessions</th><th>Status</th><th>Trades filled</th>
         <th>Take profits</th><th>Stop losses</th>
@@ -301,20 +292,22 @@ def backtest_page(query, *, progress=None):
     if progress:
         progress(0, len(symbols))
     last_update = monotonic()
-    for symbol, (status, result) in _scan_stocks(symbols, run):
-        rows[symbol] = _stock_row(symbol, status, result, mode, start, end)
+    for checked, (symbol, (status, result)) in enumerate(_scan_stocks(symbols, run), 1):
         if status == 200:
             portfolio.add(symbol, result)
             tested += 1
-            fills += len(result["history"]) + result["open_count"]
+            stock_fills = len(result["history"]) + result["open_count"]
+            if stock_fills:
+                rows[symbol] = _stock_row(symbol, result, stock_fills, mode, start, end)
+                fills += stock_fills
         else:
             error = max(error, status)
-        if progress and (len(rows) == len(symbols) or monotonic() - last_update >= 1):
-            progress(len(rows), len(symbols))
+        if progress and (checked == len(symbols) or monotonic() - last_update >= 1):
+            progress(checked, len(symbols))
             last_update = monotonic()
-    table = _stock_table((rows[symbol] for symbol in symbols), fills)
     if not tested:
-        return error, form + '<p role="status">No stocks could be tested for this period.</p>' + table
+        return message(error, "No stocks could be tested for this period. Check price history or retry.")
+    table = _stock_table((rows[symbol] for symbol in symbols if symbol in rows), fills)
     count = f"{tested} of {len(symbols)} stocks" if len(symbols) > 1 else "1 stock"
     title = f"{label} portfolio · {count}"
     return 200, form + _results(title, mode, portfolio.replay(), table)
