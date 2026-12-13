@@ -1,3 +1,4 @@
+import re
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
@@ -5,7 +6,7 @@ from io import BytesIO
 from math import sqrt
 from unittest.mock import Mock, patch
 
-from dashboard import Handler
+from dashboard import DashboardServer, Handler
 from paper import STARTING_CASH
 from review_cases import demo_bars
 from signal_selection import RULES
@@ -73,6 +74,24 @@ class BacktestPageTests(unittest.TestCase):
         Handler(connection, ("127.0.0.1", 0), Mock(server_port=8765))
         headers, body = response.decode().split("\r\n\r\n", 1)
         return int(headers.split()[1]), body
+
+    def test_backtesting_stays_last_after_following_each_main_link(self):
+        paths = ["/", "/orders", "/history", "/backtest"]
+        with (patch("dashboard.account_overview", return_value=""),
+              patch("watchlist_dashboard._local_snapshot", return_value=None),
+              patch("watchlist_dashboard._selector_memberships", return_value=({"daily": [], "weekly": []}, ""))):
+            for path in paths:
+                with self.subTest(path=path):
+                    status, page = self.get(path)
+                    self.assertEqual(status, 200)
+                    nav = page.split('<nav aria-label="Main navigation">', 1)[1].split("</nav>", 1)[0]
+                    self.assertEqual(re.findall(r'href="([^"]+)"', nav), paths)
+                    self.assertIn(f'href="{path}" aria-current="page"', nav)
+
+    def test_second_dashboard_cannot_share_a_running_dashboard_port(self):
+        server = self.enterContext(DashboardServer(("127.0.0.1", 0), Handler))
+        with self.assertRaises(OSError):
+            self.enterContext(DashboardServer(server.server_address, Handler))
 
     def test_offline_example_and_market_submission(self):
         status, page = self.get("/backtest")

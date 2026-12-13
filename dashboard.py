@@ -1,6 +1,7 @@
 """Local assessment UI for selector decisions, simulations and broker records."""
 import html
 import json
+import socket
 import sqlite3
 import time
 from contextlib import closing
@@ -313,6 +314,18 @@ def scanner_page(selected=None, frame="all"):
     return watchlist_page(selected, frame)
 
 
+class DashboardServer(ThreadingHTTPServer):
+    """Keep different dashboard processes from serving the same local URL."""
+    allow_reuse_port = False
+
+    def server_bind(self):
+        # Windows permits multiple listeners with HTTPServer's default SO_REUSEADDR.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         self.log_message("portfolio request status=%s", code)
@@ -423,8 +436,17 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     import argparse
+    import sys
+
+    # Lazy imports in the watchlist and replay views must use the running layout.
+    sys.modules.setdefault("dashboard", sys.modules[__name__])
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
-    server = ThreadingHTTPServer(("127.0.0.1", parser.parse_args().port), Handler)
-    print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
-    server.serve_forever()
+    port = parser.parse_args().port
+    try:
+        server = DashboardServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        parser.exit(1, f"Cannot start the dashboard on 127.0.0.1:{port}. {exc}\n")
+    with server:
+        print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()
