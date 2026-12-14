@@ -32,7 +32,7 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.snapshot = dict(account=self.account, positions=[], orders=[])
         self.client_id = execution.identifier(self.account["id"], "TEST", stamp)
         self.order = dict(id="00000000-0000-0000-0000-000000000001", client_order_id=self.client_id,
-                          symbol="TEST", side="buy", order_class="bracket", status="accepted", qty="96", filled_qty="0",
+                          symbol="TEST", side="buy", order_class="bracket", status="accepted", qty="300", filled_qty="0",
                           submitted_at=self.now.isoformat(), limit_price="103.33", legs=[
                               dict(side="sell", type="stop", stop_price="100.00"),
                               dict(side="sell", type="limit", limit_price="109.99")])
@@ -110,6 +110,7 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.submit.assert_called_once()
 
     def test_selector_cutoff_is_strict_independent_and_applies_when_paused(self):
+        self.account.update(cash="101000", equity="101000")  # Both eligible 500-share orders fit.
         plans = [self.plan("ONE", "daily", 102.01), self.plan("ONE", "weekly", 102.01, 102),
                  self.plan("TWO", "daily", 102), self.plan("LOW", "daily", 90),
                  self.plan("STALE", "weekly", 110)]
@@ -131,7 +132,7 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(rows[1]["gap_pct"], .9 / 101.8 * 100)
         selected = rows[1]["risk"]
         self.assertEqual((selected["qty"], selected["remaining_trades"], selected["remaining_trades_after"]),
-                         (98, 1, 0))
+                         (500, 1, 0))
         self.assertEqual(rows[2]["risk"]["qty"], 0)
         self.assertEqual(rows[2]["risk"]["remaining_trades"], 0)
         self.submit.assert_not_called()
@@ -230,17 +231,36 @@ class WatchlistExecutionTests(unittest.TestCase):
     def paper(self, plans, **kwargs):
         return self.select(plans, shadow=False, **kwargs)
 
-    def test_bracket_uses_existing_risk_limits_without_database(self):
+    def test_fixed_risk_matches_daily_and_weekly_shadow_and_paper_plans(self):
+        self.account.update(equity="115000")
+        orders = self.use_paper_order_store()
+        plans = [self.plan("ABC", "daily", 70, 70), self.plan("XYZ", "weekly", 70, 70)]
+        for plan in plans:
+            plan["evidence"].update(stop="60", target="90", peak="92")
+        shadow = self.select(plans)
+        self.submit.assert_not_called()
+        submitted = self.paper(plans)
+        self.assertEqual([d["state"] for d in shadow], ["selected", "selected"])
+        self.assertEqual([d["state"] for d in submitted], ["submitted", "submitted"])
+        self.assertEqual([d["risk"] for d in shadow], [d["risk"] for d in submitted])
+        self.assertEqual(len(orders), 2)
+        for order in orders.values():
+            self.assertEqual((order["qty"], order["limit_price"], order["stop_loss"]["stop_price"],
+                              order["take_profit"]["limit_price"]), ("100", "70", "60", "90"))
+
+    def test_bracket_uses_rounded_model_size_without_database(self):
         with patch("sqlite3.connect", side_effect=AssertionError("Database used")):
             row, = self.paper([self.candidate])
             self.assertEqual(row["state"], "submitted")
         payload = self.submit.call_args.args[1]
-        self.assertEqual((payload["qty"], payload["limit_price"], payload["time_in_force"]), ("96", "103.33", "gtc"))
+        self.assertEqual((payload["qty"], payload["limit_price"], payload["time_in_force"]), ("300", "103.33", "gtc"))
         self.assertEqual(payload["stop_loss"], {"stop_price": "100.00"})
         self.assertEqual(payload["take_profit"], {"limit_price": "109.99"})
         self.assertEqual(str(row["risk"]["qty"]), payload["qty"])
-        self.assertEqual(Decimal(row["risk"]["notional"]), Decimal("9919.68"))
-        self.assertEqual(Decimal(row["risk"]["stop_risk"]), Decimal("319.68"))
+        self.assertEqual(Decimal(row["risk"]["model_qty"]), 1000 / Decimal("3.33"))
+        self.assertEqual(Decimal(row["risk"]["notional"]), Decimal("30999.00"))
+        self.assertEqual(Decimal(row["risk"]["stop_risk"]), Decimal("999.00"))
+        self.assertEqual(Decimal(row["risk"]["target_gain"]), Decimal("1998.00"))
         self.assertEqual((row["risk"]["remaining_trades"], row["risk"]["remaining_trades_after"]), (5, 4))
 
     def test_restart_recovers_closed_order_without_resubmission(self):
@@ -249,14 +269,15 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.submit.assert_not_called()
 
     def test_snapshot_lag_does_not_release_earlier_cash_reservations(self):
-        self.account["cash"] = "11000"
-        self.account["buying_power"] = "10000"
+        self.account["buying_power"] = "61997.99"  # One cent short of two 300-share orders.
         accepted = self.use_paper_order_store()
-        self.paper([self.candidate_at(s) for s in ("AAA", "BBB", "CCC")])
-        self.assertTrue(accepted)
-        committed = sum(Decimal(o["limit_price"]) * int(o["qty"]) for o in accepted.values())
-        self.assertLessEqual(committed, Decimal(self.account["buying_power"]))
-        self.assertTrue(all(0 < int(o["qty"]) <= 96 for o in accepted.values()))
+        plans = [self.candidate_at(s) for s in ("AAA", "BBB", "CCC")]
+        for shadow in (True, False):
+            rows = self.select(plans, shadow=shadow)
+            self.assertEqual([r["risk"]["qty"] for r in rows], [300, 0, 0])
+            self.assertEqual([r["state"] for r in rows[1:]], ["deferred", "deferred"])
+            self.assertTrue(all(r["risk"]["code"] == "insufficient_funds" for r in rows[1:]))
+        self.assertEqual([(o["symbol"], o["qty"]) for o in accepted.values()], [("AAA", "300")])
 
     def test_ambiguous_post_never_repeats_and_blocks_other_entries(self):
         self.submit.side_effect = broker.PaperAPIError("timeout")
@@ -268,6 +289,8 @@ class WatchlistExecutionTests(unittest.TestCase):
         self.submit.assert_called_once()
 
     def test_four_nearest_of_eleven_plus_held_never_exceed_five_across_passes_and_restart(self):
+        # Fund all four full sizes so the slot limit determines the cutoff.
+        self.account.update(cash="500000", buying_power="500000", equity="500000")
         self.snapshot["positions"] = [dict(symbol="LEGN", qty="17")]
         self.snapshot["orders"] = [dict(id="stop", symbol="LEGN", side="sell", status="held")]
         specs = [("SMALL", 20.4, 20), ("TIEC", 101.5, 100), ("TIEB", 101.5, 100), ("NEAR", 120, 120),
@@ -279,6 +302,7 @@ class WatchlistExecutionTests(unittest.TestCase):
         # HIGH has a $3 gap, SMALL only $0.40, but HIGH is nearer in percentage terms.
         # The three TIE names share a price and entry. Only two slots remain.
         self.assertEqual([o["symbol"] for o in accepted.values()], ["NEAR", "HIGH", "TIEA", "TIEB"])
+        self.assertEqual({o["qty"] for o in accepted.values()}, {"500"})
         # Alpaca acknowledges the buys by client ID before open orders show them.
         # Re-ranking the remaining stocks must not create additional exposure.
         for c in candidates:

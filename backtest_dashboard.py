@@ -12,14 +12,15 @@ from urllib.parse import urlencode
 import market_scan
 from alpaca import AlpacaError
 from alpaca_watchlist import SELECTOR_WATCHLISTS, WATCHLIST_NAME
+from dr1 import REWARD_R
 from evaluate_signals import download_daily_bars
-from journal_view import chart, performance
+from journal_view import chart, performance, share_count
 from monitor import valid_symbol
 from paper import STARTING_CASH
 from review_cases import demo_bars
 from risk_agent import RISK_FRACTION
 from signal_selection import RULES, session_date
-from strategy_review import ENTRY_RULES, PortfolioBacktest, backtest
+from strategy_review import BACKTEST_RISK, ENTRY_RULES, PortfolioBacktest, backtest
 from watchlist_dashboard import watchlist_symbols
 
 
@@ -74,11 +75,11 @@ def _outcome(ledger):
     from dashboard import pending_text
 
     if "positions" in ledger:
-        return (f'Shared starting balance ${STARTING_CASH:,.0f} · Pending entries {len(ledger["pending"])} · '
+        return (f'Pending entries {len(ledger["pending"])} · '
                 '<a href="#stocks">Results by stock</a> · <a href="#activity">Portfolio trades</a>')
     if ledger["position"]:
         position = ledger["position"]
-        return (f'{position["qty"]} shares open · {_pattern(position)} · '
+        return (f'{share_count(position["qty"])} shares open · {_pattern(position)} · '
                 f'Entry {position["entry_time"]} at ${position["entry"]:,.2f} · '
                 f'Stop ${position["stop"]:,.2f} · Target ${position["target"]:,.2f} · '
                 f'Unrealised P&amp;L ${ledger["unrealised"]:+,.2f}.')
@@ -115,7 +116,7 @@ def _open_positions(ledger):
     heading = f'<h2>Open positions · {len(positions)}</h2>'
     if not positions:
         return heading + "<p>The portfolio ended in cash.</p>"
-    rows = "".join(f'<tr><td>{escape(symbol)}</td><td>{position["qty"]:,}</td>'
+    rows = "".join(f'<tr><td>{escape(symbol)}</td><td>{share_count(position["qty"])}</td>'
                    f'<td>{_pattern(position)}</td><td>{position["entry"]:,.2f}</td>'
                    f'<td>{position["stop"]:,.2f}</td><td>{position["target"]:,.2f}</td>'
                    f'<td>{performance(position["unrealised"])}</td></tr>'
@@ -127,8 +128,10 @@ def _open_positions(ledger):
 
 
 def _details(ledger):
-    assumptions = f'''<p>The account starts with ${STARTING_CASH:,.0f} and risks up to {RISK_FRACTION:.0%}
-        of equity per trade. Pre-period candles supply context only. Each session uses completed daily
+    assumptions = f'''<p>Shares = ${BACKTEST_RISK:,.0f} ÷ (fill price − stop price). The risk budget stays
+        fixed after wins and losses. The simulation allows fractional shares and skips entries
+        when cash cannot cover the full position. Gaps settle at the stop or target price.</p>
+        <p>Pre-period candles supply context only. Each session uses completed daily
         candles and weeks available by then. Breakout and pullback orders become trades only when
         filled on a later session. Stops and targets apply from the fill through the last session.
         When both exits are touched and their order is unknown, the simulator takes the stop.</p>
@@ -162,9 +165,13 @@ def _results(title, mode, ledger, stock_table=""):
     cards = "".join(f"<div><dt>{name}</dt><dd>{value}</dd></div>" for name, value in metrics)
     portfolio = "positions" in ledger
     targets, stops = _exit_counts(ledger)
+    skips = f' · Skipped for insufficient cash {ledger["cash_skips"]:,}' if ledger["cash_skips"] else ""
     return f'''<div class="backtest-heading"><h2>{escape(title)}</h2>
         <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p>
-        <p>Closed trades {len(ledger["history"]):,} · Take profits {targets:,} · Stop losses {stops:,}</p></div>
+        <p><strong>1R = ${BACKTEST_RISK:,.0f}</strong> ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital)
+        · Stop −${BACKTEST_RISK:,.0f} (−1R) · Target +${BACKTEST_RISK * REWARD_R:,.0f} (+{REWARD_R}R)</p>
+        <p>Closed trades {len(ledger["history"]):,} · Take profits {targets:,} · Stop losses {stops:,}
+        · Realised {ledger["realised_r"]:+,.0f}R{skips}</p></div>
         <dl class="backtest-metrics">{cards}</dl>
         <p class="backtest-outcome">{_outcome(ledger)}{' ' + reason if reason else ''}</p>
         <div class="backtest-analysis">{chart("Cumulative return", dates, gains, "%")}
@@ -212,6 +219,7 @@ def _stock_row(symbol, result, fills, mode, start, end):
     return f'''<tr><td>{link}</td><td>{len(result["equity_curve"])}</td>
         <td>{status}</td><td>{fills}</td>
         <td>{targets}</td><td>{stops}</td>
+        <td>{performance(result["realised_r"], "R")}</td>
         <td>{performance(result["equity"] - STARTING_CASH)}</td>
         <td>{performance(100 * result["roi"], "%")}</td><td>{_sharpe(result)}</td></tr>'''
 
@@ -223,10 +231,10 @@ def _stock_table(rows, fills):
     return f'''{heading}
         <div class="account-scroll" tabindex="0"><table><caption>{fills:,} {'trade' if fills == 1 else 'trades'} filled across independent tests.
         Only stocks with filled trades are shown. Each stock starts with ${STARTING_CASH:,.0f}.
-        The shared portfolio may have less cash available.
+        The shared portfolio skips any entry it cannot fund in full.
         Select a ticker to see its trades.</caption>
         <thead><tr><th>Ticker</th><th>Sessions</th><th>Status</th><th>Trades filled</th>
-        <th>Take profits</th><th>Stop losses</th>
+        <th>Take profits</th><th>Stop losses</th><th>Realised R</th>
         <th>P&amp;L (USD)</th><th>ROI</th><th>Annualized Sharpe</th></tr></thead>
         <tbody>{"".join(rows)}</tbody></table></div></article>'''
 

@@ -459,6 +459,14 @@ header nav a:hover{background:#223b52}
 .watchlist-tabs span {display:block;font-weight:400}
 .selector-panel {min-width:0;padding:18px;overflow-wrap:anywhere}
 .selector-panel p {margin:8px 0 0;font-size:16px;line-height:1.5;color:#304a5e}
+.selector-stack {display:grid;min-width:0;gap:12px}
+.selector-stack section {margin:0}
+.selector-risk {padding:18px}
+.selector-risk h3 {font-size:15px;border-top:1px solid #d8e0e7;padding-top:14px;margin:12px 0 8px}
+.selector-risk dl {display:block;margin:0}
+.selector-risk dl div {display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;border:0;padding:5px 0}
+.selector-risk dd {font-size:16px;margin:0}
+.selector-risk p {margin:10px 0 0;font-size:13px}
 .selector-removals {padding-left:18px;font-size:14px;color:#304a5e;overflow-wrap:anywhere}
 .selector-removals li {margin:10px 0}
 

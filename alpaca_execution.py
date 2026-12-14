@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from alpaca import AlpacaError, BASE_URL, NoRedirect
+from dr1 import profit_target
 
 
 class PaperAPIError(AlpacaError):
@@ -85,7 +86,7 @@ def submit(keys, payload):
                                (payload["stop_loss"]["stop_price"], payload["limit_price"],
                                 payload["take_profit"]["limit_price"])]
         if (any(not p.is_finite() or p != p.quantize(Decimal(".01")) for p in (stop, entry, target))
-                or not 0 < stop < entry < target or target - entry < 2 * (entry - stop)):
+                or not 0 < stop < entry < target or target != profit_target(entry, stop)):
             raise ValueError()
     except (KeyError, TypeError, ValueError, InvalidOperation):
         raise AlpacaError("Invalid DR1 paper bracket.") from None

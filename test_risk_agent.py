@@ -10,18 +10,29 @@ class RiskAgentTests(unittest.TestCase):
     def setUp(self):
         self.account = dict(equity="100000", cash="100000", buying_power="200000")
 
-    def test_quantity_respects_stop_risk_position_value_cash_and_buying_power(self):
+    def test_risk_unit_is_fixed_across_equity_changes(self):
+        for equity in ("95000", "100000", "124000"):
+            with self.subTest(equity=equity):
+                agent = RiskAgent(dict(self.account, equity=equity), [], [])
+                size = agent.size_position("ABC", "70", "60")
+                self.assertEqual((size["risk_budget"], size["risk_per_share"], Decimal(size["model_qty"])),
+                                 ("1000.00", "10.00", 100))
+                self.assertEqual((size["qty"], size["notional"], size["stop_risk"], size["target_gain"]),
+                                 (100, "7000.00", "1000.00", "2000.00"))
+
+    def test_quantity_rounds_down_only_once_without_a_position_value_cap(self):
         cases = [
-            ("70.01", {}, 33, "3300.00", "989.67"),             # stop risk
-            ("99", {}, 100, "10000.00", "100.00"),             # position value
-            ("99", {"cash": "299.99"}, 2, "200.00", "2.00"),
-            ("99", {"buying_power": "199.99"}, 1, "100.00", "1.00"),
+            ("100", "70.01", 33, "3300.00", "989.67"),
+            ("100", "99", 1000, "100000.00", "1000.00"),
+            ("103.33", "100", 300, "30999.00", "999.00"),
         ]
-        for stop, changes, qty, notional, stop_risk in cases:
-            with self.subTest(stop=stop, changes=changes):
-                agent = RiskAgent(dict(self.account, **changes), [], [])
-                size = agent.size_position("ABC", "100", stop)
+        for entry, stop, qty, notional, stop_risk in cases:
+            with self.subTest(entry=entry, stop=stop):
+                agent = RiskAgent(self.account, [], [])
+                size = agent.size_position("ABC", entry, stop)
                 self.assertEqual((size["qty"], size["notional"], size["stop_risk"]), (qty, notional, stop_risk))
+                self.assertEqual(Decimal(size["model_qty"]), 1000 / (Decimal(entry) - Decimal(stop)))
+                self.assertEqual(Decimal(size["target_gain"]), 2 * Decimal(stop_risk))
                 self.assertEqual((size["remaining_trades"], size["remaining_trades_after"]), (5, 4))
                 self.assertEqual(agent.trade_capacity(), 5)  # Sizing a proposal doesn't reserve a slot.
                 self.assertEqual(json.loads(json.dumps(size)), size)
@@ -36,18 +47,33 @@ class RiskAgentTests(unittest.TestCase):
             decision = agent.size_position(symbol, "100", "99")
             self.assertEqual((decision["code"], decision["qty"], decision["remaining_trades_after"]),
                              ("duplicate_symbol", 0, 1))
-        size = agent.size_position("CLOSED", "100", "99")
+        size = agent.size_position("CLOSED", "100", "90")
         self.assertEqual((size["qty"], size["remaining_trades"], size["remaining_trades_after"]), (100, 1, 0))
 
     def test_partial_open_and_unreported_buys_are_reserved_once_from_each_balance(self):
         # The broker has already deducted the reported buy from buying power.
         orders = [dict(symbol="A", side="buy", qty="10", filled_qty="4", limit_price="10")]
         unreported = [dict(symbol="B", side="buy", qty="3", filled_qty="1", limit_price="15")]
-        for cash, buying_power, expected in [("500", "200", 17), ("180", "400", 9)]:
-            with self.subTest(cash=cash):
+        # $10,000 needed. Reserve $60 against cash and $30 against both balances.
+        for cash, buying_power, expected in [("10090", "10030", 1000), ("10089.99", "10030", 0),
+                                             ("10090", "10029.99", 0)]:
+            with self.subTest(cash=cash, buying_power=buying_power):
                 account = dict(self.account, cash=cash, buying_power=buying_power)
                 agent = RiskAgent(account, [], orders, unreported=unreported)
                 self.assertEqual(agent.size_position("C", "10", "9")["qty"], expected)
+
+    def test_whole_share_cost_is_all_or_nothing(self):
+        for key in ("cash", "buying_power"):
+            for funds, expected in [("30999", 300), ("30998.99", 0)]:
+                with self.subTest(key=key, funds=funds):
+                    agent = RiskAgent(dict(self.account, **{key: funds}), [], [])
+                    size = agent.size_position("ABC", "103.33", "100")
+                    self.assertEqual(size["qty"], expected)
+                    self.assertEqual(size["remaining_trades_after"], 4 if expected else 5)
+                    if not expected:
+                        self.assertEqual((size["code"], size["target_gain"]), ("insufficient_funds", "0.00"))
+        size = RiskAgent(self.account, [], []).size_position("ABC", "1400", "399")
+        self.assertEqual((size["code"], size["qty"]), ("risk_limit", 0))
 
     def test_blocked_proposals_cannot_consume_a_slot_or_generate_a_buy_amount(self):
         full = [dict(symbol=symbol, qty="1") for symbol in "ABCDEF"]

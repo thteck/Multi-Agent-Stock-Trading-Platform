@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from alpaca import AlpacaError, load_history, load_orders, load_snapshot
 from journal_view import journal
 from langfuse_trace import observe, workflow
-from risk_agent import MAX_POSITIONS, RiskAgent
+from risk_agent import FIXED_RISK, MAX_POSITIONS, RISK_FRACTION, STARTING_CASH, RiskAgent
 from trade_journal import broker_journal, broker_open_risk
 
 
@@ -169,6 +169,9 @@ def risk_capacity(snapshot):
         capacity = "Unavailable"
     return (f'<section id="risk-capacity" class="account-balances"><h2>Risk Agent</h2>'
             f'<p><strong>Unoccupied portfolio slots · {capacity}</strong></p>'
+            f'<p>1R = ${FIXED_RISK:,.0f} ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital). '
+            'The selector divides this budget by the entry-to-stop distance and rounds down to whole shares. '
+            'It defers the order if cash or buying power cannot cover the full quantity.</p>'
             '<p>Each ticker with a position or working order occupies one slot. The selector also checks '
             'available funds and the order allowance for its current pass before each new buy.</p></section>')
 

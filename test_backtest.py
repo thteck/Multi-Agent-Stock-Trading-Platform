@@ -13,9 +13,23 @@ from alpaca import AlpacaError
 from dashboard import DashboardServer, Handler
 from evaluate_signals import download_daily_bars
 from paper import STARTING_CASH
-from review_cases import demo_bars
+from review_cases import _daily_bars, demo_bars
 from signal_selection import RULES
 from strategy_review import ENTRY_RULES, backtest, portfolio_backtest
+
+
+# DR1 detects a $70 pullback with a $60 stop, filled on the last candle.
+PULLBACK = [
+    (72, 81, 66, 72), (69, 78, 63, 69), (72, 84, 66, 78),
+    (78, 84, 63, 69), (69, 90, 69, 72), (72, 73, 60.01, 61.50),
+    (72, 75, 60.30, 71.25), (72, 75, 68, 71),
+]
+
+
+def replays(candles):
+    stock = backtest(_daily_bars(candles), date(2025, 3, 3), date(2025, 5, 1), "daily",
+                     selection=RULES, include_sessions=True)
+    return stock, portfolio_backtest({"AAA": stock})
 
 
 class BacktestTests(unittest.TestCase):
@@ -26,14 +40,51 @@ class BacktestTests(unittest.TestCase):
     def run_window(self, start, end):
         return backtest(self.bars, start, end, selection=RULES)
 
+    def test_fixed_risk_after_both_wins_and_losses(self):
+        win = PULLBACK + [(71, 90, 70, 87)]
+        loss = PULLBACK + [(71, 74, 60, 62)]
+        for ledger in replays(win + loss + win):
+            trades = ledger["history"]
+            self.assertEqual([(t["entry"], t["stop"], t["target"], t["qty"], t["fixed_risk"])
+                              for t in trades], [(70, 60, 90, 100, 1000)] * 3)
+            self.assertEqual([(t["exit"], t["pnl"], t["realised_r"]) for t in trades],
+                             [(90, 2000, 2), (60, -1000, -1), (90, 2000, 2)])
+            self.assertEqual((ledger["realised_r"], ledger["equity"]), (3, 103000))
+
+    def test_improved_fill_uses_actual_distance_for_size_and_target(self):
+        for ledger in replays(PULLBACK[:-1] + [(68, 84, 67, 83)]):
+            trade, = ledger["history"]
+            self.assertEqual((trade["planned_entry"], trade["entry"], trade["qty"], trade["target"]),
+                             (70, 68, 125, 84))
+            self.assertEqual((trade["pnl"], trade["realised_r"]), (2000, 2))
+
+    def test_gaps_keep_bracket_prices_and_r_multiples(self):
+        for opening, reason, price, multiple in [(55, "gap stop", 60, -1), (95, "gap target", 90, 2)]:
+            with self.subTest(opening=opening):
+                for ledger in replays(PULLBACK + [(opening,) * 4]):
+                    trade, = ledger["history"]
+                    self.assertEqual((trade["reason"], trade["exit"], trade["realised_r"]), (reason, price, multiple))
+                    self.assertEqual(ledger["equity"], STARTING_CASH + 1000 * multiple)
+
+    def test_full_size_must_fit_available_cash(self):
+        # Shift all prices equally. The $10 stop distance still requires 100 shares.
+        for offset, fills in [(Decimal("930"), 1), (Decimal("930.01"), 0)]:
+            candles = [tuple(Decimal(str(price)) + offset for price in candle) for candle in PULLBACK]
+            stock, portfolio = replays(candles)
+            for ledger in (stock, portfolio):
+                self.assertEqual((ledger["open_count"], ledger["cash_skips"]), (fills, 1 - fills))
+                self.assertEqual(ledger["realised_r"], 0)
+            self.assertEqual(portfolio["cash"], 0 if fills else STARTING_CASH)
+            self.assertEqual(stock["equity_curve"], portfolio["equity_curve"])
+
     def test_open_position_daily_marks_and_sharpe_include_cash_session(self):
         result = self.run_window(self.signal, date(2025, 5, 8))
         self.assertEqual(result["history"], [])
         self.assertEqual(result["open_count"], 1)
         self.assertEqual(result["equity_curve"], [
-            ("2025-05-06", 100000), ("2025-05-07", 100051), ("2025-05-08", 100501)])
-        self.assertEqual(result["roi"], Decimal("0.00501"))
-        returns = [0, 51 / 100000, 450 / 100051]
+            ("2025-05-06", 100000), ("2025-05-07", Decimal("100051.05")), ("2025-05-08", Decimal("100501.50"))])
+        self.assertEqual(result["roi"], Decimal("0.005015"))
+        returns = [0, 51.05 / 100000, 450.45 / 100051.05]
         average = sum(returns) / 3
         sample_sd = sqrt(sum((r - average) ** 2 for r in returns) / 2)
         self.assertAlmostEqual(float(result["sharpe"]), sqrt(252) * average / sample_sd)
@@ -52,8 +103,8 @@ class BacktestTests(unittest.TestCase):
         self.bars[47] = (stamp, 99, 111, 104, 105, 1000)
         result = self.run_window(self.signal, date(2025, 5, 7))
         trade, = result["history"]
-        self.assertEqual((trade["reason"], trade["pnl"]), ("stop", -999))
-        self.assertEqual(result["roi"], Decimal("-0.00999"))
+        self.assertEqual((trade["reason"], trade["pnl"], trade["realised_r"]), ("stop", -1000, -1))
+        self.assertEqual(result["roi"], Decimal("-0.01"))
         self.assertAlmostEqual(float(result["sharpe"]), -sqrt(126))
 
     def test_one_session_and_empty_window(self):
@@ -67,15 +118,17 @@ class BacktestTests(unittest.TestCase):
     def test_watchlist_uses_shared_cash_and_one_return_per_day(self):
         stock = backtest(self.bars, self.signal, date(2025, 5, 9), selection=RULES, include_sessions=True)
         result = portfolio_backtest(dict.fromkeys(["ZZZ", "CCC", "BBB", "AAA"], stock))
-        # All four trigger together. Only 67 shares of the final stock fit in the account.
-        self.assertEqual([(t["symbol"], t["qty"]) for t in result["history"]],
-                         [("AAA", 300), ("BBB", 300), ("CCC", 300), ("ZZZ", 67)])
+        # The fourth full position cannot be funded with the remaining cash.
+        self.assertEqual([t["symbol"] for t in result["history"]], ["AAA", "BBB", "CCC"])
+        self.assertEqual(result["cash_skips"], 1)
+        for trade in result["history"]:
+            self.assertEqual((trade["qty"], trade["pnl"]), (1000 / Decimal("3.33"), 2000))
         self.assertEqual(result["equity_curve"], [
-            ("2025-05-06", 100000), ("2025-05-07", Decimal("100164.39")),
-            ("2025-05-08", Decimal("101614.89")), ("2025-05-09", Decimal("106440.22"))])
-        self.assertEqual(result["roi"], Decimal("0.0644022"))
-        self.assertAlmostEqual(float(result["sharpe"]), 11.46018134)
-        self.assertEqual(stock["equity"], 101998)
+            ("2025-05-06", 100000), ("2025-05-07", Decimal("100153.15")),
+            ("2025-05-08", Decimal("101504.50")), ("2025-05-09", 106000)])
+        self.assertEqual((result["cash"], result["realised_r"], result["roi"]), (106000, 6, Decimal("0.06")))
+        self.assertAlmostEqual(float(result["sharpe"]), 11.45694315)
+        self.assertEqual(stock["equity"], 102000)
 
     def test_one_member_matches_single_stock_for_every_rule(self):
         for mode in ENTRY_RULES:
@@ -91,8 +144,8 @@ class BacktestTests(unittest.TestCase):
         late = backtest(self.bars, date(2025, 5, 7), date(2025, 5, 9), selection=RULES, include_sessions=True)
         result = portfolio_backtest({"AAA": early, "BBB": late})
         self.assertEqual(result["equity_curve"], [
-            ("2025-05-06", 100000), ("2025-05-07", 100051),
-            ("2025-05-08", 100051), ("2025-05-09", 100051)])
+            ("2025-05-06", 100000), ("2025-05-07", Decimal("100051.05")),
+            ("2025-05-08", Decimal("100051.05")), ("2025-05-09", Decimal("100051.05"))])
 
 
 class BacktestPageTests(unittest.TestCase):
@@ -149,7 +202,9 @@ class BacktestPageTests(unittest.TestCase):
         self.assertEqual((symbol, until), ("MSFT", date(2025, 5, 10)))
         self.assertLess(first, date(2025, 5, 6) - timedelta(weeks=52))
         self.assertEqual(status, 200)
-        for value in ('MSFT', 'Yahoo Finance daily prices', '2.00%', '$101,998.00', 'Take profit (TP)'):
+        for value in ('MSFT', 'Yahoo Finance daily prices', '2.00%', '$102,000.00', 'Take profit (TP)',
+                      '1R = $1,000', 'Stop −$1,000 (−1R)', 'Target +$2,000 (+2R)', 'Realised +2R',
+                      '<th>Risk/share</th>', '<td>300.3003</td>', '<td>+2,000.00</td><td>+2.00R</td>'):
             self.assertIn(value, page)
         self.assertNotIn('Fictional example', page)
         self.watchlist.assert_not_called()
@@ -193,7 +248,9 @@ class BacktestPageTests(unittest.TestCase):
         self.assertIn("Take profit (TP)", page)
         self.assertIn("Stop loss (SL)", page)
         self.assertEqual(self.stock_links(page), ["AAA", "BRK-B"])
-        self.assertIn("$100,999.00", page)
+        self.assertIn("$101,000.00", page)
+        self.assertIn("Realised +1R", page)
+        self.assertIn("<td>-1,000.00</td><td>-1.00R</td>", page)
 
     def test_unavailable_listing_directory_does_not_fall_back_to_watchlists(self):
         with patch("market_scan.universe", side_effect=OSError("offline")):
@@ -226,8 +283,9 @@ class BacktestPageTests(unittest.TestCase):
             status, page = self.get("/backtest?scope=market&start=2025-05-06&end=2025-05-08")
         self.assertEqual(status, 200)
         self.assertIn("5 trades filled across independent tests", page)
-        self.assertIn("Trades filled</dt><dd>4", page)
-        self.assertIn("Open positions · 4", page)
+        self.assertIn("Trades filled</dt><dd>3", page)
+        self.assertIn("Open positions · 3", page)
+        self.assertIn("Skipped for insufficient cash 2", page)
         self.assertEqual(self.stock_links(page), ["AA", "BB", "CC", "DD", "EE"])
         self.assertIn("Daily · Bullish Pin</td><td>103.33</td><td>100.00</td><td>109.99", page)
 
@@ -237,7 +295,7 @@ class BacktestPageTests(unittest.TestCase):
         self.watchlist.assert_called_once_with()
         self.assertCountEqual([c.args[0] for c in self.fetch.call_args_list], ["AAA", "ZZZ"])
         self.assertIn("DR1 watchlist portfolio · 2 of 2 stocks", page)
-        self.assertIn("$103,996.00", page)
+        self.assertIn("$104,000.00", page)
         self.assertIn("4.00%", page)
         self.assertIn("Portfolio trades", page)
         self.assertIn("<th>Symbol</th>", page)
@@ -247,7 +305,7 @@ class BacktestPageTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("AAA · Yahoo Finance daily prices", details)
         self.assertIn("Daily DR1 · 2025-05-06 to 2025-05-09", details)
-        self.assertIn("$101,998.00", details)
+        self.assertIn("$102,000.00", details)
         self.watchlist.assert_called_once_with()
 
     def test_market_signals_all_deduplicates_across_frames(self):
@@ -267,10 +325,10 @@ class BacktestPageTests(unittest.TestCase):
         status, page = self.get("/backtest?scope=dr1&start=2025-05-06&end=2025-05-08")
         self.assertEqual(status, 200)
         self.assertIn("Open positions · 2", page)
-        self.assertIn("<td>AAA</td><td>300</td>", page)
-        self.assertIn("<td>ZZZ</td><td>300</td>", page)
-        self.assertIn('class="positive">1,002.00</span>', page)
-        self.assertIn("$101,002.00", page)
+        self.assertIn("<td>AAA</td><td>300.3003</td>", page)
+        self.assertIn("<td>ZZZ</td><td>300.3003</td>", page)
+        self.assertIn('class="positive">1,003.00</span>', page)
+        self.assertIn("$101,003.00", page)
 
     def test_market_signals_discloses_fallback(self):
         snapshot = {"updated": 1746489600, "plans": [{"frame": "daily", "symbol": "AAA"}]}
@@ -294,7 +352,7 @@ class BacktestPageTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("1 of 2 stocks", page)
         self.assertEqual(self.stock_links(page), ["AAA"])
-        self.assertIn("$101,998.00", page)
+        self.assertIn("$102,000.00", page)
         self.fetch.side_effect = OSError("offline")
         status, page = self.get(path)
         self.assertEqual(status, 503)

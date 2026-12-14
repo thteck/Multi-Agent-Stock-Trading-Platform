@@ -8,7 +8,8 @@ from math import ceil
 
 from dr1 import Candle, STRATEGY, scan
 from signal_selection import configured_selection
-from paper import STARTING_CASH, closed_trade, entry_on_bar, exit_on_bar, filled_position, order_from_row
+from paper import (STARTING_CASH, closed_trade, entry_on_bar, exit_on_bar, filled_position,
+                   order_from_row, position_pnl, position_value)
 
 
 SCHEMA = """CREATE TABLE paper_account_bars (
@@ -154,11 +155,12 @@ def replay_sessions(observations, *, record_equity=False):
     return replay_days(days, record_equity=record_equity)
 
 
-def replay_days(days, *, record_equity=False):
+def replay_days(days, *, record_equity=False, fixed_risk=None):
     """Apply each date's orders and marks, including cash days with no active symbols."""
     cash = equity = STARTING_CASH
     pending, positions, marks, last_day = {}, {}, {}, {}
     history, equity_curve = [], []
+    cash_skips = 0
     for day, group in days:
         session = {}
         for symbol, row in group:
@@ -171,18 +173,20 @@ def replay_days(days, *, record_equity=False):
             if symbol in positions:
                 positions[symbol]["sessions_held"] += 1
 
-        # All buys use yesterday's marked equity and one pool of cash. Same-day sell
-        # proceeds are available next session because daily bars cannot order those fills.
+        # All buys share one pool of cash. Same-day sale proceeds are available
+        # next session because daily bars cannot order those fills.
         due = sorted(pending.keys() & session.keys(), key=lambda s: (pending[s]["signal"], s))
         for symbol in due:
             bar, _ = session[symbol]
             order = pending[symbol]
             fill, cancellation = entry_on_bar(order, bar)
             if fill is not None:
-                position = filled_position(order, bar, fill, equity, cash)
+                position = filled_position(order, bar, fill, equity, cash, fixed_risk=fixed_risk)
                 if position:
-                    cash -= fill * position["qty"]
+                    cash -= position_value(position, fill)
                     positions[symbol] = dict(position, symbol=symbol, sessions_held=0)
+                elif fixed_risk is not None:
+                    cash_skips += 1
             if fill is not None or cancellation:
                 del pending[symbol]
 
@@ -191,23 +195,25 @@ def replay_days(days, *, record_equity=False):
                 position = positions[symbol]
                 exit_price, reason = exit_on_bar(position, bar)
                 if exit_price is not None:
-                    cash += exit_price * position["qty"]
+                    cash += position_value(position, exit_price)
                     history.append(closed_trade(position, bar, exit_price, reason))
                     del positions[symbol]
             if order and symbol not in pending and symbol not in positions:
                 pending[symbol] = order
             marks[symbol] = bar.close
-        equity = cash + sum(marks[s] * p["qty"] for s, p in positions.items())
+        equity = cash + sum(position_value(p, marks[s]) for s, p in positions.items())
         if record_equity:
             equity_curve.append((day.isoformat(), equity))
 
     for symbol, position in positions.items():
-        position["unrealised"] = (marks[symbol] - position["entry"]) * position["qty"]
+        position["unrealised"] = position_pnl(position, marks[symbol])
     ledger = dict(cash=cash, equity=equity, pending=pending, positions=positions, history=history,
                   open_count=len(positions), unrealised=sum(p["unrealised"] for p in positions.values()),
                   win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
     if record_equity:
         ledger["equity_curve"] = equity_curve
+    if fixed_risk is not None:
+        ledger["cash_skips"] = cash_skips
     return ledger
 
 

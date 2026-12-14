@@ -5,11 +5,12 @@ import time
 from decimal import Decimal
 
 import alpaca
+from dr1 import REWARD_R, profit_target
 from langfuse_trace import observe
 from entry_policy import entry_invalidation
 from weekly import STRATEGY
 from monitor import chart_url, parse_quote, stock_chart, stock_bars
-from risk_agent import MAX_POSITIONS, POSITION_FRACTION, RISK_FRACTION, RiskAgent, decimal, occupied_symbols
+from risk_agent import RiskAgent, decimal
 from signal_selection import RULES
 
 
@@ -72,7 +73,7 @@ def order_plan(signal, symbol, client_id, account, positions, orders, observatio
                broker_entry=False, unreported=(), daily=False, orders_left=None):
     """Validate the strategy, request a risk decision, and build its exact bracket."""
     expected = RULES.version if daily and broker_entry else STRATEGY
-    if (signal.get("strategy") != expected or signal.get("reward_r") != 2
+    if (signal.get("strategy") != expected or signal.get("reward_r") != REWARD_R
             or signal.get("liquidity_sessions", 0) < 20
             or decimal(signal.get("average_dollar_volume", 0)) < MIN_DOLLAR_VOLUME):
         return None, "Skipped: requires DR1 confirmation, 2R and 20-session average dollar volume of $10m.", None
@@ -82,9 +83,9 @@ def order_plan(signal, symbol, client_id, account, positions, orders, observatio
     stop, entry, target, floor, peak = [decimal(signal.get(k)) for k in
                                        ("stop", "entry", "target", "entry_floor", "peak")]
     if (not 0 < stop < floor <= entry < target <= peak
-            or target - entry < 2 * (entry - stop)
+            or target != profit_target(entry, stop)
             or any(v != v.quantize(Decimal(".01")) for v in (stop, entry, target))):
-        return None, "Skipped: invalid entry range or less than 2R before resistance.", None
+        return None, "Skipped: invalid entry range or target inconsistent with 2R and resistance.", None
     if not broker_entry:
         reason = _legacy_entry_check(entry_type, stop, entry, target, floor, observation)
         if reason:

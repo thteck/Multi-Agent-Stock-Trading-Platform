@@ -20,7 +20,7 @@ from paper import STARTING_CASH
 from portfolio import load_account
 from ibkr_dashboard import ibkr_overview
 from alpaca_dashboard import alpaca_overview
-from journal_view import EXIT_REASONS, replay_journal, trade_date
+from journal_view import EXIT_REASONS, replay_journal, share_count, trade_date
 from langfuse_trace import call_tool, observe, workflow
 from signal_chart import entry_label, price
 from market_scan import continuous_tail
@@ -112,14 +112,15 @@ def portfolio_panel(ledger, symbol=None, include_history=True):
 
 def trade_history(history, title="Trade history", *, show_symbol=False, show_setup=False):
     symbol_heading = "<th>Symbol</th>" if show_symbol else ""
-    setup_heading = "<th>Pattern</th><th>Stop loss</th><th>Take profit</th>" if show_setup else ""
+    setup_heading = "<th>Pattern</th><th>Stop loss</th><th>Take profit</th><th>Risk/share</th>" if show_setup else ""
     rows = []
     for t in reversed(history):
         symbol_cell = f'<td>{html.escape(t["symbol"])}</td>' if show_symbol else ""
         setup = (f'<td>{html.escape(t["frame"].title())} · {html.escape(t["confirmation"])}</td>'
-                 f'<td>{t["stop"]:,.2f}</td><td>{t["target"]:,.2f}</td>' if show_setup else "")
+                 f'<td>{t["stop"]:,.2f}</td><td>{t["target"]:,.2f}</td>'
+                 f'<td>{t["entry"] - t["stop"]:,.2f}</td>' if show_setup else "")
         rows.append(f'<tr>{symbol_cell}<td>{trade_date(t["signal"])}</td>{setup}<td>{trade_date(t["entry_time"])}</td>'
-                    f'<td>{trade_date(t["exit_time"])}</td><td>{t["sessions_held"]}</td><td>{t["qty"]}</td>'
+                    f'<td>{trade_date(t["exit_time"])}</td><td>{t["sessions_held"]}</td><td>{share_count(t["qty"])}</td>'
                     f'<td>{t["entry"]:,.2f}</td><td>{t["exit"]:,.2f}</td><td>{EXIT_REASONS[t["reason"]]}</td>'
                     f'<td>{t["pnl"]:+,.2f}</td><td>{t["realised_r"]:+.2f}R</td></tr>')
     table = (f"<table><caption>Latest exits first · prices and P&L in USD</caption>"

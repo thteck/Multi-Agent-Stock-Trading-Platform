@@ -9,6 +9,7 @@ import paper
 import weekly
 from langfuse_trace import call_tool, observe
 from portfolio import replay_days
+from risk_agent import FIXED_RISK as BACKTEST_RISK
 from signal_selection import configured_selection, RULES
 
 
@@ -40,7 +41,7 @@ def _snapshot(version, rows, available=None, signal=None):
                 available_date=_date(available) if rows else None, signal=signal)
 
 
-def _ledger(rows, events, mode, *, record_equity=False, include_sessions=False):
+def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
     decisions, scheduled = [], {}
     for available, group in sorted(events.items()):
@@ -86,7 +87,8 @@ def _ledger(rows, events, mode, *, record_equity=False, include_sessions=False):
                        ("entry_type", "entry", "stop", "target", "entry_floor", "reward_r")}
             row = dict(row, confirmed_pattern=signal["confirmation"], confirmed_frame=frame, **bracket)
         annotated.append(row)
-    ledger = paper.replay(annotated, record_equity=record_equity)
+    ledger = paper.replay(annotated, record_equity=backtesting,
+                          fixed_risk=BACKTEST_RISK if backtesting else None)
     if include_sessions:
         # Replay the original instructions against shared cash, including unfilled orders.
         ledger["sessions"] = annotated
@@ -176,7 +178,7 @@ def compare(symbol, daily, now, selection=None):
 
 
 def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False):
-    """Start in cash, warm up on earlier bars and score sessions in the inclusive window."""
+    """Risk a fixed fraction of starting cash per fill within the inclusive window."""
     if start > end:
         raise ValueError("Start date must be on or before the end date.")
     if mode not in ENTRY_RULES:
@@ -190,7 +192,7 @@ def backtest(daily, start: date, end: date, mode="combined", *, selection=None, 
     window = [row for row in rows if row["time"] >= first]
     if not window:
         raise ValueError("No completed trading sessions in the selected period.")
-    ledger = _ledger(window, events, mode, record_equity=True, include_sessions=include_sessions)
+    ledger = _ledger(window, events, mode, backtesting=True, include_sessions=include_sessions)
     return _performance(ledger)
 
 
@@ -215,7 +217,7 @@ class PortfolioBacktest:
         if not self.days:
             raise ValueError("No stocks have usable price history for this period.")
         days = ((date.fromisoformat(day), sorted(rows)) for day, rows in sorted(self.days.items()))
-        return _performance(replay_days(days, record_equity=True))
+        return _performance(replay_days(days, record_equity=True, fixed_risk=BACKTEST_RISK))
 
 
 def portfolio_backtest(stocks):
@@ -235,4 +237,5 @@ def _performance(ledger):
     volatility = stdev(returns) if len(returns) >= 2 else 0
     ledger["sharpe"] = mean(returns) / volatility * Decimal(252).sqrt() if volatility else None
     ledger["roi"] = ledger["equity"] / paper.STARTING_CASH - 1
+    ledger["realised_r"] = sum(trade["realised_r"] for trade in ledger["history"])
     return ledger

@@ -1,12 +1,14 @@
-"""Read-only risk tools for whole-share sizing and concurrent trade capacity."""
+"""Shared fixed-risk sizing and read-only account capacity checks."""
 from decimal import Decimal, InvalidOperation
 
 from alpaca import AlpacaError
+from dr1 import REWARD_R
 from langfuse_trace import observe
 
 
+STARTING_CASH = Decimal("100000")
 RISK_FRACTION = Decimal(".01")
-POSITION_FRACTION = Decimal(".10")
+FIXED_RISK = STARTING_CASH * RISK_FRACTION
 MAX_POSITIONS = 5
 
 
@@ -54,16 +56,25 @@ def _reserved_buys(orders):
     return reserved
 
 
+def fixed_risk_quantity(entry, stop, *, available=None, risk=FIXED_RISK):
+    """Size a full risk unit. Optionally check funding for fractional shares."""
+    if not 0 < stop < entry or risk <= 0:
+        return Decimal(0)
+    distance = entry - stop
+    # Check funding before division to avoid rounding a recurring share count.
+    if available is not None and risk * entry > available * distance:
+        return Decimal(0)
+    return risk / distance
+
+
 @observe("whole_share_quantity")
-def whole_share_quantity(equity, available, entry, stop, *, position_fraction=None):
-    """Cap by stop risk, spendable cash and, when applicable, position value."""
+def whole_share_quantity(equity, available, entry, stop):
+    """Preserve current-equity and cash caps for the separate local paper replay."""
     if not 0 < stop < entry or min(equity, available) <= 0:
         return 0
     by_risk = equity * RISK_FRACTION // (entry - stop)
     by_cash = available // entry
-    if position_fraction is None:
-        return int(min(by_risk, by_cash))
-    return int(min(by_risk, by_cash, equity * position_fraction // entry))
+    return int(min(by_risk, by_cash))
 
 
 class RiskAgent:
@@ -95,7 +106,8 @@ class RiskAgent:
 
     def _size_position(self, symbol, entry, stop):
         remaining = self.trade_capacity()
-        decision = dict(qty=0, notional="0.00", stop_risk="0.00", free_slots=self.free_slots,
+        decision = dict(qty=0, notional="0.00", stop_risk="0.00", target_gain="0.00",
+                        risk_budget=f"{FIXED_RISK:.2f}", free_slots=self.free_slots,
                         orders_left=self.orders_left, remaining_trades=remaining,
                         remaining_trades_after=remaining)
         if _symbol(symbol) in self.occupied:
@@ -110,6 +122,13 @@ class RiskAgent:
         if not 0 < stop < entry:
             return dict(decision, code="invalid_prices",
                         reason="Skipped: a long entry needs a positive stop below entry.")
+        # The backtest allows fractions. Alpaca GTC brackets take whole shares.
+        model_qty = fixed_risk_quantity(entry, stop)
+        decision.update(model_qty=str(model_qty), risk_per_share=f"{entry - stop:.2f}")
+        qty = int(model_qty)
+        if not qty:
+            return dict(decision, code="risk_limit",
+                        reason="Skipped: one share exceeds the risk budget.")
         reserved = _reserved_buys(self._orders)
         extra = _reserved_buys(self._unreported)
         if reserved is None or extra is None:
@@ -119,10 +138,11 @@ class RiskAgent:
         # to be reserved against both cash and buying power.
         cash = decimal(self._account.get("cash"))
         available = min(cash - reserved, decimal(self._account.get("buying_power"))) - extra
-        qty = whole_share_quantity(decimal(self._account.get("equity")), available, entry, stop,
-                                   position_fraction=POSITION_FRACTION)
-        if qty == 0:
+        # Current equity must be valid, but does not resize the fixed budget.
+        if decimal(self._account.get("equity")) <= 0 or qty * entry > available:
             return dict(decision, code="insufficient_funds",
-                        reason="Waiting: insufficient cash or risk capacity for one share.")
+                        reason="Waiting: insufficient cash or buying power for the full position.")
+        stop_risk = qty * (entry - stop)
         return dict(decision, code="ready", reason="Ready", qty=qty, notional=f"{qty * entry:.2f}",
-                    stop_risk=f"{qty * (entry - stop):.2f}", remaining_trades_after=remaining - 1)
+                    stop_risk=f"{stop_risk:.2f}", target_gain=f"{stop_risk * REWARD_R:.2f}",
+                    remaining_trades_after=remaining - 1)

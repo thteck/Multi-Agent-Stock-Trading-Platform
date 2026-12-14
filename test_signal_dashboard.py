@@ -9,6 +9,7 @@ from dashboard import FIXTURE, scanner_page
 from dr1 import STRATEGY as DAILY
 from weekly import STRATEGY
 from market_scan import evaluate
+from risk_agent import RiskAgent
 from signal_chart import signal_detail
 import watchlist_dashboard
 
@@ -135,6 +136,48 @@ class SignalDashboardTests(unittest.TestCase):
         for extra in ("<details", "Show daily chart", "Entry slots", "Other plan chosen.",
                       "Trace reference", "Planned loss", "0.648%", "$103.33"):
             self.assertNotIn(extra, panel)
+
+    def test_risk_panel_separates_model_size_from_paper_order_and_retains_submitted_values(self):
+        snapshot = self.plans()
+        plan = snapshot["plans"][1]
+        account = dict(equity="125000", cash="100000", buying_power="200000")
+        risk = RiskAgent(account, [], []).size_position("BKNG", plan["entry"], plan["stop"])
+        plan["risk"] = json.loads(json.dumps(risk))
+        with patch("risk_agent.RiskAgent.size_position", side_effect=AssertionError("Unexpected reassessment")):
+            page = scanner_page("BKNG", "weekly")
+        for value in ("Risk Agent", "Risk budget (1R)</dt><dd>$1,000.00", "Risk per share</dt><dd>$3.33",
+                      "Model shares</dt><dd>300.3003", "Proposed paper order", "Whole shares</dt><dd>300",
+                      "$30,999.00", "−$999.00", "+$1,998.00"):
+            self.assertIn(value, page)
+        self.assertNotIn("300.300300300", page)
+        snapshot["mode"] = "paper"
+        plan.update(state="skipped", submitted_risk=dict(risk, submitted_at=123), risk=None)
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("Submitted paper order", page)
+        self.assertIn("−$999.00", page)
+        self.assertNotIn("Proposed paper order", page)
+
+    def test_risk_panel_does_not_present_unfunded_model_shares_as_an_order(self):
+        plan = self.plans()["plans"][1]
+        account = dict(equity="100000", cash="100", buying_power="200000")
+        risk = RiskAgent(account, [], []).size_position("BKNG", plan["entry"], plan["stop"])
+        plan.update(state="deferred", risk=risk, detail=risk["reason"])
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("Model shares</dt><dd>300.3003", page)
+        self.assertIn("insufficient cash or buying power for the full position", page)
+        self.assertNotIn("Proposed paper order", page)
+        self.assertNotIn("Submitted paper order", page)
+
+    def test_previous_sizing_is_shown_only_for_already_submitted_orders(self):
+        plan = self.plans()["plans"][1]
+        plan["risk"] = dict(qty=96, notional="9919.68", stop_risk="319.68")
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("Waiting for a fresh risk assessment", page)
+        self.assertNotIn("$319.68", page)
+        plan["submitted_risk"] = plan.pop("risk")
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("This order used the earlier sizing rules", page)
+        self.assertIn("−$319.68", page)
 
     def test_startup_reads_alpaca_with_missing_empty_or_outdated_local_plans(self):
         stale = self.plans()

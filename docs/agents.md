@@ -6,7 +6,7 @@
 | Weekly Analyst | Aggregate completed weeks and run the same DR1 rules. | Maintain separate weekly plans, including when a ticker already has a daily plan. |
 | Paper simulator | Wait for the specified breakout or pullback on subsequent sessions. Size from the actual fill at 1% of equity, capped by available cash. | Record fills, cancellations, protective and profitable exits, including same-session exits. |
 | Trade Selector | Check the latest eligible session, fresh quotes, liquidity and price conditions. Rank plans across both lists and request a size from the Risk Agent. | Submit the approved whole-share bracket in paper mode. Reserve hypothetical orders for the current pass in shadow mode. |
-| Risk Agent | `trade_capacity()` counts available slots across distinct symbols and applies the remaining pass allowance. `size_position()` checks the ticker, entry, stop, equity, buying power, cash and outstanding buys. | Return whole shares, purchase value, planned loss at the stop, slots before and slots after the proposed buy. A blocked plan receives zero shares and a reason. |
+| Risk Agent | `trade_capacity()` counts available slots across distinct symbols and applies the remaining pass allowance. `size_position()` divides the fixed $1,000 budget by the planned entry minus the stop, then rounds down for paper orders. | Return model shares, whole shares, purchase value, planned loss and profit, and slots before and after the buy. Require cash and buying power for the full order after reservations. A blocked plan receives zero executable shares and a reason. |
 | Analysis agent | Choose exposure or performance from the UI intent or an optional local classifier. | Read the ledger and calculate a bounded report. Empty history produces a no-trades message. |
 
 The trade selector uses deterministic rules without language-model calls. Optional paid OpenAI reviews explain the separate strategy replay and have no execution authority. The replay interface also supports a local model that routes requests to a performance or exposure report. Its five-second timeout, invalid response or unavailability selects the default performance report.
@@ -21,7 +21,7 @@ A fresh quote strictly more than 2% above entry removes that timeframe’s plan.
 
 ## Daily DR1 rules
 
-The examples below describe the historical daily research and synthetic walkthrough.
+The examples below describe the historical daily research and synthetic walkthrough. The [Backtesting dashboard](../README.md#position-sizing) uses the same entry rules with a fixed dollar risk per trade, fractional shares and exits at the stop or target even on gaps.
 
 | Decision | Implementation | Course reference |
 |---|---|---|

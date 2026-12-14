@@ -30,6 +30,8 @@ Waiting: five-symbol portfolio limit reached.
 Waiting: this symbol already has a position or open order.
 Waiting: an existing uncapped buy prevents reliable cash sizing.
 Waiting: insufficient cash or risk capacity for one share.
+Waiting: insufficient cash or buying power for the full position.
+Skipped: one share exceeds the risk budget.
 One-pass submission limit reached.
 Invalid entry price.
 Price is more than 2% above this entry.
@@ -53,6 +55,7 @@ Selection incomplete. Check broker and price feed availability.
 Skipped: requires DR1 confirmation, 2R and 20-session average dollar volume of $10m.
 Skipped: unsupported entry type.
 Skipped: invalid entry range or less than 2R before resistance.
+Skipped: invalid entry range or target inconsistent with 2R and resistance.
 Skipped: a long entry needs a positive stop below entry.
 """.strip().splitlines())
 

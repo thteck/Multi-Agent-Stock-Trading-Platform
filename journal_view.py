@@ -18,6 +18,10 @@ def number(value, suffix=""):
     return "—" if value is None else f"{value:,.2f}{suffix}"
 
 
+def share_count(qty):
+    return f"{qty:,.6f}".rstrip("0").rstrip(".")
+
+
 def performance(value, suffix=""):
     if value is None or value == 0:
         return number(value, suffix)

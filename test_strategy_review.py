@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from dashboard import FIXTURE
 from signal_selection import RULES, SignalSelection, session_date
@@ -16,15 +17,18 @@ def review(bars, now):
 
 
 class StrategyReviewTests(unittest.TestCase):
-    def test_backtest_matches_every_existing_rule_and_fill(self):
+    def test_backtest_keeps_review_signals_and_fills_but_sizes_to_a_full_risk_unit(self):
         bars = fixture()
         reference = review(bars, bars[-1][0] + DAY)["ledgers"]
         for mode, expected in reference.items():
             with self.subTest(mode=mode):
                 result = backtest(bars, session_date(bars[0][0]), session_date(bars[-1][0]),
                                   mode, selection=RULES)
-                self.assertEqual({key: result[key] for key in expected}, expected)
-                self.assertEqual(result["equity_curve"][-1][1], expected["equity"])
+                trade, = expected["history"]
+                self.assertEqual((trade["qty"], trade["pnl"], expected["equity"]), (300, 1998, 101998))
+                sized = dict(trade, qty=1000 / Decimal("3.33"), pnl=2000, fixed_risk=1000)
+                self.assertEqual({key: result[key] for key in expected}, dict(expected, history=[sized], equity=102000))
+                self.assertEqual(result["equity_curve"][-1][1], 102000)
 
     def test_concurrent_confirmations_create_one_tagged_bracket(self):
         bars = fixture()

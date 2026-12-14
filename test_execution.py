@@ -49,7 +49,7 @@ class ExecutionTests(unittest.TestCase):
         payload, _ = execution.order_payload(self.signal, 'TEST', self.client_id, self.account,
                                              [], [], broker_entry=True)
         self.assertEqual((payload['qty'],payload['limit_price'],payload['stop_loss'],payload['take_profit']),
-                         ('96','103.33',{'stop_price':'100.00'},{'limit_price':'109.99'}))
+                         ('300','103.33',{'stop_price':'100.00'},{'limit_price':'109.99'}))
         self.assertEqual((payload['type'],payload['order_class'],payload['time_in_force']),('limit','bracket','gtc'))
 
     def test_cash_liquidity_duplicate_symbol_and_risk_limits(self):
@@ -60,11 +60,22 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn('already has',plan(positions=[dict(symbol='TEST',qty='1')])[1])
         self.assertIn('five-symbol',plan(positions=[dict(symbol=s,qty='1') for s in 'ABCDE'])[1])
         self.account['cash']='150'
-        payload,_=plan()
-        self.assertEqual(payload['qty'],'1')
+        payload,reason=plan()
+        self.assertIsNone(payload)
+        self.assertIn('full position',reason)
+        self.account['cash']='30999.00'
+        self.assertEqual(plan()[0]['qty'], '300')
         self.assertIn('insufficient',plan(orders=[dict(symbol='OTHER',side='buy',qty='1',filled_qty='0',limit_price='100')])[1])
         self.assertIn('before submission',plan(observation=dict(self.observation,high=Decimal('110')))[1])
         self.assertIn('entry range',plan(observation=dict(self.observation,open=Decimal('101')))[1])
+
+    def test_rejects_targets_on_either_side_of_exactly_two_r(self):
+        for target in ('109.98', '110.00'):
+            payload, reason, risk = execution.order_plan(
+                dict(self.signal, target=target), 'TEST', self.client_id, self.account, [], [], broker_entry=True)
+            self.assertIsNone(payload)
+            self.assertIsNone(risk)
+            self.assertIn("2R", reason)
 
     def test_breakout_is_triggered_without_chasing_above_entry(self):
         signal=dict(self.signal,entry_type='breakout')
@@ -108,7 +119,8 @@ class TransportAndFeedTests(unittest.TestCase):
             broker.submit(('key','secret'),dict(payload, type='stop_limit', stop_price='100.00'))
             self.assertEqual(post.call_args.kwargs['payload']['limit_price'], '100.00')
         for change in ({'side':'sell'},{'type':'market'},{'qty':'0.5'},{'time_in_force':'day'},
-                       {'take_profit':{'limit_price':'101'}},{'symbol':'https://example.com'},
+                       {'take_profit':{'limit_price':'101'}},{'take_profit':{'limit_price':'103'}},
+                       {'symbol':'https://example.com'},
                        {'type':'stop_limit'},{'type':'stop_limit','stop_price':'99.90'},
                        {'stop_price':'100.00'}):
             with patch('alpaca_execution.build_opener') as build,self.assertRaises(alpaca.AlpacaError):

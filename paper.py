@@ -3,13 +3,11 @@ import argparse
 import csv
 import json
 import os
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from dr1 import Candle, REWARD_R, profit_target
-from risk_agent import whole_share_quantity
+from risk_agent import STARTING_CASH, fixed_risk_quantity, whole_share_quantity
 from signal_selection import configured_selection
-
-STARTING_CASH = Decimal("100000")
 
 
 def minimum_sessions():
@@ -76,10 +74,12 @@ def entry_on_bar(order, bar):
 
 def exit_on_bar(position, bar):
     stop, target = position["stop"], position["target"]
+    # Fixed-risk backtests settle at the bracket even on gaps. Preserve the
+    # gap label so the idealised fill is visible in the trade history.
     if bar.open <= stop:
-        return bar.open, "gap stop"
+        return (stop if "fixed_risk" in position else bar.open), "gap stop"
     if bar.open >= target:
-        return bar.open, "gap target"
+        return (target if "fixed_risk" in position else bar.open), "gap target"
     if bar.low <= stop:  # The stop wins when daily OHLC cannot order both touches.
         return stop, "stop"
     # On a downward intraday fill the day's high may predate the buy. Only
@@ -91,33 +91,52 @@ def exit_on_bar(position, bar):
     return None, None
 
 
-def filled_position(order, bar, fill, equity, cash):
-    qty = whole_share_quantity(equity, cash, fill, order["stop"])
-    if qty <= 0:
-        return None
+def filled_position(order, bar, fill, equity, cash, *, fixed_risk=None):
+    if fixed_risk is None:
+        qty = whole_share_quantity(equity, cash, fill, order["stop"])
+        if qty <= 0:
+            return None
+    else:
+        qty = fixed_risk_quantity(fill, order["stop"], available=cash, risk=fixed_risk)
+        if not qty:
+            return None
     # The stop remains at the setup low. Reprice a generated bracket at the
     # actual fill; previously recorded price-only brackets keep their explicit target.
     target = order["target"]
-    if order.get("reward_r") == REWARD_R or target is None:
+    if fixed_risk is not None or order.get("reward_r") == REWARD_R or target is None:
         target = profit_target(fill, order["stop"])
     position = dict(signal=order["signal"], entry_time=bar.time, entry=fill,
                     entry_type=order["entry_type"], planned_entry=order["entry"],
                     stop=order["stop"], target=target, qty=qty)
+    if fixed_risk is not None:
+        position["fixed_risk"] = fixed_risk
     if "confirmation" in order:
         position.update(confirmation=order["confirmation"], frame=order["frame"])
     return position
 
 
+def position_value(position, price):
+    """Mark fractional backtest shares in cents, rounding only the final value."""
+    if "fixed_risk" in position:
+        distance = position["entry"] - position["stop"]
+        return (price * position["fixed_risk"] / distance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return price * position["qty"]
+
+
+def position_pnl(position, price):
+    return position_value(position, price) - position_value(position, position["entry"])
+
+
 def closed_trade(position, bar, exit_price, reason):
     change = exit_price - position["entry"]
     return dict(**position, exit_time=bar.time, exit=exit_price, reason=reason,
-                pnl=change * position["qty"], realised_r=change / (position["entry"] - position["stop"]))
+                pnl=position_pnl(position, exit_price), realised_r=change / (position["entry"] - position["stop"]))
 
 
-def replay(rows, min_hold=None, *, record_equity=False):
+def replay(rows, min_hold=None, *, record_equity=False, fixed_risk=None):
     if min_hold is not None and min_hold < 0:
         raise ValueError("Negative holding period")
-    session = pending_session = 0
+    session = pending_session = cash_skips = 0
     capital = STARTING_CASH
     unrealised = 0
     pending = position = previous = last_bar = None
@@ -136,11 +155,14 @@ def replay(rows, min_hold=None, *, record_equity=False):
         if pending and (pending["entry_type"] is None or session > pending_session):
             fill, cancellation = entry_on_bar(pending, bar)
             if fill is not None:
-                position = filled_position(pending, bar, fill, capital, capital)
+                position = filled_position(pending, bar, fill, capital, capital, fixed_risk=fixed_risk)
                 if position:
                     entry_session, exit_delay = session, 0
                     if pending["entry"] is None:
                         exit_delay = minimum_sessions() if min_hold is None else min_hold
+                elif fixed_risk is not None and fill > pending["stop"]:
+                    cash_skips += 1
+                    cancellation = "Insufficient cash for the full position"
                 else:
                     cancellation = "Invalid entry distance or insufficient cash"
             if cancellation:
@@ -164,7 +186,7 @@ def replay(rows, min_hold=None, *, record_equity=False):
             else:
                 pending = order
                 pending_session = session
-        unrealised = (bar.close - position["entry"]) * position["qty"] if position else 0
+        unrealised = position_pnl(position, bar.close) if position else 0
         if record_equity:
             equity_curve.append((bar.time, capital + unrealised))
     if pending and pending["entry"] is None:
@@ -174,6 +196,8 @@ def replay(rows, min_hold=None, *, record_equity=False):
                 win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / len(history) if history else None)
     if record_equity:
         ledger["equity_curve"] = equity_curve
+    if fixed_risk is not None:
+        ledger["cash_skips"] = cash_skips
     return ledger
 
 
