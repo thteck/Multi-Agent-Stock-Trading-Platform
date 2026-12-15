@@ -13,7 +13,22 @@ python dashboard.py
 
 Open [Backtesting → Reinforcement learning](http://127.0.0.1:8765/learning). The page refreshes every five seconds. If a run is already prepared, use **Start training** or **Resume**. If it is running, the status, best arrangement and recent cycles are already visible. You can close the browser tab. Keep the dashboard process running if you started training from the page.
 
-**Pause** and **Stop** both let the current cycle finish and save. Wait for the worker to release its lock before resuming. Stop keeps the experiment for later use. Only one worker can train at a time. Closing its process or rebooting the computer interrupts training. Relaunch the dashboard and resume the last complete cycle. No system service is installed.
+**Pause** and **Stop** both let the current cycle finish and save. Wait for the worker to release its lock before resuming. Both choices persist across Windows sign-ins. Leave training running when you shut down if you want it to resume automatically.
+
+## Windows sign-in and recovery
+
+The installed **DR1 Learning** shortcut in the current user's Windows Startup folder runs `learning_startup.py` at sign-in. It compares the local archive with Supabase before starting training. A newer local checkpoint stays in place. When Supabase is ahead, the launcher verifies the prepared inputs, downloads missing trial records and restores the optimizer and best policy together. A conflict stops recovery instead of overwriting the archive. Only a previously running, compatible experiment below its cycle limit resumes. A completed or tested experiment stays frozen.
+
+Training stops while the computer is off. A cycle interrupted before its local commit can run again. The launcher waits and retries if the network is unavailable. Keep the project folder available offline on this PC and keep the Python installation in place. Once started, training can continue through network outages. The launcher starts the dashboard on port 8765 and the sync worker separately from the trainer. Open the dashboard to check progress. Startup events are logged to `.learning/startup.log`.
+
+To disable automatic launch, open `shell:startup` in Windows and move the DR1 Learning shortcut out of the folder. This does not stop an existing session. To launch manually, run that shortcut or use `python learning_startup.py`. The launcher runs the sync loop until stopped.
+
+### Replacement PC or rotated Supabase key
+
+1. Stop the previous machine's trainer and sync worker after verifying there are no pending cycles. Use only one machine per archive. If the previous machine is unavailable, recovery is limited to the last cloud checkpoint.
+2. Install Python 3.12 and use the same project code including file line endings. The trainer checks the implementation hash. Keep the original `.learning/mirror-id.txt` if possible. On a fresh machine with an empty workspace, configuration can identify a single cloud archive automatically.
+3. Run `python learning_startup.py --configure` and enter the project URL and secret key privately. The launcher saves an encrypted profile in `%LOCALAPPDATA%\DR1Learning\supabase.dpapi`, bound to the Windows account on this PC. Do not copy that profile between PCs. Run the configuration again when rotating the key.
+4. Run `python learning_startup.py` to restore the archive. To enable future automatic launch on a new machine, put a shortcut to your Python 3.12 `pythonw.exe` in `shell:startup` with arguments `-E -s "FULL_PATH_TO_PROJECT\learning_startup.py"` and the project directory as its working folder. No credentials belong in the shortcut.
 
 ### Prepare a new experiment
 
@@ -92,7 +107,7 @@ The trainer repeatedly replays the prepared dataset. It does not download new pr
 
 ## Optional Supabase sync
 
-The local SQLite database is the source of truth. A separate worker copies all experiments to the `public.dr1_training` table in your Supabase project. It sends trial metrics, policy parameters, run summaries and the latest optimizer checkpoint for each run. It leaves price history, reserved input data, broker records and credentials out of the table. **Keep the local database and the original data.** This is a one-way results mirror, not a complete backup or a cloud training service.
+SQLite commits each completed cycle locally. The sign-in worker copies trial metrics, policy parameters, run settings and optimizer checkpoints to `public.dr1_training`. For each positive run ID it also stores one immutable backup under the corresponding negative run ID. This contains the symbol manifest and the compressed replay inputs, including the reserved test window, with SHA-256 checksums. Backing up the reserved window never scores it. The original price cache, source code, broker records and credentials are excluded. Retain a copy of the project code separately.
 
 For a new project, run [the table setup script](supabase.sql) once in the Supabase SQL Editor. Use a dedicated project and keep the secret key private. The worker never passes the key to the dashboard. Do not put the key in source control, chat, a command argument or a shared folder.
 
@@ -109,9 +124,9 @@ From the project directory in PowerShell, use the following commands with your P
 ```powershell
 python learning_sync.py --status
 python learning_sync.py --stop
-python learning_sync.py
+python learning_startup.py
 ```
 
-The first command reads the last local receipt. The second stops only the sync worker after any active request. The last command starts an interactive worker. Enter the project URL and secret key locally and type `SYNC`. Keep that terminal open. Use `--once` for a single reconciliation. A worker started in the background runs independently of the browser and terminal. After a reboot, restart training and sync separately. No startup task is installed.
+The first command reads the last local receipt. The second stops only the sync worker after any active request. The last command starts the configured launcher. If training is already running it skips restoration. For a manual one-time upload use `python learning_sync.py --once --backup-inputs`. Running `learning_sync.py` alone only mirrors results, without recovery or prepared inputs.
 
 The worker uses `.learning/mirror-id.txt` to identify the local experiment archive. Preserve that file with `experiments.sqlite3` to avoid duplicating data. Keep a single writer for each archive. Local sync receipts in `.learning/sync-status.json` contain only timestamps, status and cycle counts. A missing or stale receipt does not affect training.

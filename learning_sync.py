@@ -133,7 +133,7 @@ def write_status(state, verified, checked):
     tmp.replace(path)
 
 
-def watch(request, db, source, once=False):
+def watch(request, db, source, once=False, *, backup=False):
     verified = {}
     checked = None
     due = audit = 0
@@ -147,6 +147,11 @@ def watch(request, db, source, once=False):
                 last = {run: item[1:] for run, item in verified.items()}
                 if now >= due or (not retry and last != changes(db)):
                     full = now >= audit
+                    if backup:
+                        from learning_restore import backup_inputs
+                        for run, raw in db.execute("SELECT id,snapshot FROM runs").fetchall():
+                            if full or run not in verified:
+                                backup_inputs(request, db, source, run, json.loads(raw)["version"])
                     verified = mirror(request, db, source, None if full else verified)
                     checked = time.time()
                     if full:
@@ -194,6 +199,7 @@ def main():
     mode.add_argument("--once", action="store_true", help="Reconcile once then exit")
     parser.add_argument("--credentials-file", type=Path, help="Explicit local file containing URL and secret")
     parser.add_argument("--yes", action="store_true", help="Start without the interactive confirmation")
+    parser.add_argument("--backup-inputs", action="store_true", help="Include frozen replay data for recovery")
     args = parser.parse_args()
     if args.status:
         path = ROOT / "sync-status.json"
@@ -224,7 +230,9 @@ def main():
         if not args.yes:
             print("Connected. No results uploaded yet.")
             print("Upload local metrics, policies and latest checkpoints to", url)
-            print("Excludes raw price history, broker records and credentials.")
+            if args.backup_inputs:
+                print("Includes frozen replay candles, signal instructions and the symbol manifest.")
+            print("Excludes the original price cache, broker records and credentials.")
             if input("Type SYNC to start: ").strip() != "SYNC":
                 return
         identity = ROOT / "mirror-id.txt"
@@ -233,7 +241,7 @@ def main():
                 stream.write(str(uuid4()))
         source = str(UUID(identity.read_text().strip()))
         with closing(sqlite3.connect((ROOT / "experiments.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
-            watch(request, db, source, once=args.once)
+            watch(request, db, source, once=args.once, backup=args.backup_inputs)
 
 
 if __name__ == "__main__":
