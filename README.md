@@ -1,5 +1,11 @@
 # Multi-Agent Stock Trading Platform
 
+## Reinforcement learning
+
+Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting to monitor and control a prepared offline experiment. The search compares four DR1 entry rules, five profit targets and two risk budgets, then alternates reinforcement learning with Bayesian optimisation. The minimum validation Sharpe of 0.52 is a milestone. Training continues after reaching it.
+
+See [Training and interpreting the results](docs/learning.md) for data preparation, checkpoints and the reserved final test. Research models never submit orders or replace the scanner's strategy.
+
 ## Backtesting
 
 Run `python dashboard.py` and open [Backtesting](http://127.0.0.1:8765/backtest). The page opens with a fictional example. Choose a DR1 entry rule and inclusive dates, then select **Run backtest**. The default **All supported US listings** checks every ticker in the scanner’s US listing directories except ETFs, test issues and unsupported ticker formats. You can also select the DR1 watchlist, either or both Market signals lists, or one US stock.

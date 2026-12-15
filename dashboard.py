@@ -279,20 +279,30 @@ def layout(title, body, *, simulation=False):
     refresh = '<meta http-equiv="refresh" content="60">'
     if title == "Market signals":
         refresh = f"<noscript>{refresh}</noscript>"
-    if title in ("Backtesting", "Strategy review demo"):
+    if title in ("Backtesting", "Reinforcement learning", "Strategy review demo"):
         refresh = ""
     broker_links = ()
     if title == "IBKR paper":
         broker_links += (("/ibkr", "IBKR paper"),)
     account_links = SIMULATION_PAGES if simulation else ACCOUNT_LINKS
     pages = (("/", "Market signals"), *account_links.items(), *broker_links, ("/backtest", "Backtesting"))
-    nav = "".join(f'<a href="{url}"' + (' aria-current="page"' if name == title else '')
-                  + f'>{html.escape(name)}</a>' for url, name in pages)
+    group = "Backtesting" if title == "Reinforcement learning" else title
+
+    def links(items, current, kind="page"):
+        return "".join(f'<a href="{url}"' + (f' aria-current="{kind}"' if name == current else '')
+                       + f'>{html.escape(name)}</a>' for url, name in items)
+
+    nav = links(pages, group, "page" if title == group else "true")
     label = "Local simulation" if simulation else "Alpaca paper account"
     if title == "Market signals":
         label = "DR1 scanner"
-    elif title == "Backtesting":
-        label = "DR1 paper simulation"
+    elif group == "Backtesting":
+        label = "DR1 paper simulation" if title == group else "Simulation only"
+        tabs = (("/backtest", "Backtesting"), ("/learning", "Reinforcement learning"))
+        body = f'<nav class="account-jumps" aria-label="Backtesting tools">{links(tabs, title)}</nav>' + body
+        styles += '.account-jumps a[aria-current] {background:#175d85;color:white;border-color:#175d85}'
+        if title == "Reinforcement learning":
+            styles += Path(__file__).with_name("learning.css").read_text(encoding="utf-8")
     elif title == "IBKR paper":
         label = "IBKR paper account"
     title = html.escape(title)
@@ -381,14 +391,20 @@ class Handler(BaseHTTPRequestHandler):
             return  # The browser closed the request during the scan.
 
     def do_POST(self):
-        if self.path not in ("/strategy-review", "/selector-summary"):
+        if self.path not in ("/strategy-review", "/selector-summary", "/learning"):
             self.send_error(404)
             return
         if (not self.local_page()
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]):
             self.send_error(403)
             return
-        if self.path == "/selector-summary":
+        status = 200
+        if self.path == "/learning":
+            from learning_dashboard import request_control
+            result = request_control(self.headers.get("X-Learning-Token"), self.headers.get("X-Learning-Action"))
+            if result and "error" in result:
+                status = 409
+        elif self.path == "/selector-summary":
             from watchlist_dashboard import request_selector_summary
             result = request_selector_summary(self.headers.get("X-Selector-Decision"))
         else:
@@ -397,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
         if result is None:
             self.send_error(403)
             return
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -405,9 +421,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path in ("/", "/backtest", "/review-demo") and not self.local_page():
+        if url.path in ("/", "/backtest", "/review-demo", "/learning", "/learning/status") and not self.local_page():
             self.send_error(403)
             return
+        if url.path in ("/learning", "/learning/status"):
+            from learning_dashboard import learning_page, learning_status
+            try:
+                content = (learning_status() if url.path == "/learning/status" else
+                           layout("Reinforcement learning", learning_page()))
+            except (OSError, ValueError, sqlite3.Error):
+                self.send_error(503, "Learning status unavailable")
+                return
+            return self.send_html(200, content)
         if url.path in ("/market-quote", "/market-quotes.js"):
             try:
                 if url.path == "/market-quote":

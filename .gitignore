@@ -7,3 +7,5 @@ dr1_policy.json
 ibkr.local.json
 alpaca.local.json
 *.local.log
+.learning/
+docs/*[Cc]redentials*.txt

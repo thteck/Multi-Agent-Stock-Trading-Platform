@@ -1,0 +1,64 @@
+.learning {font-size:14px; overflow-wrap:anywhere}
+.learning h2 {margin:0; font-size:17px; letter-spacing:-.02em}
+.learning p {margin:6px 0 0}
+.learning pre {background:#edf3f7; padding:14px; border-radius:6px; white-space:pre-wrap}
+.learning-toolbar, .learning-toolbar>div, .learning-run, .learning-legend {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px
+}
+.learning-toolbar {min-height:42px; margin:18px 0 10px; color:#4b6170}
+.learning-toolbar>div {margin-left:auto; gap:8px}
+.learning button {padding:10px 20px; border:1px solid #175d85; border-radius:7px; background:#175d85;
+  color:white; font:inherit; font-weight:600; cursor:pointer}
+.learning button:hover {background:#104a6c}
+.learning button[value=stop] {color:#922c36; border-color:#cc9199; background:white}
+.learning button[value=stop]:hover {background:#faeced}
+.learning button:disabled {opacity:.65; cursor:wait}
+#learning-state {padding:6px 12px; background:#dce6ed; color:#304e63; border-radius:18px}
+#learning-state[data-state=running], #learning-state[data-state=completed] {background:#d1ede5; color:#075c47}
+#learning-state[data-state=paused] {background:#fce9b5; color:#7a500c}
+#learning-state[data-state=error], #learning-error:not(:empty) {background:#fae7e8; color:#8c2530}
+#learning-error:not(:empty), .learning-note {padding:10px 14px; border-radius:6px}
+.learning-note {background:#e2ecf3; color:#29465d}
+.learning section {padding:16px}
+.learning-run {justify-content:space-between}
+.learning-run p {margin-top:3px}
+.learning-run div+div {text-align:right}
+.learning-summary dl {grid-template-columns:repeat(5,minmax(0,1fr)); margin:14px 0 0}
+.learning-summary dl div {padding:14px; background:#f2f6f9; border:none}
+.learning-summary dl div:nth-child(3) {background:#dff3ee; color:#095f54}
+.learning-summary dd {font-size:clamp(18px,2vw,29px); letter-spacing:-.025em}
+.learning-summary p:last-child {font-size:13px; margin-top:12px}
+.learning-summary .learning-selected {padding:12px 14px; margin-top:12px; color:#1c4156;
+  background:#ecf4fa; border-left:3px solid #175d85; font-size:15px}
+.learning-caution {color:#855000; font-weight:600}
+.learning .learning-rule {min-width:12rem; max-width:25rem; text-align:left; white-space:normal; line-height:1.45}
+.learning-charts {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:14px}
+.learning-charts section {margin:0}
+.learning-legend {margin:10px 0; font-size:13px; color:#455e70}
+.learning-legend span::before {display:inline-block; content:""; width:22px; vertical-align:middle;
+  border-top:3px solid var(--line); margin-right:7px}
+.learning .line-0 {--line:#3566a3}
+.learning .line-1 {--line:#007364}
+.learning .line-2 {--line:#a35708}
+.learning-legend span.line-0::before {border-top-style:dashed}
+.learning-chart {display:block; width:100%; max-height:290px}
+.learning-chart line {stroke:#d9e4eb}
+.learning-chart text {font:12px "Segoe UI",sans-serif; fill:#475f70}
+.learning-chart path {stroke:var(--line); stroke-width:2.5; stroke-linejoin:round; fill:none}
+.learning-chart circle {fill:var(--line)}
+.learning-chart .line-0 path {stroke-dasharray:6 4}
+.learning .account-table {padding:0; margin:14px 0}
+.learning .account-table h2 {padding:16px}
+.learning .account-scroll {max-height:27rem}
+@media(max-width:920px) {
+  .learning-charts {grid-template-columns:1fr}
+  .learning-summary dl {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:610px) {
+  .learning-toolbar>div {margin-left:0}
+  .learning-summary dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .learning-summary dl div {padding:10px}
+  .learning-run div+div {text-align:left}
+  .learning-chart text {font-size:14px}
+  .learning section {padding:12px}
+}

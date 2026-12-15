@@ -41,8 +41,8 @@ def _snapshot(version, rows, available=None, signal=None):
                 available_date=_date(available) if rows else None, signal=signal)
 
 
-def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False):
-    """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
+def instructions(rows, events, mode):
+    """Build the point-in-time instructions shared by backtesting and offline learning."""
     decisions, scheduled = [], {}
     for available, group in sorted(events.items()):
         signals = {k: v for k, v in group.items()
@@ -87,6 +87,12 @@ def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False):
                        ("entry_type", "entry", "stop", "target", "entry_floor", "reward_r")}
             row = dict(row, confirmed_pattern=signal["confirmation"], confirmed_frame=frame, **bracket)
         annotated.append(row)
+    return annotated, decisions, scheduled
+
+
+def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False):
+    """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
+    annotated, decisions, scheduled = instructions(rows, events, mode)
     ledger = paper.replay(annotated, record_equity=backtesting,
                           fixed_risk=BACKTEST_RISK if backtesting else None)
     if include_sessions:
@@ -177,8 +183,8 @@ def compare(symbol, daily, now, selection=None):
     return dict(evidence=dict(symbol=symbol, daily=day, weekly=week, decision=decision), ledgers=ledgers)
 
 
-def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False):
-    """Risk a fixed fraction of starting cash per fill within the inclusive window."""
+def backtest_window(daily, start: date, end: date, mode, *, selection):
+    """Compute the available daily and weekly signals once for an inclusive window."""
     if start > end:
         raise ValueError("Start date must be on or before the end date.")
     if mode not in ENTRY_RULES:
@@ -192,6 +198,12 @@ def backtest(daily, start: date, end: date, mode="combined", *, selection=None, 
     window = [row for row in rows if row["time"] >= first]
     if not window:
         raise ValueError("No completed trading sessions in the selected period.")
+    return window, events
+
+
+def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False):
+    """Risk a fixed fraction of starting cash per fill within the inclusive window."""
+    window, events = backtest_window(daily, start, end, mode, selection=selection)
     ledger = _ledger(window, events, mode, backtesting=True, include_sessions=include_sessions)
     return _performance(ledger)
 
