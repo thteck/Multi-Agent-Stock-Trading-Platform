@@ -143,6 +143,94 @@ class LearningSyncTests(unittest.TestCase):
         self.assertEqual(self.cloud.trial_cycles_written(), [4])
         self.assertEqual(self.cloud.data[SOURCE, 1, "trial", 4]["models"], [{"weight": 4}])
 
+    def test_audit_rejects_different_results_or_models_at_the_same_cycle(self):
+        self.record(3)
+        for field, changed in (("result", dict(cycle=2, sharpe=.99)), ("models", [{"weight": 0}])):
+            with self.subTest(field=field):
+                self.cloud = MemoryCloud()
+                self.mirror()
+                self.cloud.batches.clear()
+                self.cloud.data[SOURCE, 1, "trial", 2][field] = changed
+                with self.assertRaisesRegex(ValueError, "run 1, cycle 2"):
+                    self.mirror()
+                self.assertEqual(self.cloud.batches, [])
+
+    def test_upload_readback_rejects_corruption_before_advancing_checkpoint(self):
+        self.record(1)
+        previous = sync.mirror(self.cloud, self.db, SOURCE)
+        self.record(2)
+
+        def corrupting(query, rows=None):
+            if rows and rows[0]["kind"] == "trial":
+                rows[0]["models"][0]["weight"] = -1
+            return self.cloud(query, rows)
+
+        with self.assertRaisesRegex(ValueError, "run 1, cycle 2"):
+            sync.mirror(corrupting, self.db, SOURCE, previous)
+        self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"]["cycles"], 1)
+
+    def test_frozen_checkpoint_is_preserved_if_test_is_missing_or_different_locally(self):
+        self.record(2)
+        self.mirror()
+        saved = self.cloud.data[SOURCE, 1, "checkpoint", 0]
+        saved["result"].update(state="completed", test=dict(sharpe=.7), promoted=True)
+        self.cloud.batches.clear()
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            self.mirror()
+        state = dict(saved["result"], test=dict(sharpe=.5))
+        self.db.execute("UPDATE runs SET snapshot=? WHERE id=1", (json.dumps(state),))
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            self.mirror()
+        self.assertEqual(self.cloud.batches, [])
+
+    def test_checkpoint_changed_during_audit_is_not_overwritten(self):
+        self.record(2)
+        self.mirror()
+        self.cloud.batches.clear()
+        self.db.execute("UPDATE runs SET snapshot=? WHERE id=1",
+                        (json.dumps(dict(cycles=2, state="paused")),))
+
+        def concurrent(query, rows=None):
+            if "kind=eq.trial" in query:
+                saved = self.cloud.data[SOURCE, 1, "checkpoint", 0]
+                saved["result"] = dict(cycles=2, state="completed", test=dict(sharpe=.7))
+            return self.cloud(query, rows)
+
+        with self.assertRaisesRegex(ValueError, "changed during verification"):
+            sync.mirror(concurrent, self.db, SOURCE)
+        self.assertEqual(self.cloud.batches, [])
+
+    def test_incremental_readback_respects_server_cap_and_captured_local_checkpoint(self):
+        self.record(4)
+        previous = sync.mirror(self.cloud, self.db, SOURCE)
+        self.record(9)
+        reads = []
+
+        def capped(query, rows=None):
+            if "kind=eq.trial" in query:
+                self.assertFalse(self.db.in_transaction)
+                reads.append(int(parse_qs(query)["cycle"][0].split(".")[1]))
+                if len(reads) == 1:
+                    self.record(10)  # Training continues after the local snapshot.
+                return self.cloud(query)[:2]
+            return self.cloud(query, rows)
+
+        verified = sync.mirror(capped, self.db, SOURCE, previous)
+        self.assertEqual(verified[1][0], 9)
+        self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"]["cycles"], 9)
+        self.assertEqual(reads, [4, 4, 6, 8, 9])
+        self.assertNotIn((SOURCE, 1, "trial", 10), self.cloud.data)
+
+    def test_cloud_trial_beyond_local_checkpoint_blocks_overwrite(self):
+        self.record(3)
+        self.mirror()
+        self.record(2)
+        del self.cloud.data[SOURCE, 1, "checkpoint", 0]
+        self.cloud.batches.clear()
+        with self.assertRaisesRegex(ValueError, "Cloud run is newer"):
+            self.mirror()
+        self.assertEqual(self.cloud.batches, [])
+
     def test_runs_and_sources_do_not_share_a_cursor(self):
         self.record(6)
         sync.mirror(self.cloud, self.db, OTHER)

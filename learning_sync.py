@@ -13,6 +13,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parent / ".learning"
+TRIAL_PAGE = 100
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -38,19 +39,36 @@ def connect(url, key):
     return request
 
 
-def _cycles(request, scope, start=0):
-    """Page by key, even if PostgREST caps the number of rows it returns."""
+def _local_trials(db, run, ids):
+    """Finish the SQLite read before the next network request."""
+    places = ",".join("?" for _ in ids)
+    batch = db.execute(f"SELECT cycle,result,models FROM trials WHERE run=? AND cycle IN ({places}) "
+                       "ORDER BY cycle", [run, *ids]).fetchall()
+    if [row[0] for row in batch] != ids:
+        raise ValueError("Local history changed during verification.")
+    return [dict(cycle=i, result=json.loads(r), models=json.loads(m)) for i, r, m in batch]
+
+
+def _verified_cycles(request, db, scope, run, start, end):
+    """Verify complete trial pages even if PostgREST caps the rows returned."""
     found = set()
     cursor = start
     while True:
-        rows = request(f"select=cycle&{scope}&kind=eq.trial&order=cycle.asc&cycle=gt.{cursor}&limit=1000")
+        rows = request(f"select=cycle,result,models&{scope}&kind=eq.trial&order=cycle.asc"
+                       f"&cycle=gt.{cursor}&limit={TRIAL_PAGE}")
         if not rows:
             return found
-        for row in rows:
-            if row["cycle"] <= cursor:
+        ids = [row["cycle"] for row in rows]
+        for cycle in ids:
+            if type(cycle) is not int or cycle <= cursor:
                 raise ValueError("Unexpected cloud cycle order.")
-            cursor = row["cycle"]
-            found.add(cursor)
+            if cycle > end:
+                raise ValueError("Cloud run is newer. Check the local database before syncing.")
+            cursor = cycle
+        for remote, local in zip(rows, _local_trials(db, run, ids)):
+            if remote != local:
+                raise ValueError(f"Cloud trial differs for run {run}, cycle {local['cycle']}.")
+        found.update(ids)
 
 
 def _checkpoint(request, scope):
@@ -88,29 +106,30 @@ def mirror(request, db, source, previous=None):
         scope = f"source_id=eq.{source}&run_id=eq.{run}"
         saved = _checkpoint(request, scope)
         remote_end = saved["result"]["cycles"] if saved else 0
-        start = prior[0] if prior and remote_end >= prior[0] else 0
-        present = _cycles(request, scope, start)
-        if max(remote_end, max(present, default=0)) > end:
+        if remote_end > end:
             raise ValueError("Cloud run is newer. Check the local database before syncing.")
+        expected = dict(cycle=0, result=state, models=model)
+        if saved and saved["result"].get("test") and saved != expected:
+            raise ValueError("Conflicting final test. Cloud checkpoint is frozen.")
         count, = db.execute("SELECT count(*) FROM trials WHERE run=? AND cycle BETWEEN 1 AND ?",
                             (run, end)).fetchone()
         if count != end:
             raise ValueError("Missing local trial. Check the training database.")
         common = dict(source_id=source, run_id=run)
+        start = prior[0] if prior and remote_end >= prior[0] else 0
+        present = _verified_cycles(request, db, scope, run, start, end)
         missing = [n for n in range(start + 1, end + 1) if n not in present]
-        for offset in range(0, len(missing), 100):
-            ids = missing[offset:offset + 100]
-            places = ",".join("?" for _ in ids)
-            batch = db.execute(f"SELECT cycle,result,models FROM trials WHERE run=? AND cycle IN ({places}) "
-                               "ORDER BY cycle", [run, *ids]).fetchall()
-            if [row[0] for row in batch] != ids:
-                raise ValueError("Local history changed during upload.")
-            request("", [dict(common, kind="trial", cycle=i, result=json.loads(r), models=json.loads(m))
-                         for i, r, m in batch])
-        if missing and not set(missing) <= _cycles(request, scope, missing[0] - 1):
-            raise ValueError("Cloud trial verification failed.")
-        expected = dict(cycle=0, result=state, models=model)
+        for offset in range(0, len(missing), TRIAL_PAGE):
+            batch = _local_trials(db, run, missing[offset:offset + TRIAL_PAGE])
+            request("", [dict(common, kind="trial", **row) for row in batch])
+        if missing:
+            after = _verified_cycles(request, db, scope, run, missing[0] - 1, end)
+            if len(after) != end - missing[0] + 1:
+                raise ValueError("Cloud trial verification failed.")
         if saved != expected:
+            # A different machine may have published a final test during a long audit.
+            if _checkpoint(request, scope) != saved:
+                raise ValueError("Cloud checkpoint changed during verification.")
             # A failed write or a lost response can be retried idempotently.
             request("", [dict(common, kind="checkpoint", **expected)])
             if _checkpoint(request, scope) != expected:
