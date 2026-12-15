@@ -1,5 +1,6 @@
 """Read-only DR1 backtests for US listings, watchlists and individual stocks."""
 import csv
+import sqlite3
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -9,12 +10,14 @@ from itertools import islice
 from time import monotonic
 from urllib.parse import urlencode
 
+import learning
 import market_scan
 from alpaca import AlpacaError
 from alpaca_watchlist import SELECTOR_WATCHLISTS, WATCHLIST_NAME
 from dr1 import REWARD_R
 from evaluate_signals import download_daily_bars
 from journal_view import chart, performance, share_count
+from learning_experiment import action_for
 from monitor import valid_symbol
 from paper import STARTING_CASH
 from review_cases import demo_bars
@@ -34,16 +37,17 @@ def _options(choices, selected):
                    + f'>{escape(label)}</option>' for key, label in choices.items())
 
 
-def _form(scope, symbol, mode, start, end, latest):
+def _form(scope, symbol, choice, start, end, latest, choices, notice):
     return f'''<section class="backtest-controls"><h2>Backtest settings</h2>
         <form action="/backtest" method="get">
         <label>Stocks<select name="scope">{_options(SCOPES, scope)}</select></label>
         <label>US stock ticker<input name="symbol" value="{escape(symbol)}" maxlength="8"
             placeholder="AAPL" autocapitalize="characters" spellcheck="false"></label>
-        <label>Entry rule<select name="mode">{_options(ENTRY_RULES, mode)}</select></label>
+        <label>Backtesting model<select name="mode">{_options(choices, choice)}</select></label>
         <label>Start date<input type="date" name="start" value="{escape(start)}" max="{latest}" required></label>
         <label>End date<input type="date" name="end" value="{escape(end)}" max="{latest}" required></label>
         <button type="submit">Run backtest</button></form>
+        {notice}
         <p id="market-note"{'' if scope == 'market' else ' hidden'}>A full scan can take a while.
         It uses today’s US listing directories, which can omit delisted stocks.
         Only historical candles determine setups and fills.</p></section>''' + '''
@@ -127,9 +131,12 @@ def _open_positions(ledger):
             f'<td>{performance(ledger["unrealised"])}</td></tr></tfoot></table>')
 
 
-def _details(ledger):
-    assumptions = f'''<p>Shares = ${BACKTEST_RISK:,.0f} ÷ (fill price − stop price). The risk budget stays
-        fixed after wins and losses. The simulation allows fractional shares and skips entries
+def _details(ledger, model):
+    risk = "the selected risk budget" if model else f"${BACKTEST_RISK:,.0f}"
+    costs = ("P&amp;L and returns include simulated fees. Realised R measures the price move before fees."
+             if model else "Returns exclude commissions.")
+    assumptions = f'''<p>Shares = {risk} ÷ (fill price − stop price).
+        The simulation allows fractional shares and skips entries
         when cash cannot cover the full position. Gaps settle at the stop or target price.</p>
         <p>Pre-period candles supply context only. Each session uses completed daily
         candles and weeks available by then. Breakout and pullback orders become trades only when
@@ -137,7 +144,7 @@ def _details(ledger):
         When both exits are touched and their order is unknown, the simulator takes the stop.</p>
         <p>ROI includes open shares at the final close. Sharpe divides the mean daily return by its
         sample standard deviation and scales it by √252. Cash days count and the risk-free rate is 0%.
-        Returns exclude commissions, slippage and dividends. The broker applies separate screening
+        {costs} Slippage and dividends are excluded. The broker applies separate screening
         and intraday quote checks when submitting orders.</p>'''
     if "positions" not in ledger:
         return "<h2>Replay assumptions</h2>" + assumptions
@@ -148,7 +155,24 @@ def _details(ledger):
         {assumptions}</details>'''
 
 
-def _results(title, mode, ledger, stock_table=""):
+def _terms(model, ledger):
+    if not model:
+        return (f'<strong>1R = ${BACKTEST_RISK:,.0f}</strong> ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital)'
+                f' · Stop −${BACKTEST_RISK:,.0f} (−1R) · Target +${BACKTEST_RISK * REWARD_R:,.0f} (+{REWARD_R}R)')
+    policy = model["model"]
+    if policy["method"] == "RL":
+        terms = (f'Skip or risk ${BACKTEST_RISK / 2:,.0f} or ${BACKTEST_RISK:,.0f}'
+                 ' · Targets from 1R to 3R')
+    else:
+        risk = policy["risk"] if policy["method"] == "Fixed" else policy["size"]
+        target = policy["target_r"] if policy["method"] == "Fixed" else policy["target"]
+        terms = f'Risk ${float(BACKTEST_RISK) * risk:,.0f} · Target {target:g}R'
+    cycle = f' · Cycle {model["cycle"]}' if model["cycle"] else ""
+    return (f'<strong>{escape(model["method"])} · Run {model["run_id"]}{cycle}</strong>'
+            f' · {terms} · {model["cost_bps"]:g} bps per side · Fees ${ledger["fees"]:,.2f}')
+
+
+def _results(title, mode, ledger, stock_table="", *, model=None):
     from dashboard import trade_history
 
     curve = ledger["equity_curve"]
@@ -165,23 +189,23 @@ def _results(title, mode, ledger, stock_table=""):
     cards = "".join(f"<div><dt>{name}</dt><dd>{value}</dd></div>" for name, value in metrics)
     portfolio = "positions" in ledger
     targets, stops = _exit_counts(ledger)
+    realised = format(ledger["realised_r"], "+,.2f" if model else "+,.0f")
     skips = f' · Skipped for insufficient cash {ledger["cash_skips"]:,}' if ledger["cash_skips"] else ""
     return f'''<div class="backtest-heading"><h2>{escape(title)}</h2>
         <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p>
-        <p><strong>1R = ${BACKTEST_RISK:,.0f}</strong> ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital)
-        · Stop −${BACKTEST_RISK:,.0f} (−1R) · Target +${BACKTEST_RISK * REWARD_R:,.0f} (+{REWARD_R}R)</p>
+        <p>{_terms(model, ledger)}</p>
         <p>Closed trades {len(ledger["history"]):,} · Take profits {targets:,} · Stop losses {stops:,}
-        · Realised {ledger["realised_r"]:+,.0f}R{skips}</p></div>
+        · Realised {realised}R{skips}</p></div>
         <dl class="backtest-metrics">{cards}</dl>
         <p class="backtest-outcome">{_outcome(ledger)}{' ' + reason if reason else ''}</p>
         <div class="backtest-analysis">{chart("Cumulative return", dates, gains, "%")}
-        <section class="backtest-details">{_details(ledger)}</section></div>
+        <section class="backtest-details">{_details(ledger, model)}</section></div>
         {stock_table}
         {trade_history(ledger["history"], "Portfolio trades" if portfolio else "Simulated trades",
                        show_symbol=portfolio, show_setup=True)}'''
 
 
-def _run_stock(symbol, *, start, end, mode, include_sessions=False):
+def _run_stock(symbol, *, start, end, mode, include_sessions=False, policy=None, cost_bps=0):
     # Cover the 252-session daily lookback and the 52 completed weekly candles.
     warmup = date.fromordinal(max(1, start.toordinal() - 400))
     try:
@@ -189,7 +213,8 @@ def _run_stock(symbol, *, start, end, mode, include_sessions=False):
     except (HTTPException, OSError, ValueError, ArithmeticError, LookupError, TypeError, AttributeError):
         return 503, f"Daily price history for {symbol} is unavailable. Check the ticker or retry."
     try:
-        return 200, backtest(bars, start, end, mode, selection=RULES, include_sessions=include_sessions)
+        return 200, backtest(bars, start, end, mode, selection=RULES, include_sessions=include_sessions,
+                             symbol=symbol, policy=policy, cost_bps=cost_bps)
     except ValueError as exc:
         return 422, str(exc)
     except (ArithmeticError, OSError, TypeError, IndexError):
@@ -244,14 +269,37 @@ def backtest_page(query, *, progress=None):
     latest = datetime.now(timezone.utc).date() - timedelta(days=1)
     scope = query.get("scope", ["single" if "symbol" in query else "market"])[0]
     symbol = query.get("symbol", ["AAPL"])[0].strip().upper()
-    mode = query.get("mode", ["combined"])[0]
+    # Pin one tested checkpoint throughout the request, including all download workers.
+    notice = ""
+    try:
+        active = learning.backtest_model()
+    except (sqlite3.Error, OSError, ValueError):
+        active = None
+        notice = '<p role="status">The learning archive is unavailable. Only original DR1 rules are available.</p>'
+    choices = ENTRY_RULES
+    default = "combined"
+    if active:
+        default = f'tested-{active["run_id"]}'
+        rule = ENTRY_RULES[active["entry_rule"]]
+        stocks = "1 stock" if active["symbols"] == 1 else f'{active["symbols"]:,} stocks'
+        choices = {default: f'{active["method"]} · {rule} (tested)', **ENTRY_RULES}
+        notice = (f'<p class="backtest-model"><strong>Default model · Run {active["run_id"]}</strong>'
+                  f' · {escape(active["method"])} · {rule} · Test Sharpe {active["sharpe"]:.3f}'
+                  f' · {escape(active["source"])} · {stocks}'
+                  f' · {escape(active["test_start"])} to {escape(active["end"])}'
+                  ' · <a href="/learning">Learning results</a></p>')
+    choice = query.get("mode", [default])[0]
+    model = active if choice == default else None
+    mode = model["entry_rule"] if model else choice
+    settings = dict(policy=action_for(model["model"]), cost_bps=model["cost_bps"]) if model else {}
     start_text = query.get("start", [(latest - timedelta(days=364)).isoformat()])[0]
     end_text = query.get("end", [latest.isoformat()])[0]
-    form = _form(scope, symbol, mode, start_text, end_text, latest)
+    form = _form(scope, symbol, choice, start_text, end_text, latest, choices, notice)
     if not query:
         bars = demo_bars()
-        ledger = backtest(bars, session_date(bars[0][0]), session_date(bars[-1][0]), mode, selection=RULES)
-        return 200, form + _results("Fictional example", mode, ledger)
+        ledger = backtest(bars, session_date(bars[0][0]), session_date(bars[-1][0]), mode,
+                          selection=RULES, symbol="DEMO", **settings)
+        return 200, form + _results("Fictional example", mode, ledger, model=model)
 
     def message(status, detail):
         return status, (form + f'<section role="status"><p>{escape(detail)}</p>'
@@ -261,7 +309,9 @@ def backtest_page(query, *, progress=None):
         return message(400, "Choose US listings, a watchlist or a single stock.")
     if scope == "single" and not valid_symbol(symbol):
         return message(400, "Enter a US stock ticker such as AAPL or BRK-B.")
-    if mode not in ENTRY_RULES:
+    if choice not in choices:
+        if choice.startswith("tested-"):
+            return message(409, "The tested model has changed or is unavailable. Select a model and run again.")
         return message(400, "Choose a supported DR1 entry rule.")
     try:
         start, end = date.fromisoformat(start_text), date.fromisoformat(end_text)
@@ -269,12 +319,12 @@ def backtest_page(query, *, progress=None):
         return message(400, "Enter both dates in YYYY-MM-DD format.")
     if start > end or end > latest:
         return message(400, f"Choose dates in order, ending on or before {latest}.")
-    run = partial(_run_stock, start=start, end=end, mode=mode, include_sessions=scope != "single")
+    run = partial(_run_stock, start=start, end=end, mode=mode, include_sessions=scope != "single", **settings)
     if scope == "single":
         status, result = run(symbol)
         if status != 200:
             return message(status, result)
-        return 200, form + _results(f"{symbol} · Yahoo Finance daily prices", mode, result)
+        return 200, form + _results(f"{symbol} · Yahoo Finance daily prices", mode, result, model=model)
 
     label = SCOPES[scope]
     if scope == "market":
@@ -294,7 +344,7 @@ def backtest_page(query, *, progress=None):
     if not symbols:
         return message(422, f"{label} has no stocks to test. Choose another watchlist or a single stock.")
 
-    portfolio = PortfolioBacktest()
+    portfolio = PortfolioBacktest(**settings)
     rows = {}
     tested = fills = error = 0
     if progress:
@@ -306,7 +356,7 @@ def backtest_page(query, *, progress=None):
             tested += 1
             stock_fills = len(result["history"]) + result["open_count"]
             if stock_fills:
-                rows[symbol] = _stock_row(symbol, result, stock_fills, mode, start, end)
+                rows[symbol] = _stock_row(symbol, result, stock_fills, choice, start, end)
                 fills += stock_fills
         else:
             error = max(error, status)
@@ -318,4 +368,4 @@ def backtest_page(query, *, progress=None):
     table = _stock_table((rows[symbol] for symbol in symbols if symbol in rows), fills)
     count = f"{tested} of {len(symbols)} stocks" if len(symbols) > 1 else "1 stock"
     title = f"{label} portfolio · {count}"
-    return 200, form + _results(title, mode, portfolio.replay(), table)
+    return 200, form + _results(title, mode, portfolio.replay(), table, model=model)

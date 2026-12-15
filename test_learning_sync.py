@@ -118,6 +118,22 @@ class LearningSyncTests(unittest.TestCase):
         self.assertEqual(saved["result"]["cycles"], 1105)
         self.assertEqual(saved["models"]["optimizers"]["steps"], 1105)
 
+    def test_final_test_syncs_even_when_cycle_limit_already_completed_the_run(self):
+        self.record(2)
+        state = dict(cycles=2, state="completed", best=dict(cycle=1))
+        self.db.execute("UPDATE runs SET snapshot=? WHERE id=1", (json.dumps(state),))
+        previous = sync.mirror(self.cloud, self.db, SOURCE)
+        before = sync.changes(self.db)
+        self.cloud.batches.clear()
+
+        state.update(test=dict(sharpe=.7), promoted=True)
+        self.db.execute("UPDATE runs SET snapshot=? WHERE id=1", (json.dumps(state),))
+        self.assertNotEqual(sync.changes(self.db), before)
+        verified = sync.mirror(self.cloud, self.db, SOURCE, previous)
+        self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"], state)
+        self.assertEqual(self.cloud.trial_cycles_written(), [])
+        self.assertEqual(sync.changes(self.db), {1: verified[1][1:]})
+
     def test_missing_middle_cycle_is_repaired_despite_current_checkpoint(self):
         self.record(8)
         self.mirror()

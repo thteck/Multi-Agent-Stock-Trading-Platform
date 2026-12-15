@@ -1,4 +1,5 @@
 """Local assessment UI for selector decisions, simulations and broker records."""
+import errno
 import html
 import json
 import socket
@@ -7,6 +8,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timezone
 from functools import lru_cache
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -497,19 +499,43 @@ class Handler(BaseHTTPRequestHandler):
         self.send_html(status, content)
 
 
-if __name__ == "__main__":
-    import argparse
-    import sys
+def dashboard_running(port):
+    """Recognize the local dashboard without following redirects or loading broker data."""
+    marker = b'<div id="learning-status" data-actions='
+    try:
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+            connection.request("GET", "/learning/status")
+            with connection.getresponse() as response:
+                return response.status == 200 and response.read(len(marker)) == marker
+    except (OSError, HTTPException):
+        return False
 
-    # Lazy imports in the watchlist and replay views must use the running layout.
-    sys.modules.setdefault("dashboard", sys.modules[__name__])
+
+def main(argv=None):
+    import argparse
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
-    port = parser.parse_args().port
+    port = parser.parse_args(argv).port
     try:
         server = DashboardServer(("127.0.0.1", port), Handler)
     except OSError as exc:
+        if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
+            if dashboard_running(port):
+                print(f"Dashboard already running at http://127.0.0.1:{port}/")
+                print(f"Open Reinforcement learning at http://127.0.0.1:{port}/learning")
+                return
+            parser.exit(1, f"Port {port} is in use. Could not verify a running dashboard. "
+                           "Choose another available port with --port.\n")
         parser.exit(1, f"Cannot start the dashboard on 127.0.0.1:{port}. {exc}\n")
     with server:
         print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
+
+
+if __name__ == "__main__":
+    import sys
+
+    # Lazy imports in the watchlist and replay views must use the running layout.
+    sys.modules.setdefault("dashboard", sys.modules[__name__])
+    main()

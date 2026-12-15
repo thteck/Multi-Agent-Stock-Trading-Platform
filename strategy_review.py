@@ -8,6 +8,7 @@ import dr1
 import paper
 import weekly
 from langfuse_trace import call_tool, observe
+from learning_replay import Replay, sparse_sessions
 from portfolio import replay_days
 from risk_agent import FIXED_RISK as BACKTEST_RISK
 from signal_selection import configured_selection, RULES
@@ -90,11 +91,18 @@ def instructions(rows, events, mode):
     return annotated, decisions, scheduled
 
 
-def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False):
+def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False,
+            symbol=None, policy=None, cost_bps=0):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
     annotated, decisions, scheduled = instructions(rows, events, mode)
-    ledger = paper.replay(annotated, record_equity=backtesting,
-                          fixed_risk=BACKTEST_RISK if backtesting else None)
+    if policy is None:
+        ledger = paper.replay(annotated, record_equity=backtesting,
+                              fixed_risk=BACKTEST_RISK if backtesting else None)
+    else:
+        days = {row["time"]: [(symbol, row)] for row in annotated}
+        ledger = Replay(days).run(policy, cost_bps, ledger=True)
+        ledger["position"] = ledger.pop("positions").get(symbol)
+        ledger["pending"] = ledger["pending"].get(symbol)
     if include_sessions:
         # Replay the original instructions against shared cash, including unfilled orders.
         ledger["sessions"] = annotated
@@ -201,20 +209,31 @@ def backtest_window(daily, start: date, end: date, mode, *, selection):
     return window, events
 
 
-def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False):
-    """Risk a fixed fraction of starting cash per fill within the inclusive window."""
+def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False,
+             symbol=None, policy=None, cost_bps=0):
+    """Replay original DR1 or an explicitly supplied frozen policy over the inclusive window."""
     window, events = backtest_window(daily, start, end, mode, selection=selection)
-    ledger = _ledger(window, events, mode, backtesting=True, include_sessions=include_sessions)
+    ledger = _ledger(window, events, mode, backtesting=True, include_sessions=include_sessions,
+                     symbol=symbol, policy=policy, cost_bps=cost_bps)
     return _performance(ledger)
 
 
 class PortfolioBacktest:
     """Collect each stock's instructions, then replay one shared account in date order."""
 
-    def __init__(self):
+    def __init__(self, *, policy=None, cost_bps=0):
         self.days = {}
+        self.policy = policy
+        self.cost_bps = cost_bps
 
     def add(self, symbol, ledger):
+        if self.policy is not None:
+            # Reconsider every setup using shared cash and drawdown, including stock-level skips.
+            for row in ledger["sessions"]:
+                self.days.setdefault(row["time"], [])
+            for row in sparse_sessions(ledger["sessions"]):
+                self.days[row["time"]].append((symbol, row))
+            return
         # Before the first order only the calendar matters. After it we need
         # every candle, even if the independent account skipped a later entry.
         active = False
@@ -228,6 +247,8 @@ class PortfolioBacktest:
     def replay(self):
         if not self.days:
             raise ValueError("No stocks have usable price history for this period.")
+        if self.policy is not None:
+            return _performance(Replay(self.days).run(self.policy, self.cost_bps, ledger=True))
         days = ((date.fromisoformat(day), sorted(rows)) for day, rows in sorted(self.days.items()))
         return _performance(replay_days(days, record_equity=True, fixed_risk=BACKTEST_RISK))
 

@@ -111,12 +111,47 @@ def register(days, accepted, excluded, source, options):
     return settings
 
 
+def _promoted_model(db):
+    """A new experiment leaves the last successful, compatible final test in effect."""
+    row = db.execute("""
+        SELECT snapshot, checkpoint FROM runs
+        WHERE json_extract(snapshot, '$.promoted') = 1
+          AND json_extract(snapshot, '$.state') = 'completed'
+          AND json_extract(snapshot, '$.test.sharpe') IS NOT NULL
+          AND json_extract(snapshot, '$.version') = ?
+        ORDER BY id DESC LIMIT 1
+    """, (version(),)).fetchone()
+    if row is None:
+        return None
+    run, checkpoint = map(json.loads, row)
+    models = checkpoint.get("best_models")
+    if not models or models[-1].get("method") != run["test"]["method"]:
+        raise ValueError("The tested model checkpoint is missing or inconsistent.")
+    model = models[-1]
+    return dict(run_id=run["id"], cycle=run["best"]["cycle"], method=model["method"],
+                entry_rule=run["best"]["entry_rule"], cost_bps=run["cost_bps"],
+                test_start=run["test_start"], end=run["end"], sharpe=run["test"]["sharpe"],
+                symbols=run["symbols"], source=run["source"], model=model)
+
+
+def backtest_model():
+    """Read one immutable model per backtest, without creating a learning archive."""
+    path = ROOT / "experiments.sqlite3"
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return _promoted_model(db)
+
+
 def status():
     if not (ROOT / "experiments.sqlite3").exists():
         return dict(state="empty", message="")
     with closing(database()) as db:
         db.execute("BEGIN")
         data = latest(db)
+        promoted = _promoted_model(db)
+        if promoted:
+            data["backtest_model"] = {k: v for k, v in promoted.items() if k != "model"}
         items = db.execute("SELECT result FROM trials WHERE run=? ORDER BY cycle DESC LIMIT 100",
                            (data["id"],)).fetchall()
         data["history"] = [json.loads(r) for r, in reversed(items)]
@@ -228,8 +263,32 @@ def control(action, *, background=True, limit=None):
         raise
 
 
+def _promotion_decision(data, days, incumbent):
+    """Compare frozen policies on the same reserved dates, listings and per-side costs."""
+    candidate = data["test"]
+    comparisons = [data["test_baseline"]]
+    if incumbent:
+        rule = incumbent["entry_rule"]
+        if data["mode"] not in ("search", rule):
+            return False, "This run lacks the current model's entry rule. Use search mode to compare both."
+        result = window(days, rule).run(action_for(incumbent["model"]), data["cost_bps"])
+        data["test_incumbent"] = metrics([result], incumbent["method"], incumbent["cycle"])
+        data["test_incumbent"]["run_id"] = incumbent["run_id"]
+        comparisons.append(data["test_incumbent"])
+    score = candidate["sharpe"]
+    if score is None or any(r["sharpe"] is None for r in comparisons):
+        return False, "A test Sharpe was undefined."
+    if any(score <= r["sharpe"] for r in comparisons):
+        return False, "The selected model did not beat every benchmark on test Sharpe."
+    if candidate["closed"] < data["min_trades"] or candidate["roi"] <= 0:
+        return False, "The test needs a positive return and the minimum number of closed trades."
+    if candidate["drawdown"] > data["max_drawdown"]:
+        return False, "Test drawdown exceeded the configured limit."
+    return True, "The selected model achieved a higher test Sharpe and met the run's risk limits."
+
+
 def final_test():
-    """Open the reserved window once. Never use its score for promotion."""
+    """Open the reserved window once and commit the backtesting decision with its scores."""
     if not (ROOT / "experiments.sqlite3").exists():
         raise ValueError("Prepare data first.")
     with closing(worker_lock()), closing(database()) as db, edit(db) as data:
@@ -239,13 +298,15 @@ def final_test():
             raise ValueError("No eligible candidate beat DR1. Holdout remains closed.")
         days, checkpoint = load(db, data, test=True)
         models = checkpoint["best_models"]
-        base = window(days, data["baseline"]["entry_rule"])
-        test = window(days, data["best"]["entry_rule"])
+        base = window(days, data["baseline"]["entry_rule"]).run(None, data["cost_bps"])
+        data["test_baseline"] = metrics([base], "DR1")
         action = action_for(models[-1])
-        data["test_baseline"] = metrics([base.run(None, data["cost_bps"])], "DR1")
-        data["test"] = metrics([test.run(action, data["cost_bps"])], models[-1]["method"],
+        result = window(days, data["best"]["entry_rule"]).run(action, data["cost_bps"])
+        data["test"] = metrics([result], models[-1]["method"],
                                data["best"]["cycle"], data["best"]["train_sharpe"])
-        data.update(state="completed", message="Final test opened. Training is frozen for this experiment.")
+        promoted, reason = _promotion_decision(data, days, _promoted_model(db))
+        outcome = "Backtesting default updated." if promoted else "Backtesting default unchanged."
+        data.update(state="completed", promoted=promoted, message=f"{outcome} {reason} This run is frozen.")
 
 
 def prepare(args):
@@ -256,20 +317,21 @@ def prepare(args):
         raise ValueError("Invalid costs, drawdown, trade count, target, cycle limit or delay.")
     if args.limit == 0 and args.delay < 1:
         raise ValueError("Use a delay of at least one second for continuous training.")
-    if args.sample is not None and (not args.market or args.sample < 1):
+    market = args.symbols is None and args.history is None
+    if args.sample is not None and (not market or args.sample < 1):
         raise ValueError("Use --sample with --market and a positive sample size.")
     if args.history:
         history = local_history(args.history, args.start, args.end)
         source = "Local daily history"
     else:
         history = public_history(args.start, args.end, args.symbols, args.sample, ROOT, args.offline)
-        source = "US listings" if args.market else "Selected stocks"
+        source = "US listings" if market else "Selected stocks"
         if args.sample:
             source += f" · sample of {args.sample}"
     days, accepted, excluded = compile_days(history, args.start, args.end, args.mode, ROOT)
-    if excluded and not args.market:
+    if excluded and not market:
         raise ValueError(f"Some selected histories failed. First exclusions: {list(excluded.items())[:5]}")
-    if args.market and len(accepted) < .8 * (len(accepted) + len(excluded)):
+    if market and len(accepted) < .8 * (len(accepted) + len(excluded)):
         raise ValueError("Less than 80% market coverage. Retry preparation to fill missing histories.")
     options = {k: vars(args)[k] for k in ("mode", "limit", "cost_bps", "max_drawdown", "target",
                                         "seed", "min_trades", "delay", "benchmark")}
@@ -280,11 +342,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     setup = commands.add_parser("prepare")
-    source = setup.add_mutually_exclusive_group(required=True)
-    source.add_argument("--symbols", nargs="+")
-    source.add_argument("--market", action="store_true")
+    source = setup.add_mutually_exclusive_group()
+    source.add_argument("--market", action="store_true", help="All supported US listings (default)")
+    source.add_argument("--symbols", nargs="+", help="Restrict the experiment to these stocks")
     source.add_argument("--history", type=Path)
-    setup.add_argument("--sample", type=int)
+    setup.add_argument("--sample", type=int, help="Limit the market to a reproducible sample of N stocks", metavar="N")
     setup.add_argument("--offline", action="store_true", help="Use cached downloads only")
     setup.add_argument("--benchmark", action="store_true", help="Also measure original gross full-period DR1")
     setup.add_argument("--start", type=date.fromisoformat, required=True)
@@ -311,7 +373,7 @@ def main():
         data = status()
         data.pop("history", None)
         data.pop("comparisons", None)
-        for key in ("current", "best", "baseline", "test", "test_baseline"):
+        for key in ("current", "best", "baseline", "test", "test_baseline", "test_incumbent"):
             if data.get(key):
                 data[key].pop("curve", None)
         print(json.dumps(data, indent=2))

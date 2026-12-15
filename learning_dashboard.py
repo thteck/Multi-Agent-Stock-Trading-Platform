@@ -3,7 +3,7 @@ import json
 import secrets
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from html import escape
 from math import isfinite
 from pathlib import Path
@@ -143,7 +143,7 @@ def _results(title, rows, *, final=False, minimum=None):
     return _table(title, ("Run", "Method", *columns, "Net return", "Max drawdown", "Fills", "Closed trades"), cells)
 
 
-def _selection(best, target, minimum):
+def _selection(best, target, minimum, *, frozen=False):
     summary = ""
     if best.get("method") == "DR1":
         detail = f' · {_text(best["arrangement"])}' if best.get("arrangement") else ""
@@ -163,8 +163,9 @@ def _selection(best, target, minimum):
         label, style = "Below minimum", "learning-caution"
         if number(best["sharpe"]) == number(target):
             actual = f' (best {best["sharpe"]:.6g} before rounding)'
+    note = "" if frozen else "Training keeps searching for improvements after reaching this threshold."
     return f'''{summary}<p><strong class="{style}">{label}</strong> · Minimum Sharpe {number(target)}{actual}.
-        Training keeps searching for improvements after reaching this threshold.</p>'''
+        {note}</p>'''
 
 
 def _report(run):
@@ -201,10 +202,19 @@ def _report(run):
     recent = _results("Recent cycles", [(item["cycle"], item) for item in reversed(history)], minimum=minimum)
     rules = _comparisons(run.get("comparisons"), minimum)
     if run.get("test"):
-        test = _results("Final test", [("Original DR1", run.get("test_baseline")), ("Selected", run["test"])],
-                        final=True)
+        comparisons = [("Original DR1", run.get("test_baseline"))]
+        if incumbent := run.get("test_incumbent"):
+            comparisons.append((f'Prior default · Run {incumbent["run_id"]}', incumbent))
+        comparisons.append(("Selected", run["test"]))
+        test = _results("Final test", comparisons, final=True)
     else:
-        test = '<p>The final test is reserved for a separate evaluation after model selection.</p>'
+        test = (f'<p>Final test · {_text(run.get("test_start"))} to {_text(run.get("end"))}. '
+                'The selected model must beat DR1 and any previous winner on the same dates and costs.</p>')
+    active = run.get("backtest_model")
+    default = "Original DR1 · Either signal"
+    if active:
+        default = (f'{_text(active["method"])} · {_text(ENTRY_RULES[active["entry_rule"]])} · '
+                   f'Run {_text(active["run_id"])} · Test Sharpe {active["sharpe"]:.3f}')
     gross = ""
     if run.get("full_gross_sharpe") is not None:
         gross = (f'<p>Full-period DR1 Sharpe before costs <strong>{number(run["full_gross_sharpe"])}</strong>. '
@@ -214,12 +224,13 @@ def _report(run):
         diagnostic = (f'<p><strong>Deflated Sharpe probability {_percent(run["dsr"])}</strong> · '
                       'This exploratory estimate assumes independent trials, although rule comparisons '
                       'and training cycles can be correlated.</p>')
-    return f'''{gross}<section class="learning-summary">
+    return f'''<p class="learning-note"><a href="/backtest"><strong>Backtesting default</strong></a>
+        · {default}</p>{gross}<section class="learning-summary">
         <h2>Validation · {_text(start)} to {_text(end)}</h2>
         <p>Drawdown limit {_percent(run.get("max_drawdown"))}
         · Cost {_text(run.get("cost_bps"))} bps per side</p>
         <dl>{cards}</dl>
-        {_selection(best, run.get("target"), minimum)}
+        {_selection(best, run.get("target"), minimum, frozen=bool(run.get("test")))}
         <p>{change}Validation pools two consecutive walk-forward windows. Each starts in cash.
         Training Sharpe uses the latest expanding training window.</p>
         {diagnostic}
@@ -260,14 +271,10 @@ def learning_status(run=None):
     message = f'<p class="learning-note">{_text(run["message"])}</p>' if run.get("message") else ""
     message += _sync_summary(run)
     if state == "empty":
-        body = '''<section><h2>Prepare the training data</h2>
-            <p>Choose the same stocks and dates used in your backtest.
-            Run the preparation command in the project folder, then start training here.</p>
-            <pre>python learning.py prepare --symbols AAPL MSFT --start YYYY-MM-DD --end YYYY-MM-DD --mode search --limit 0</pre>
-            <p>Replace the example symbols and dates. This compares entry rules and risk-to-reward ratios
-            and sets continuous training. Use <code>--market</code> in place of
-            <code>--symbols AAPL MSFT</code> for all supported listings. See <code>docs/learning.md</code>
-            for data sources and run settings.</p></section>'''
+        body = '''<p class="learning-note">Preparation checks all supported US listings.
+            Training, validation and testing share the stocks with usable history.
+            The final test uses the last 20% of trading sessions.
+            Review the symbol and exclusion counts here before starting training.</p>'''
     else:
         cycles, limit = int(run.get("cycles", 0)), int(run.get("limit", 0))
         count = f"{cycles:,} of {limit:,} cycles" if limit else f"{cycles:,} cycles · Continuous"
@@ -280,13 +287,50 @@ def learning_status(run=None):
         if skipped and run.get("mode") == "search":
             note = (f'<p>Fixed comparison only for {_text(", ".join(skipped))}. Too few setups '
                     'in the first training window to meet the closed trade minimum.</p>')
+        symbols = "1 symbol" if run.get("symbols") == 1 else f'{_text(run.get("symbols"))} symbols'
         body = f'''<section class="learning-run"><div>
-            <strong>{_text(run.get("source"))} · {_text(run.get("symbols"))} symbols{excluded} · {_text(mode)}</strong>
+            <strong>{_text(run.get("source"))} · {symbols}{excluded} · {_text(mode)}</strong>
             <p>{_text(run.get("start"))} to {_text(run.get("end"))}</p></div>
             <div><strong>{count}</strong><p>{elapsed} compute time</p></div>{progress}{note}</section>'''
         if run.get("baseline"):
             body += _report(run)
     return f'<div id="learning-status" data-actions="{actions}" data-state="{_text(state)}">{message}{body}</div>'
+
+
+def _commands(expanded):
+    """Keep the guide outside the status fragment so polling preserves focus and selection."""
+    end = datetime.now(timezone.utc).date() - timedelta(days=1)
+    start = end - timedelta(days=5 * 365)
+    prepare = f"prepare --market --start {start} --end {end} --mode search --limit 0"
+    windows = Path(__file__).parent / ".venv" / "Scripts" / "python.exe"
+
+    def command(label, args):
+        return f'''<div class="learning-command"><strong>{label}</strong>
+            <code>python learning.py {args}</code>
+            <button type="button" hidden title="Copy {label.lower()} command" aria-live="polite">Copy</button></div>'''
+
+    return f'''<details class="learning-commands"{' open' if expanded else ''}>
+        <summary>Terminal commands <span>Prepare, train and test</span></summary>
+        <div class="learning-command-intro">
+            <p>Run commands from the project folder. Adjust the dates before preparing a new experiment.</p>
+            <label hidden><input type="checkbox" value=".\\.venv\\Scripts\\python.exe"{' checked' if windows.is_file() else ''}>
+            Use Windows .venv</label>
+        </div>
+        {command("Prepare full market", prepare)}
+        {command("Start training", "train")}
+        <p>Keep the training terminal open. Use the dashboard or a second terminal to manage the run.</p>
+        <div class="learning-command-grid">
+            {command("Check progress", "status")}
+            {command("Pause", "pause")}
+            {command("Resume", "resume")}
+            {command("Stop", "stop")}
+        </div>
+        <p>After at least one cycle, stop training to test a model that beat DR1 on validation.
+        <strong>The final test freezes this run.</strong> A higher test Sharpe than DR1 and any previous
+        winner updates <a href="/backtest">Backtesting</a> automatically if the return is positive
+        and the trade count and drawdown meet the run settings.</p>
+        {command("Final test", "test")}
+    </details>'''
 
 
 def learning_page():
@@ -304,4 +348,5 @@ def learning_page():
         <div>{controls}</div></div>
         <noscript>Enable JavaScript for training controls and automatic updates.</noscript>
         <p id="learning-error" role="alert"></p>
+        {_commands(run["state"] == "empty")}
         {learning_status(run)}</div><script>{script}</script>'''

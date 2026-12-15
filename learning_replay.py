@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from dr1 import Candle
-from paper import (STARTING_CASH, entry_on_bar, exit_on_bar, filled_position,
+from paper import (STARTING_CASH, closed_trade, entry_on_bar, exit_on_bar, filled_position,
                    order_from_row, position_value)
 from risk_agent import FIXED_RISK
 
@@ -78,8 +78,12 @@ class Replay:
                     setups.append((symbol, order, _setup(order, bar)))
             self._sessions.append((date.fromisoformat(day).toordinal(), bars, sorted(setups)))
 
-    def run(self, policy=None, cost_bps=5.0):
-        """Apply per-side basis points to traded value, rounding each fee to cents."""
+    def run(self, policy=None, cost_bps=5.0, *, ledger=False):
+        """Charge each executed side in cents. Backtests can also retain the trade ledger.
+
+        The ledger reports P&L after fees and realised R from the actual price move.
+        Training keeps only the curve and counts.
+        """
         rate = Decimal(str(cost_bps)) / 10000
         if not rate.is_finite() or not 0 <= rate < 1:
             raise ValueError("Trading cost must be in [0, 10000) basis points.")
@@ -91,6 +95,10 @@ class Replay:
         pending, positions, marks, last = {}, {}, {}, {}
         curve = []
         fills = closed = 0
+        if ledger:
+            history, blocked = [], []
+            fees = Decimal(0)
+            cash_skips = 0
         for day, bars, setups in self._sessions:
             # Match portfolio.replay_days priority. Today's sales cannot fund today's buys.
             due = pending.keys() & bars.keys()
@@ -103,40 +111,62 @@ class Replay:
                 if fill is not None or cancel:
                     del pending[symbol]
                 if fill is None:
+                    if ledger and cancel:
+                        blocked.append(dict(symbol=symbol, signal=order["signal"], time=bar.time, reason=cancel))
                     continue
                 position = filled_position(order, bar, fill, equity, cash, fixed_risk=order["fixed_risk"])
-                if position is None:
-                    continue
-                value = position_value(position, fill)
-                debit = value + cost(value)
-                if debit > cash:
+                if position is not None:
+                    value = position_value(position, fill)
+                    fee = cost(value)
+                    debit = value + fee
+                if position is None or debit > cash:
+                    if ledger:
+                        cash_skips += 1
+                        blocked.append(dict(symbol=symbol, signal=order["signal"], time=bar.time,
+                                            reason="Insufficient cash for the full position and fees"))
                     continue
                 cash -= debit
                 fills += 1
                 position["target"] = fill + order["reward_r"] * (fill - position["stop"])
+                if ledger:
+                    fees += fee
+                    position.update(symbol=symbol, sessions_held=0, fees=fee)
                 positions[symbol] = position
 
-            for symbol in positions.keys() & bars.keys():
+            active = positions.keys() & bars.keys()
+            for symbol in sorted(active) if ledger else active:
                 if day - last[symbol] > 7:
                     continue
                 last[symbol] = day
                 position, bar = positions[symbol], bars[symbol]
-                price, _ = exit_on_bar(position, bar)
+                if ledger and position["entry_time"] != bar.time:
+                    position["sessions_held"] += 1
+                price, reason = exit_on_bar(position, bar)
                 if price is None:
                     marks[symbol] = position_value(position, bar.close)
                 else:
                     value = position_value(position, price)
-                    cash += value - cost(value)
+                    fee = cost(value)
+                    cash += value - fee
                     closed += 1
+                    if ledger:
+                        fees += fee
+                        trade = closed_trade(position, bar, price, reason)
+                        trade["fees"] += fee
+                        trade["pnl"] -= trade["fees"]
+                        history.append(trade)
                     del positions[symbol]
                     marks.pop(symbol, None)
 
             equity = cash + sum(marks.values())
             peak = max(peak, equity)
-            curve.append(float(equity))
+            curve.append(equity if ledger else float(equity))
             # Decide after the close. A new order can first fill on a later bar.
             for symbol, order, setup in setups:
                 if symbol in pending or symbol in positions:
+                    if ledger:
+                        reason = "Position already open" if symbol in positions else "Earlier entry still pending"
+                        blocked.append(dict(symbol=symbol, signal=order["signal"], reason=reason))
                     continue
                 features = setup + (float(cash / equity) if equity else 0.0,
                                     min(1.0, 5 * float(1 - equity / peak)))
@@ -144,4 +174,14 @@ class Replay:
                 if decision:
                     pending[symbol] = decision
                     last[symbol] = day
-        return dict(curve=curve, fills=fills, closed=closed)
+                elif ledger:
+                    blocked.append(dict(symbol=symbol, signal=order["signal"], reason="Skipped by the backtesting policy"))
+        if not ledger:
+            return dict(curve=curve, fills=fills, closed=closed)
+        for symbol, position in positions.items():
+            basis = position_value(position, position["entry"]) + position["fees"]
+            position["unrealised"] = marks[symbol] - basis
+        return dict(cash=cash, equity=equity, equity_curve=list(zip(self.dates, curve)), fees=fees,
+                    pending=pending, positions=positions, history=history, blocked=blocked, cash_skips=cash_skips,
+                    open_count=len(positions), unrealised=sum(p["unrealised"] for p in positions.values()),
+                    win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / closed if closed else None)

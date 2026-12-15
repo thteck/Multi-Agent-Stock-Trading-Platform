@@ -60,6 +60,11 @@ def _checkpoint(request, scope):
     return rows[0] if rows else None
 
 
+def _sync_trigger(state):
+    # Opening the final test can leave a cycle-limited run in the completed state.
+    return state["state"], state.get("best", {}).get("cycle"), bool(state.get("test"))
+
+
 def mirror(request, db, source, previous=None):
     """Repair missing trials, then publish the matching checkpoint last.
 
@@ -73,7 +78,7 @@ def mirror(request, db, source, previous=None):
     for run, snapshot, checkpoint in runs:
         state, model = json.loads(snapshot), json.loads(checkpoint)
         end = state["cycles"]
-        signature = (end, state["state"], state.get("best", {}).get("cycle"))
+        signature = (end, *_sync_trigger(state))
         prior = previous.get(run)
         if prior == signature:
             verified[run] = prior
@@ -116,12 +121,8 @@ def mirror(request, db, source, previous=None):
 
 
 def changes(db):
-    """State transitions and new leaders trigger sync between scheduled uploads."""
-    result = {}
-    for run, raw in db.execute("SELECT id,snapshot FROM runs"):
-        state = json.loads(raw)
-        result[run] = (state["state"], state.get("best", {}).get("cycle"))
-    return result
+    """State transitions, new leaders and final tests trigger early uploads."""
+    return {run: _sync_trigger(json.loads(raw)) for run, raw in db.execute("SELECT id,snapshot FROM runs")}
 
 
 def write_status(state, verified, checked):

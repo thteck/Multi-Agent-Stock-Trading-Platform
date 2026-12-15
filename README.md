@@ -2,23 +2,25 @@
 
 ## Reinforcement learning
 
-Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting to monitor and control a prepared offline experiment. The search compares four DR1 entry rules, five profit targets and two risk budgets, then alternates reinforcement learning with Bayesian optimisation. The minimum validation Sharpe of 0.52 is a milestone. Training continues after reaching it.
+Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting. Expand **Terminal commands** to copy the commands for preparation, training, progress checks and the final test. The search compares four DR1 entry rules, five profit targets and two risk budgets, then alternates reinforcement learning with Bayesian optimisation. Training continues after reaching the validation Sharpe milestone of 0.52.
 
-See [Training and interpreting the results](docs/learning.md) for data preparation, checkpoints and the reserved final test. Research models never submit orders or replace the scanner's strategy.
+By default, preparation checks **all supported US listings**. Training, validation and the final test share the same set of stocks with usable history. The last 20% of trading sessions are reserved for testing.
+
+After stopping training, run `python learning.py test` once to freeze the experiment. The selected policy becomes the **Backtesting** default if it beats DR1 and any previous winner on net test Sharpe, earns a positive return and meets the configured trade count and drawdown limits. See [Training and interpreting the results](docs/learning.md#final-evaluation). This changes only historical simulations. The scanner and broker execution continue using their original strategies.
 
 ## Backtesting
 
-Run `python dashboard.py` and open [Backtesting](http://127.0.0.1:8765/backtest). The page opens with a fictional example. Choose a DR1 entry rule and inclusive dates, then select **Run backtest**. The default **All supported US listings** checks every ticker in the scanner’s US listing directories except ETFs, test issues and unsupported ticker formats. You can also select the DR1 watchlist, either or both Market signals lists, or one US stock.
+Run `python dashboard.py` and open [Backtesting](http://127.0.0.1:8765/backtest). The page opens with a fictional example. Choose a **Backtesting model** and inclusive dates, then select **Run backtest**. The default model is the latest compatible final-test winner, or DR1 **Either signal** until one qualifies. All four original DR1 rules remain selectable. The default **All supported US listings** checks every ticker in the scanner’s US listing directories except ETFs, test issues and unsupported ticker formats. You can also select the DR1 watchlist, either or both Market signals lists, or one US stock.
 
 The full scan uses today’s listing directories, so it may miss delisted stocks. It ignores current watchlist signals, quotes, share prices and market caps. Yahoo Finance supplies historical daily candles for each ticker. The progress bar tracks all stocks checked. The portfolio heading shows how many had usable history.
 
 ### Position sizing
 
-Each backtest fixes **1R at $1,000**, or 1% of the $100,000 starting balance. Wins and losses change the account balance but leave the next trade’s risk unchanged. At the actual fill, the simulator divides $1,000 by the distance from entry to stop. The target sits twice that distance above the fill.
+The original DR1 rules fix **1R at $1,000**, or 1% of the $100,000 starting balance. Wins and losses change the account balance but leave the next trade’s risk unchanged. At the actual fill, the simulator divides $1,000 by the distance from entry to stop. The target sits twice that distance above the fill.
 
 For a $70 fill and a $60 stop, the risk is $10 per share. The backtest buys 100 shares for $7,000. A stop at $60 loses $1,000 (−1R). A target at $90 earns $2,000 (+2R).
 
-Both individual and portfolio backtests allow fractional shares. The dashboard displays up to six decimal places. If cash cannot cover the full position, the simulator skips the entry. Realised R counts only closed trades.
+Tested models use their saved entry rule, signal decisions, risk budgets, profit targets and simulated fees. The portfolio recalculates each decision using shared cash and drawdown. Both individual and portfolio backtests allow fractional shares. The dashboard displays up to six decimal places. If cash cannot cover the full position and any fees, the simulator skips the entry. Realised R counts only closed trades and measures the price move before fees.
 
 **Market Signals** uses the same $1,000 risk budget at the planned entry. Its Risk Agent shows the fractional model size and rounds down to whole shares for [Alpaca paper brackets](docs/alpaca.md#automatic-paper-execution). For a $103.33 entry and a $100 stop, the model gives 300.3003 shares. The 300-share order risks $999 at the stop and targets $1,998 at $109.99. The selector defers an order if it cannot fund all 300 shares. Broker fills can differ from the planned prices.
 
@@ -31,4 +33,4 @@ Both individual and portfolio backtests allow fractional shares. The dashboard d
 
 **Results by stock** shows only tickers with at least one filled trade in their individual $100,000 backtest, including trades still open at the end. Select a ticker to inspect the patterns and prices. The **portfolio** replays the same signals across one shared $100,000 balance. Earlier signals take priority, with ties resolved by ticker. Sale proceeds become available the next session.
 
-The annualized Sharpe ratio divides the mean daily equity return by its sample standard deviation and multiplies by √252, with a 0% risk-free rate. Fees, slippage and dividends are excluded. [Sharpe ratio methodology](https://web.stanford.edu/~wfsharpe/art/sr/sr.htm)
+The annualized Sharpe ratio divides the mean daily equity return by its sample standard deviation and multiplies by √252, with a 0% risk-free rate. Original DR1 backtests exclude fees. Tested models include the run's configured cost per side. Both exclude slippage and dividends. [Sharpe ratio methodology](https://web.stanford.edu/~wfsharpe/art/sr/sr.htm)

@@ -1,5 +1,6 @@
 import unittest
 from datetime import date
+from decimal import Decimal
 
 from learning_replay import FEATURES, Replay, sparse_sessions
 from review_cases import demo_bars
@@ -41,6 +42,52 @@ class LearningReplayTests(unittest.TestCase):
                                 fills=len(original["history"]) + original["open_count"])
                 self.assertEqual(replay.run(cost_bps=0), expected)
                 self.assertEqual(replay.run(lambda _: (1, 2), 0), expected)
+                ledger = replay.run(cost_bps=0, ledger=True)
+                for key in ("equity_curve", "cash", "equity", "cash_skips", "open_count", "unrealised", "win_rate_pct"):
+                    self.assertEqual(ledger[key], original[key])
+                self.assertEqual(ledger["fees"], 0)
+                self.assertEqual([{k: v for k, v in t.items() if k != "fees"} for t in ledger["history"]],
+                                 original["history"])
+
+    def test_ledger_matches_training_and_reconciles_open_and_closed_fees(self):
+        replay = Replay(prepare({
+            "BBB": [bar(1, stop=90), bar(2), bar(3, high=110, close=107)],
+            "AAA": [bar(1, stop=90), bar(2, high=111, close=110), bar(3, high=115, close=115)],
+            "CCC": [bar(4, stop=90)],
+        }).days)
+
+        def policy(features):
+            return .5, 1.5
+
+        fast = replay.run(policy, 10)
+        ledger = replay.run(policy, 10, ledger=True)
+        self.assertEqual([float(equity) for _, equity in ledger["equity_curve"]], fast["curve"])
+        self.assertEqual((fast["fills"], fast["closed"]), (2, 1))
+        trade, = ledger["history"]
+        self.assertEqual((trade["symbol"], trade["sessions_held"], trade["target"]), ("AAA", 1, 115))
+        self.assertEqual((trade["pnl"], trade["fees"], trade["realised_r"]),
+                         (Decimal("739.25"), Decimal("10.75"), Decimal("1.5")))
+        position = ledger["positions"]["BBB"]
+        self.assertEqual((position["unrealised"], position["fees"], position["sessions_held"]), (345, 5, 1))
+        self.assertEqual(ledger["pending"]["CCC"]["target"], 115)
+        self.assertEqual(ledger["fees"], Decimal("15.75"))
+        self.assertEqual(ledger["equity"], 100000 + trade["pnl"] + ledger["unrealised"])
+        self.assertEqual(replay.run(policy, 10), fast)
+
+    def test_ledger_distinguishes_skips_cancellations_and_unaffordable_fees(self):
+        replay = Replay(prepare({
+            "AAA": [bar(1, stop=90), bar(2, opening=89, low=89)],
+            "BBB": [bar(1, stop=90, pullback=True)],
+            "CCC": [bar(1, stop=99), bar(2)],
+        }).days)
+        ledger = replay.run(lambda x: (0 if x[FEATURES.index("pullback")] else 1, 2), 1, ledger=True)
+        self.assertEqual(ledger["cash_skips"], 1)
+        self.assertEqual(ledger["fees"], 0)
+        self.assertEqual([(item["symbol"], item["reason"]) for item in ledger["blocked"]], [
+            ("BBB", "Skipped by the backtesting policy"),
+            ("AAA", "Opened at or below stop before entry"),
+            ("CCC", "Insufficient cash for the full position and fees"),
+        ])
 
     def test_commissions_funding_priority_and_deferred_sale_proceeds(self):
         a = [bar(1, stop=99), bar(2, high=102)]

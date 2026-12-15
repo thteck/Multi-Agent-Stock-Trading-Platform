@@ -480,6 +480,8 @@ header nav a:hover{background:#223b52}
 .backtest-controls button {border:1px solid #175d85;background:#175d85;color:white;font-weight:600;cursor:pointer}
 .backtest-controls button:hover {background:#104a6c}
 .backtest-controls button:disabled {cursor:progress;opacity:.72}
+.backtest-model {margin:14px 0 0;border-left:3px solid #087d72;background:#e8f5f1;
+  color:#23544c;padding:9px 12px;font-size:14px}
 .backtest-stocks td:first-child {font-weight:600}
 .backtest-stocks tr:hover td {background:#f5f8fb}
 .backtest-heading {margin:24px 0 12px}

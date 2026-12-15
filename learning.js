@@ -6,6 +6,33 @@
   let panel = document.getElementById('learning-status');
   let timer, pending;
 
+  const windows = document.querySelector('.learning-commands input');
+  windows.parentElement.hidden = false;
+  for (const row of document.querySelectorAll('.learning-command')) {
+    const code = row.querySelector('code');
+    const copy = row.querySelector('button');
+    const args = code.textContent.slice('python'.length);
+    let reset;
+    function updateCommand() {
+      code.textContent = (windows.checked ? windows.value : 'python') + args;
+      copy.textContent = 'Copy';
+    }
+    windows.addEventListener('change', updateCommand);
+    updateCommand();
+    copy.hidden = false;
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        copy.textContent = 'Copied';
+      } catch {
+        window.getSelection().selectAllChildren(code);
+        copy.textContent = 'Ctrl+C';
+      }
+      clearTimeout(reset);
+      reset = setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+    });
+  }
+
   function controls() {
     const name = panel.dataset.state;
     const label = name === 'empty' ? 'No data' : name[0].toUpperCase() + name.slice(1);

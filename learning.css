@@ -1,7 +1,22 @@
 .learning {font-size:14px; overflow-wrap:anywhere}
 .learning h2 {margin:0; font-size:17px; letter-spacing:-.02em}
 .learning p {margin:6px 0 0}
-.learning pre {background:#edf3f7; padding:14px; border-radius:6px; white-space:pre-wrap}
+.learning-commands {margin:14px 0; padding:14px 16px; border:1px solid var(--panel-border);
+  border-radius:var(--panel-radius); background:white}
+.learning-commands summary {font-size:16px; color:#1d3040}
+.learning-commands summary span {margin-left:8px; font-size:13px; font-weight:400; color:#526574}
+.learning-command-intro {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
+  gap:4px 12px}
+.learning-command-intro label {cursor:pointer; font-weight:600; font-size:13px; color:#175d85}
+.learning-command-intro input {accent-color:#087d72; vertical-align:middle}
+.learning-commands p {margin-top:12px}
+.learning-command-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:12px}
+.learning-command {margin-top:8px; display:grid; grid-template-columns:10rem minmax(0,1fr) auto;
+  gap:8px; align-items:center; padding:6px 8px 6px 12px; font-size:13px; background:#f2f6f9; border-radius:7px}
+.learning-command-grid .learning-command {grid-template-columns:7rem minmax(0,1fr) auto}
+.learning-command code {font:13px/1.5 Consolas,monospace; color:#254758; user-select:all}
+.learning .learning-command button {padding:6px 10px; min-width:68px; color:#175d85; background:white; border-color:#bdcfdc}
+.learning .learning-command button:hover {background:#e1ebf1}
 .learning-toolbar, .learning-toolbar>div, .learning-run, .learning-legend {
   display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px
 }
@@ -50,11 +65,18 @@
 .learning .account-table {padding:0; margin:14px 0}
 .learning .account-table h2 {padding:16px}
 .learning .account-scroll {max-height:27rem}
+@media(max-width:1160px) {
+  .learning-command-grid {grid-template-columns:1fr}
+  .learning-command-grid .learning-command {grid-template-columns:10rem minmax(0,1fr) auto}
+}
 @media(max-width:920px) {
   .learning-charts {grid-template-columns:1fr}
   .learning-summary dl {grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:610px) {
+  .learning-command, .learning-command-grid .learning-command {grid-template-columns:minmax(0,1fr) auto}
+  .learning-command code {grid-column:1/-1; grid-row:2}
+  .learning-commands summary span {display:none}
   .learning-toolbar>div {margin-left:0}
   .learning-summary dl {grid-template-columns:repeat(2,minmax(0,1fr))}
   .learning-summary dl div {padding:10px}

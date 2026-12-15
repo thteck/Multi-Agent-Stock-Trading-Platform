@@ -36,11 +36,30 @@ class LearningDashboardTests(unittest.TestCase):
         status, page = self.request("/learning?action=start")
         self.assertEqual(status, 200)
         self.assertIn('href="/learning" aria-current="page"', page)
-        self.assertIn("python learning.py prepare", page)
+        self.assertIn("python learning.py prepare --market", page)
+        self.assertNotIn("--symbols", page)
+        self.assertNotIn("--sample", page)
         self.assertIn("--mode search --limit 0", page)
         self.assertIn("Prepare &lt;data&gt; first.", page)
         self.assertIn('data-actions=""', page)
         self.assertNotIn("http-equiv=\"refresh\"", page)
+        self.worker.control.assert_not_called()
+
+    def test_commands_available_across_states_and_outside_polling_fragment(self):
+        for state in ("empty", "ready", "running", "stopped", "completed"):
+            with self.subTest(state=state):
+                self.worker.status.return_value = {"state": state}
+                _, page = self.request()
+                guide = page.split('<details class="learning-commands"', 1)[1].split("</details>", 1)[0]
+                self.assertEqual(guide.startswith(" open>"), state == "empty")
+                self.assertRegex(guide, r"prepare --market --start \d{4}-\d\d-\d\d --end \d{4}-\d\d-\d\d")
+                self.assertIn(r".\.venv\Scripts\python.exe", guide)
+                for action in ("train", "status", "pause", "resume", "stop", "test"):
+                    self.assertIn(f"<code>python learning.py {action}</code>", guide)
+                self.assertEqual(guide.count(">Copy</button>"), 7)
+                self.assertIn("final test freezes this run", guide)
+                self.assertIn("higher test Sharpe", guide)
+                self.assertNotIn("Terminal commands", self.request("/learning/status")[1])
         self.worker.control.assert_not_called()
 
     def test_rank_fixed_rules_and_continue_after_minimum(self):

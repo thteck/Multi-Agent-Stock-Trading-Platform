@@ -1,17 +1,20 @@
+import errno
 import json
 import re
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
 from html import unescape
-from io import BytesIO
+from io import BytesIO, StringIO
 from math import sqrt
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from alpaca import AlpacaError
-from dashboard import DashboardServer, Handler
+from dashboard import DashboardServer, Handler, main
+from learning_dashboard import learning_status
 from evaluate_signals import download_daily_bars
+from learning_algorithms import ACTIONS, FEATURES, initialize
 from paper import STARTING_CASH
 from review_cases import _daily_bars, demo_bars
 from signal_selection import RULES
@@ -152,6 +155,7 @@ class BacktestPageTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", DR1_SIGNAL_MODE="rules"))
         self.enterContext(patch.object(Handler, "log_message"))
+        self.model = self.enterContext(patch("learning.backtest_model", return_value=None))
         self.fetch = self.enterContext(patch("backtest_dashboard.download_daily_bars", return_value=demo_bars()))
         self.watchlist = self.enterContext(patch("watchlist_dashboard.load_watchlist",
                                                 return_value={"symbols": ["ZZZ", "AAA", "AAA"]}))
@@ -167,6 +171,57 @@ class BacktestPageTests(unittest.TestCase):
 
     def stock_links(self, page):
         return re.findall(r'href="/backtest\?scope=single[^"]*">([^<]+)</a>', page)
+
+    def use_model(self, policy):
+        self.model.return_value = dict(run_id=7, cycle=3, method=policy["method"], model=policy, cost_bps=5,
+                                       source="US listings", symbols=7058,
+                                       entry_rule="daily", sharpe=1.25, test_start="2024-01-01", end="2024-12-31")
+        self.fetch.return_value = _daily_bars(PULLBACK + [(71, 90, 70, 87)])
+
+    def test_tested_rl_is_default_in_portfolio_and_stock_links_with_dr1_override(self):
+        weights = initialize(1)["weights"]
+        weights[ACTIONS.index((.5, 1.5))][FEATURES.index("bias")] = 1.
+        self.use_model(dict(method="RL", weights=weights))
+        status, page = self.get("/backtest?scope=dr1&start=2025-03-03&end=2025-04-01")
+        self.assertEqual(status, 200)
+        self.model.assert_called_once_with()
+        self.assertIn('value="tested-7" selected>RL · Daily DR1 (tested)', page)
+        self.assertIn('US listings · 7,058 stocks', page)
+        self.assertIn('5 bps per side · Fees $7.76', page)
+        self.assertIn('$101,492.24', page)
+        self.assertIn('+746.12</td><td>+1.50R', page)
+        self.assertNotIn("1R = $1,000", page)
+        link = unescape(re.search(r'href="([^"]+)">AAA</a>', page).group(1))
+        self.assertIn("mode=tested-7", link)
+        status, single = self.get(link)
+        self.assertEqual(status, 200)
+        self.assertIn("$100,746.12", single)
+        self.assertIn("Fees $3.88", single)
+        status, original = self.get(link.replace("tested-7", "daily"))
+        self.assertEqual(status, 200)
+        self.assertIn("$102,000.00", original)
+        self.assertIn("1R = $1,000", original)
+        self.assertEqual(self.get(link.replace("tested-7", "tested-6"))[0], 409)
+
+    def test_shared_portfolio_recomputes_rl_decisions_using_available_cash(self):
+        weights = initialize(1)["weights"]
+        weights[ACTIONS.index((1., 2.))][FEATURES.index("cash_fraction")] = 1.
+        weights[ACTIONS.index((0., 2.))][FEATURES.index("bias")] = .99
+        self.use_model(dict(method="RL", weights=weights))
+        self.fetch.side_effect = lambda symbol, *_: _daily_bars(
+            ([PULLBACK[0]] if symbol == "ZZZ" else []) + PULLBACK + [(71, 90, 70, 87)])
+        status, page = self.get("/backtest?scope=dr1&start=2025-03-03&end=2025-04-01")
+        self.assertEqual(status, 200)
+        self.assertIn("2 trades filled across independent tests", page)
+        self.assertIn("Trades filled</dt><dd>1", page)
+
+    def test_tested_bayesian_policy_can_skip_an_entry(self):
+        self.use_model(dict(method="Bayesian", min_stop=0., max_stop=1., min_close=.9, size=.5, target=2.5))
+        status, page = self.get("/backtest?symbol=AAA&start=2025-03-03&end=2025-04-01")
+        self.assertEqual(status, 200)
+        self.assertIn("Skipped by the backtesting policy", page)
+        self.assertIn("Risk $500 · Target 2.5R", page)
+        self.assertIn("$100,000.00", page)
 
     def test_backtesting_stays_last_after_following_each_main_link(self):
         paths = ["/", "/orders", "/history", "/backtest"]
@@ -185,6 +240,42 @@ class BacktestPageTests(unittest.TestCase):
         server = self.enterContext(DashboardServer(("127.0.0.1", 0), Handler))
         with self.assertRaises(OSError):
             self.enterContext(DashboardServer(server.server_address, Handler))
+
+    def test_repeated_launch_points_to_existing_learning_dashboard(self):
+        conflict = OSError("address already in use")
+        conflict.winerror = 10048
+        with (patch("dashboard.DashboardServer", side_effect=conflict),
+              patch("dashboard.HTTPConnection") as http, patch("sys.stdout", new_callable=StringIO) as output):
+            response = http.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.side_effect = BytesIO(learning_status({"state": "empty"}).encode()).read
+            main(["--port", "8791"])
+            http.assert_called_once_with("127.0.0.1", 8791, timeout=2)
+            http.return_value.request.assert_called_once_with("GET", "/learning/status")
+            self.assertIn("already running", output.getvalue())
+            self.assertIn("http://127.0.0.1:8791/learning", output.getvalue())
+
+    def test_launch_does_not_mistake_another_service_or_a_timeout_for_the_dashboard(self):
+        with (patch("dashboard.DashboardServer", side_effect=OSError(errno.EADDRINUSE, "busy")),
+              patch("dashboard.HTTPConnection") as http, patch("sys.stderr", new_callable=StringIO) as error):
+            response = http.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.side_effect = [b"unrelated page", TimeoutError()]
+            for _ in range(2):
+                with self.assertRaises(SystemExit) as failed:
+                    main([])
+                self.assertEqual(failed.exception.code, 1)
+            self.assertIn("Port 8765 is in use", error.getvalue())
+            self.assertIn("--port", error.getvalue())
+
+    def test_launch_preserves_other_bind_errors(self):
+        with (patch("dashboard.DashboardServer", side_effect=PermissionError(errno.EACCES, "denied")),
+              patch("dashboard.HTTPConnection") as http, patch("sys.stderr", new_callable=StringIO) as error):
+            with self.assertRaises(SystemExit) as failed:
+                main([])
+            self.assertEqual(failed.exception.code, 1)
+            self.assertIn("denied", error.getvalue())
+            http.assert_not_called()
 
     def test_offline_example_and_market_submission(self):
         status, page = self.get("/backtest")

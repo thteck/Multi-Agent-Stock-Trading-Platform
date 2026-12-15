@@ -13,6 +13,8 @@ python dashboard.py
 
 Open [Backtesting → Reinforcement learning](http://127.0.0.1:8765/learning). The page refreshes every five seconds. If a run is already prepared, use **Start training** or **Resume**. If it is running, the status, best arrangement and recent cycles are already visible. You can close the browser tab. Keep the dashboard process running if you started training from the page.
 
+Open **Terminal commands** to copy the full-market preparation command and the commands for training, checking progress, pausing, resuming, stopping and testing. The guide uses the project's Windows `.venv` interpreter when available. Uncheck **Use Windows .venv** to use `python` from the active environment. Run one command at a time from the project folder.
+
 **Pause** and **Stop** both let the current cycle finish and save. Wait for the worker to release its lock before resuming. Both choices persist across Windows sign-ins. Leave training running when you shut down if you want it to resume automatically.
 
 ## Windows sign-in and recovery
@@ -32,13 +34,15 @@ To disable automatic launch, open `shell:startup` in Windows and move the DR1 Le
 
 ### Prepare a new experiment
 
-Preparation selects a new active experiment and retains earlier runs in the local archive. Stop training before switching datasets. To compare the four rules using the project's public price feed and all supported US listings, run the following once.
+Preparation checks **all supported US listings** by default. It uses the same exchange directories as the full-market backtest and skips ETFs, test issues and unsupported ticker formats. The `--market` flag makes this default explicit. The command below compares all four rules using the project's public price feed.
 
 ```powershell
 python learning.py prepare --market --mode search --start 2021-12-15 --end 2026-12-14
 ```
 
-For a smaller reproducible experiment add `--sample 768`. The sample ranks symbols by a SHA-256 hash, independent of price and performance. To supply an explicit universe, replace `--market` with `--symbols AAPL MSFT NVDA ...` using actual symbols. Small lists may produce too few setups for learning. Use `--history path` to read a CSV, a folder of CSVs, or a SQLite database with a daily_candles table. CSV columns are symbol, date, open, high, low and close. The filename without its extension supplies the ticker when the symbol column is absent. Provide up to 400 calendar days of warm-up before the start.
+Training, validation and the final test all use the same prepared set of stocks. Only the dates change. To switch from a smaller run to the full market, stop the worker and run the command above. Preparation makes the new experiment active and retains earlier runs in the local archive.
+
+For a smaller reproducible experiment add `--sample 768`. The sample ranks symbols by a SHA-256 hash, independent of price and performance. To restrict the entire experiment to specific stocks, replace `--market` with `--symbols` followed by the tickers. Small lists may produce too few setups for learning. Use `--history path` to read a CSV, a folder of CSVs, or a SQLite database with a daily_candles table. CSV columns are symbol, date, open, high, low and close. The filename without its extension supplies the ticker when the symbol column is absent. Provide up to 400 calendar days of warm-up before the start.
 
 Preparation caches price responses by ticker and inclusive date range. The first listing snapshot stays fixed for that range. Repeating a command retries missing histories. Use `--offline` for cached prices only. A full US run can take considerable time. A failed explicit ticker aborts preparation. Market runs report exclusions and require at least 80% coverage. Included tickers can have shorter histories, including recent listings. The actual first and last available dates are shown.
 
@@ -97,7 +101,13 @@ Repeated selection on the same data can overfit. The exploratory [Deflated Sharp
 
 ### Final evaluation
 
-After deciding to end selection, stop the worker and use `python learning.py test` once. This compares the retained candidate with the original on the reserved dates. It requires at least one training cycle and a qualifying improvement. The command freezes the experiment. Test results never promote a model. Reusing those dates in a new experiment no longer constitutes an independent test.
+After at least one cycle and an eligible validation improvement over DR1, stop the worker. Run `python learning.py test` once when you are ready to freeze the experiment. The test evaluates the selected policy from the second training window against original DR1 and any previous Backtesting winner. All use the same reserved dates, stocks, starting balance and costs for this comparison.
+
+The selected model becomes the **Backtesting** default automatically when its net test Sharpe strictly beats every comparison, its net return is positive, its closed trade count reaches `--min-trades` and its drawdown is within `--max-drawdown`. A tie, undefined Sharpe or missing entry rule leaves the current default in place. Search mode includes all four rules. The validation milestone of 0.52 alone never changes Backtesting.
+
+The learning page shows the decision and the active model. Open [Backtesting](http://127.0.0.1:8765/backtest) to replay its saved rule, fixed, RL or Bayesian policy, and costs. A new experiment keeps the last compatible winner until another test replaces it. The four original DR1 options remain available for fee-free replays. The scanner and broker workflows are unchanged.
+
+The final test is a one-time comparison. Reusing those dates in a new experiment no longer constitutes an independent test. The dashboard can download fresh histories, so later replays can differ from a frozen test if listings or prices change.
 
 ### Local records
 
