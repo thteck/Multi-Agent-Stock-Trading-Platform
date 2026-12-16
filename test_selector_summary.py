@@ -3,6 +3,7 @@ from concurrent.futures import Future
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
+import math
 import re
 from threading import Thread
 import unittest
@@ -156,6 +157,8 @@ class SelectorSummaryTests(unittest.TestCase):
         self.submit.assert_called_once()
 
     def test_failed_or_invalid_generation_is_cached_temporarily(self):
+        # Subtracting this start time from its deadline rounds below 300.
+        clock = self.enterContext(patch.object(summaries, "monotonic", return_value=212.05))
         self.assertTrue(summaries.summary_status(self.plan)[1])
         fn, *args = self.submit.call_args.args
         invented_mode = {"type": "output_text", "text": "The weekly pullback entry was deferred in shadow mode."}
@@ -166,10 +169,14 @@ class SelectorSummaryTests(unittest.TestCase):
                 self.assertIsNone(fn(*args))
         future, started = next(iter(summaries._cache.values()))
         future.set_result(None)
+        deadline = started + summaries._RETRY_SECONDS
+        clock.return_value = math.nextafter(deadline, -math.inf)
         self.assertEqual(summaries.summary_status(self.plan), (summaries.fallback(self.plan), False))
         self.submit.assert_called_once()
-        with patch.object(summaries, "monotonic", return_value=started + summaries._RETRY_SECONDS):
-            self.assertTrue(summaries.summary_status(self.plan)[1])
+        clock.return_value = deadline
+        self.assertTrue(summaries.summary_status(self.plan)[1])
+        self.assertTrue(summaries.summary_status(self.plan)[1])
+        self.assertEqual(self.submit.call_count, 2)
 
 
 if __name__ == "__main__":

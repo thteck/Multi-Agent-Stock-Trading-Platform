@@ -4,12 +4,19 @@ set local role service_role;
 do $test$
 declare
   src uuid := gen_random_uuid();
+  backup_src uuid := gen_random_uuid();
   trial jsonb := '{"cycle":1,"method":"RL","sharpe":null,"train_sharpe":null,
                    "eligible":false,"folds":[{"training":null,"validation":null,"reward":-5,"closed":0}]}';
   policies jsonb := '[{"method":"RL"}]';
   checkpoint jsonb := '{"id":1,"version":"demo","mode":"combined","state":"running",
                         "cycles":1,"best":{"cycle":0,"method":"DR1"}}';
 begin
+  -- The first write for this archive is an input backup. Run numbers can
+  -- overlap across archives without sharing a parent.
+  insert into public.dr1_training (source_id,run_id,kind,cycle,result,models)
+  values (backup_src,-1,'checkpoint',0,
+          '{"format":1,"version":"demo","hashes":["manifest","dev","test"]}',
+          jsonb_build_object('manifest', '{"accepted":[],"excluded":{}}'::text));
   insert into public.dr1_training (source_id,run_id,kind,cycle,result,models)
   values (src,1,'trial',1,trial,policies);
   -- Same request after a lost response must be safe.
@@ -33,6 +40,12 @@ begin
   end;
   insert into public.dr1_training (source_id,run_id,kind,cycle,result,models)
   values (src,1,'checkpoint',0,checkpoint,'{}');
+  if (select count(*) from public.dr1_training a
+      join public.dr1_runs r on (r.source_id,r.run_id) = (a.source_id,a.parent_run_id)
+      where r.run_id = 1 and ((a.source_id = src and a.run_id = 1)
+                          or (a.source_id = backup_src and a.run_id = -1))) <> 3 then
+    raise exception 'Missing or incorrect DR1 archive parent';
+  end if;
   if not exists (select from public.dr1_trial_trace where source_id=src and checkpointed
                 and entry_rule='combined' and validation_sharpe is null and fold_rewards=array[-5.0::float8])
      or not exists (select from public.dr1_score_coverage where source_id=src and recorded_cycles=1
@@ -48,4 +61,6 @@ begin
   end;
 end
 $test$;
+-- Force the deferred foreign key checks even though the test rolls back.
+set constraints public.dr1_training_run_fk immediate;
 rollback;

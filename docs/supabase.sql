@@ -349,7 +349,8 @@ end
 $trigger$;
 revoke all on function dr1_private.capture_training() from public, anon, authenticated, service_role;
 
--- Block concurrent writes during backfill, leaving readers and the trainer alone.
+-- Serialize the backfill with cloud uploads. Schema changes can briefly block
+-- readers too. Local SQLite training continues independently.
 lock table public.dr1_training in share row exclusive mode;
 create or replace trigger dr1_capture_training
 after insert or update on public.dr1_training
@@ -380,6 +381,29 @@ begin
 end
 $backfill$;
 alter table public.dr1_folds alter column reward set not null;
+
+-- The recovery protocol uses -N for run N's immutable inputs. Keep its
+-- signed primary key and derive a single, source-scoped parent for every row.
+alter table public.dr1_training
+  add column if not exists parent_run_id bigint generated always as (abs(run_id)) stored not null;
+create index if not exists dr1_training_by_parent
+  on public.dr1_training (source_id, parent_run_id);
+
+-- The first upload can create its own parent in the AFTER trigger. Validate
+-- existing rows after backfill and check new writes at transaction commit.
+do $run_link$
+begin
+  if not exists (
+    select from pg_constraint
+    where conrelid = 'public.dr1_training'::regclass and conname = 'dr1_training_run_fk'
+  ) then
+    alter table public.dr1_training add constraint dr1_training_run_fk
+      foreign key (source_id, parent_run_id)
+      references public.dr1_runs (source_id, run_id)
+      deferrable initially deferred;
+  end if;
+end
+$run_link$;
 
 -- One row per cycle. Uploading trials can precede publishing their checkpoint.
 create or replace view public.dr1_trial_trace with (security_invoker = true) as

@@ -152,7 +152,7 @@ def summary_status(plan):
             if not future.done():
                 return local, True
             text = future.result()
-            if text or monotonic() - started < _RETRY_SECONDS:
+            if text or monotonic() < started + _RETRY_SECONDS:
                 return text or local, False
             del _cache[identity]
         if sum(not future.done() for future, _ in _cache.values()) >= _MAX_PENDING:

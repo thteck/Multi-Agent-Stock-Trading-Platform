@@ -136,6 +136,8 @@ In **Table Editor**, open **dr1_trial_trace**, filter by `source_id` and `run_id
 | `dr1_checkpoints`, `dr1_final_results` | Checkpoint revisions received from migration onward and reserved test results when available |
 | `dr1_training` | Original recovery payloads including the latest optimizer and selected model, plus frozen data under negative run IDs |
 
+The `dr1_training_run_fk` foreign key links `dr1_training(source_id, parent_run_id)` to `dr1_runs(source_id, run_id)`. PostgreSQL calculates `parent_run_id` from the absolute value of the signed `run_id`. For example, a trial for run 3 and its input backup under −3 both belong to run 3 in the same archive. Keep using the signed ID for recovery and omit the generated column from uploads. The check runs at commit so the first upload can create its parent through the trigger.
+
 The trigger records the cycle and its folds in the same transaction as the upload. It rejects missing reward fields, mismatched policies, conflicting rewrites and checkpoints that skip cycles. The worker writes only to the original archive. Tables use row-level security and the derived tables and views are read-only for the worker.
 
 ```sql

@@ -7,10 +7,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Package tracked application files
@@ -28,9 +28,11 @@ jobs:
         run: |
           unzip -q dr1.zip -d "$RUNNER_TEMP/image"
           docker build -f .github/simulation/Dockerfile -t "dr1:$GITHUB_SHA" "$RUNNER_TEMP/image"
-      - name: Deploy to temporary Kubernetes cluster
+      - name: Create temporary Kubernetes cluster
+        id: cluster
+        run: kind create cluster --name dr1 --wait 120s
+      - name: Deploy dashboard to the cluster
         run: |
-          kind create cluster --name dr1 --wait 120s
           kind load docker-image "dr1:$GITHUB_SHA" --name dr1
           kubectl set image --local -f .github/simulation/dashboard.yml dashboard="dr1:$GITHUB_SHA" -o yaml | kubectl apply -f -
           kubectl rollout status deployment/dashboard --timeout=120s
@@ -46,17 +48,17 @@ jobs:
           check_demo
           echo "Dashboard served the demo before and after Kubernetes replaced pod $original." >> "$GITHUB_STEP_SUMMARY"
       - name: Collect Kubernetes diagnostics on failure
-        if: failure()
+        if: failure() && steps.cluster.outcome == 'success'
         run: |
           kubectl get pods -o wide
           kubectl describe pods -l app=dashboard
           kubectl logs -l app=dashboard --tail=50
       - name: Remove temporary cluster
-        if: always()
+        if: always() && steps.cluster.outcome != 'skipped'
         run: kind delete cluster --name dr1
       - name: Publish tested download
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dr1-${{ github.sha }}
           path: dr1.zip
@@ -74,7 +76,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: build-${{ github.run_number }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dr1-${{ github.sha }}
       - name: Publish versioned GitHub Release
