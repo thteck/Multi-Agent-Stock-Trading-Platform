@@ -134,6 +134,7 @@ class BrokerAccountRoutesTests(unittest.TestCase):
             body = self.get('/history?fill_token=older')
         self.assertIn('id="risk-capacity"', body)
         self.assertIn('Unoccupied portfolio slots · 3 of 5', body)
+        self.assertIn('1 held · 1 reserved (BROKER-ORDER)', body)
         self.assertIn('1R = $1,000 (1% of $100,000 starting capital)', body)
         self.load_orders.assert_not_called()
 

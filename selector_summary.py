@@ -132,6 +132,10 @@ def _generate(key, model, facts_json):
 def summary_status(plan):
     """Return (summary, pending), scheduling one request per distinct set of facts."""
     local = fallback(plan)
+    # Keep a reservation distinct from a filled position in the displayed decision.
+    risk = plan.get("risk")
+    if isinstance(risk, dict) and risk.get("code") == "slots_reserved":
+        return local, False
     frame = plan.get("frame")
     if frame not in _FRAMES:
         return local, False

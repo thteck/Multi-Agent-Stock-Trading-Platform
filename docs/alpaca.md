@@ -1,6 +1,6 @@
 # Alpaca paper connection
 
-**`python monitor.py` starts the trade selector in paper mode and can submit orders.** Only the selector has order-submission authority. Use `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper` to preview decisions without submitting. Either mode reads Alpaca paper data over HTTPS. The monitor saves full plans locally and syncs ticker membership to the paper account. Alpaca retains orders, positions and executions. Neither TWS nor an open Alpaca browser tab is required.
+**`python monitor.py` starts the trade selector in paper mode. It can submit orders and cancel unfilled DR1 buys for retired setups.** Only the selector has order-submission authority. Use `python monitor.py --selector shadow` or `python monitor.py --no-submit-paper` to preview decisions without submitting or canceling orders. Either mode reads Alpaca paper data over HTTPS. The monitor saves full plans locally and syncs ticker membership to the paper account. Alpaca retains orders, positions and executions. Neither TWS nor an open Alpaca browser tab is required.
 
 | Page | Data shown |
 |---|---|
@@ -54,11 +54,15 @@ A qualifying plan must come from the latest eligible exchange session on its tim
 
 The selector checks regular-session USD quotes between candle closes. During a session, a quote must be within 120 seconds of the broker clock. Outside market hours, it must be within 120 seconds of the latest session close. A valid closing quote can support an order outside market hours. Missing or stale quotes defer decisions.
 
-A fresh price **more than 2% above entry** removes that timeframe’s plan, even with a full account. For a $100 entry, $102.00 stays and $102.01 removes it. A lower price never triggers this cutoff. A newer completed candle, a setup that no longer qualifies or a failed eligibility threshold can retire a plan separately. Removal never cancels an order or closes a position.
+A fresh price **more than 2% above entry** removes that timeframe’s plan, even with a full account. For a $100 entry, $102.00 stays and $102.01 removes it. A lower price never triggers this cutoff. A newer completed candle, a setup that no longer qualifies or a failed eligibility threshold can retire a plan separately.
 
 The worker sends a whole-share GTC buy bracket to the fixed paper endpoint. Pullbacks use a limit at the planned entry. Breakouts request a stop-limit with both trigger and maximum purchase price set to the planned entry. Each request includes the original protective stop and take-profit price. Alpaca handles the entry across sessions and activates the exits after the entry fills completely. A partial fill can temporarily lack active exits. A gap through a protective stop can increase the loss.
 
-The Risk Agent has five portfolio slots. A symbol with a position or working order occupies one slot. A partially filled entry and its position share a slot. The selector reserves newly acknowledged buys while waiting for Alpaca to report them. With one held ticker and no other working orders, four slots are free. A remaining allowance of two orders for the current pass reduces that pass's capacity to two.
+The selector targets five distinct stocks. **Held** counts nonzero positions. **Reserved** lists other tickers with working orders or acknowledged buys awaiting reconciliation. A partial fill and its remaining order share one slot. With four stocks held and a buy waiting for a fifth ticker, the watchlist shows **4 held · 1 reserved · 0 free**. A sixth buy could put the account over the limit.
+
+The paper selector rechecks positions and orders about once a minute after screening, including when there are no eligible setups. It reranks deferred plans and submits the next qualifying buy when a slot opens. A confirmed rejection, cancellation or expiry with zero fills releases the reservation. A pending cancellation or uncertain fill keeps it reserved. Prices, funding, screening and any one-pass order limit still apply. Submission does not guarantee a fill.
+
+The paper worker automatically checks recorded removals, including those saved before restart. It cancels a fully unfilled DR1 buy only when the account, ticker, timeframe and confirmation match the retired setup’s order ID. The worker rechecks the buy with Alpaca before requesting cancellation and waits for confirmation before reusing the slot. It skips held tickers, partial fills, manual orders and protective exits. With `--watchlist-only`, cancellation is limited to current members. Shadow mode cannot cancel orders.
 
 Market Signals and the backtester share a fixed **$1,000 risk budget** (1% of $100,000 starting capital). The Risk Agent divides the budget by the planned entry price minus the stop. Current equity must be positive, but wins and losses leave the budget unchanged. The target is exactly twice the stop distance above the planned entry.
 

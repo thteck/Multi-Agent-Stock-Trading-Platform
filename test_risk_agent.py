@@ -50,6 +50,23 @@ class RiskAgentTests(unittest.TestCase):
         size = agent.size_position("CLOSED", "100", "90")
         self.assertEqual((size["qty"], size["remaining_trades"], size["remaining_trades_after"]), (100, 1, 0))
 
+    def test_full_means_five_distinct_holdings_not_four_and_an_open_order(self):
+        positions = [dict(symbol=s, qty="1") for s in "ABCD"] + [dict(symbol="E", qty="0")]
+        orders = [dict(symbol=s, side="sell") for s in "ABCD"]
+        entry = dict(symbol="BRK.B", side="buy", qty="10", filled_qty="0", limit_price="100")
+        for reported, pending in [([entry], []), ([], [entry]), ([entry], [dict(entry, symbol="BRK-B")])]:
+            risk = RiskAgent(self.account, positions, orders + reported, unreported=pending)
+            decision = risk.size_position("NEW", 100, 90)
+            self.assertEqual((decision["held_count"], decision["reserved_count"], decision["free_slots"]),
+                             (4, 1, 0))
+            self.assertEqual(decision["reserved_symbols"], ["BRK-B"])
+            self.assertEqual((decision["code"], decision["qty"]), ("slots_reserved", 0))
+        positions.append(dict(symbol="BRK-B", qty="2"))
+        orders.append(dict(entry, filled_qty="2"))
+        decision = RiskAgent(self.account, positions, orders).size_position("NEW", 100, 90)
+        self.assertEqual((decision["held_count"], decision["reserved_count"], decision["code"]),
+                         (5, 0, "portfolio_full"))
+
     def test_partial_open_and_unreported_buys_are_reserved_once_from_each_balance(self):
         # The broker has already deducted the reported buy from buying power.
         orders = [dict(symbol="A", side="buy", qty="10", filled_qty="4", limit_price="10")]

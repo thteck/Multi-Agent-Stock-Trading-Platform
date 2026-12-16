@@ -156,6 +156,36 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn("Submitted paper order", page)
         self.assertIn("−$999.00", page)
         self.assertNotIn("Proposed paper order", page)
+        self.assertNotIn("Portfolio slots at this check", page)
+        plan["risk"] = dict(held_count=4, reserved_count=0, free_slots=1)
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("4 held · 0 reserved · 1 free", page)
+        self.assertIn("Submitted paper order", page)
+
+    def test_deferred_plan_distinguishes_four_holdings_and_a_reserved_slot(self):
+        snapshot = self.plans()
+        snapshot["mode"] = "paper"
+        plan = snapshot["plans"][1]
+        positions = [dict(symbol=symbol, qty="1") for symbol in "ABCD"]
+        orders = [dict(symbol="A", side="sell"), dict(symbol="E", side="buy", qty="2", limit_price="10")]
+        risk = RiskAgent({}, positions, orders).size_position("BKNG", plan["entry"], plan["stop"])
+        plan.update(state="deferred", risk=risk, detail=risk["reason"])
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("4 held · 1 reserved (E) · 0 free", page)
+        self.assertIn("Waiting for a reserved portfolio slot to open", page)
+        self.assertIn("checks for a free slot on each pass", page)
+        self.assertNotIn("Five-symbol portfolio limit reached", page)
+        self.assertNotIn("Proposed paper order", page)
+        risk["reserved_symbols"] = ["<LOCAL>"]
+        self.assertIn("1 reserved (&lt;LOCAL&gt;)", scanner_page("BKNG", "weekly"))
+
+    def test_portfolio_banner_uses_last_account_check_over_pre_submission_counts(self):
+        snapshot = self.plans()
+        snapshot["capacity"] = dict(held_count=4, reserved_count=1, reserved_symbols=["BKNG"], free_slots=0)
+        snapshot["plans"][1]["risk"] = dict(held_count=4, reserved_count=0, free_slots=1)
+        page = scanner_page("BKNG", "weekly")
+        self.assertIn("4 held · 1 reserved (BKNG) · 0 free", page)
+        self.assertNotIn("4 held · 0 reserved · 1 free", page)
 
     def test_risk_panel_does_not_present_unfunded_model_shares_as_an_order(self):
         plan = self.plans()["plans"][1]

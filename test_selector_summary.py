@@ -20,7 +20,7 @@ class SelectorSummaryTests(unittest.TestCase):
         self.plan = dict(symbol="PRIVATE", frame="weekly", bar=100, state="deferred",
                          evidence=dict(confirmation="Bullish Pin", entry_type="pullback", entry="PRIVATE"),
                          detail="Waiting: five-symbol portfolio limit reached.",
-                         risk={"qty": 0}, plan_id="PRIVATE", account_id="PRIVATE")
+                         risk={"qty": 0, "reserved_symbols": ["PRIVATE"]}, plan_id="PRIVATE", account_id="PRIVATE")
         self.enterContext(patch.object(summaries, "_cache", OrderedDict()))
         self.settings = self.enterContext(patch.object(summaries, "settings", return_value=("secret", "gpt-test")))
         self.submit = self.enterContext(patch.object(summaries._pool, "submit", side_effect=lambda *args: Future()))
@@ -75,6 +75,14 @@ class SelectorSummaryTests(unittest.TestCase):
     def test_local_fallback_without_key(self):
         self.settings.return_value = ("", "gpt-test")
         self.assertEqual(summaries.summary_status(self.plan), (summaries.fallback(self.plan), False))
+        self.submit.assert_not_called()
+
+    def test_reserved_slots_keep_the_local_reason_with_generation_enabled(self):
+        plan = dict(self.plan, detail="Waiting for a reserved portfolio slot to open.",
+                    risk=dict(code="slots_reserved", held_count=4, reserved_count=1, free_slots=0))
+        text, pending = summaries.summary_status(plan)
+        self.assertFalse(pending)
+        self.assertIn("The plan is deferred. Waiting for a reserved portfolio slot to open.", text)
         self.submit.assert_not_called()
 
     def test_generated_membership_message_describes_the_rule_without_inventing_a_formation(self):

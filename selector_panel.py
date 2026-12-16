@@ -8,6 +8,7 @@ import re
 import time
 from urllib.parse import urlencode
 
+from alpaca_dashboard import slot_counts
 from dr1 import REWARD_R, profit_target
 from journal_view import share_count
 from risk_agent import FIXED_RISK, RISK_FRACTION, STARTING_CASH, fixed_risk_quantity
@@ -34,6 +35,15 @@ def _trace(snapshot):
             'View selector trace on Langfuse</a>')
 
 
+def _capacity_text(capacity):
+    if not isinstance(capacity, dict):
+        return ""
+    held, reserved, free = (capacity.get(k) for k in ("held_count", "reserved_count", "free_slots"))
+    if not all(type(n) is int and n >= 0 for n in (held, reserved, free)):
+        return ""
+    return slot_counts(held, reserved, capacity.get("reserved_symbols")) + f" · {free} free"
+
+
 def snapshot_note(snapshot):
     updated = snapshot["updated"]
     stamp = datetime.fromtimestamp(updated, timezone.utc).strftime("%d %b %Y %H:%M:%S UTC")
@@ -42,7 +52,9 @@ def snapshot_note(snapshot):
     mode = ('<strong>Paper mode</strong> · Only the trade selector can submit daily or weekly plans to Alpaca paper.'
             if snapshot["mode"] == "paper" else
             '<strong>Shadow mode</strong> · New paper orders are disabled. Existing orders and positions remain at Alpaca.')
-    return (f'<div class="selector-status" role="status">{mode}<br>{warning}'
+    counts = _capacity_text(snapshot.get("capacity"))
+    portfolio = f'<br><strong>Portfolio</strong> · {counts}' if counts else ""
+    return (f'<div class="selector-status" role="status">{mode}{portfolio}<br>{warning}'
             f'Local scan updated {stamp} · {escape(snapshot["status"])}{_trace(snapshot)}</div>')
 
 
@@ -82,12 +94,16 @@ def _detail(plan, plans):
         <a href="/orders#orders">View actual Alpaca orders</a>{chart_links}</p>{chart}</div>'''
 
 
-def _risk_panel(plan):
+def _risk_panel(plan, *, show_capacity=True):
     """Distinguish the model size from the selector's saved whole-share decision."""
     submitted = plan.get("submitted_risk")
-    risk = submitted or plan.get("risk") or {}
+    current = plan.get("risk") or {}
+    risk = submitted or current
     sent = bool(submitted) or plan.get("state") == "submitted"
     try:
+        # The original order size survives later checks. Its slot counts do not.
+        counts = _capacity_text(current) if show_capacity else ""
+        capacity = f"<p><strong>Portfolio slots at this check</strong><br>{counts}</p>" if counts else ""
         entry, stop, target = (Decimal(str(plan[k])) for k in ("entry", "stop", "target"))
         if not all(p.is_finite() for p in (entry, stop, target)) or target != profit_target(entry, stop):
             return ""
@@ -97,7 +113,10 @@ def _risk_panel(plan):
         if not model.is_finite() or model <= 0:
             return ""
         order = "<p>No paper size approved for this setup.</p>"
-        if risk.get("code") in ("insufficient_funds", "risk_limit", "uncapped_buy"):
+        if risk.get("code") == "slots_reserved":
+            order = ("<p>Orders can reserve slots before they fill. "
+                     "The selector checks for a free slot on each pass.</p>")
+        elif risk.get("code") in ("insufficient_funds", "risk_limit", "uncapped_buy"):
             order = f'<p>{escape(risk["reason"])}</p>'
         qty = risk.get("qty")
         if qty and "model_qty" not in risk and not sent:
@@ -118,6 +137,7 @@ def _risk_panel(plan):
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         return ""
     return f'''<section class="selector-risk"><h2>Risk Agent</h2>
+        {capacity}
         <p>{RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital</p>
         <dl><div><dt>Risk budget (1R)</dt><dd>${budget:,.2f}</dd></div>
         <div><dt>Risk per share</dt><dd>${entry - stop:,.2f}</dd></div>
@@ -205,7 +225,7 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
         detail += (f'<div class="selector-stack"><section class="selector-panel"><h2>{heading}</h2>'
                    f'<p data-selector-summary="{decision_key(setup)}" aria-live="polite">'
                    f'{escape(fallback(setup))}</p></section>'
-                   f'{_risk_panel(plan) if plan else ""}</div>')
+                   f'{_risk_panel(plan, show_capacity=not snapshot.get("capacity")) if plan else ""}</div>')
         if requested and requested != selected:
             detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
     source = '<a href="/?frame=cloud">Alpaca paper watchlists</a>'

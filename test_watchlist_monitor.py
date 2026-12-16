@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -19,7 +20,10 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.enterContext(patch("selector_monitor.read_snapshot", return_value=None))
         self.write = self.enterContext(patch("selector_monitor.write_snapshot"))
         self.enterContext(patch("selector_monitor.langfuse_settings", return_value=None))
-        self.select = self.enterContext(patch("selector_monitor.PaperExecutor.select", return_value=[]))
+        executor = self.enterContext(patch("selector_monitor.PaperExecutor")).return_value
+        executor.capacity = dict(held_count=0, reserved_count=0, reserved_symbols=[], free_slots=5)
+        self.select = executor.select
+        self.select.return_value = []
         self.publish = self.enterContext(patch("selector_monitor.publish_selector_watchlists"))
         self.cloud = self.enterContext(patch("selector_monitor.read_selector_watchlists", return_value={}))
         self.enterContext(patch("selector_monitor.SYNC_DISABLED")).is_file.return_value = False
@@ -41,7 +45,7 @@ class WatchlistMonitorTests(unittest.TestCase):
               patch("sqlite3.connect", side_effect=AssertionError("Unexpected SQLite access"))):
             self.assertEqual(run_selector("paper", once=True), 0)
         self.select.assert_called_once()
-        self.assertEqual(self.select.call_args.kwargs, dict(shadow=False, allow_entries=True))
+        self.assertEqual(self.select.call_args.kwargs, dict(shadow=False, allow_entries=True, cancel_retired=()))
         self.assertEqual(len(self.select.call_args.args[0]), 24)
         self.assertEqual(calls.method_calls[-1][0], "rank")
         for frame in ("daily", "weekly"):
@@ -172,6 +176,57 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.due(999, self.selection), ["A", "B"])
         self.assertEqual(monitor.due(1000, self.selection), ["Z", "A", "B"])
         self.assertEqual(monitor.due(1000, self.selection, once=True), ["A", "B"])
+
+    def test_paper_rechecks_every_minute_even_between_setups(self):
+        worker = SelectorMonitor("paper", False, None)
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.selector.capacity = dict(held_count=4, reserved_count=1, reserved_symbols=["E"], free_slots=0)
+        worker.check_execution(100)
+        worker.check_execution(159)
+        self.select.assert_called_once_with([], shadow=False, allow_entries=True, cancel_retired=())
+        self.assertEqual(self.write.call_args.args[0]["capacity"]["held_count"], 4)
+        worker.selector.capacity = dict(held_count=5, reserved_count=0, reserved_symbols=[], free_slots=0)
+        worker.check_execution(160)
+        self.assertEqual(self.select.call_count, 2)
+        self.assertEqual(self.write.call_args.args[0]["capacity"]["held_count"], 5)
+        worker.selector.capacity = None
+        worker.check_execution(220)
+        self.assertNotIn("capacity", self.write.call_args.args[0])
+        self.assertIn("reconciliation incomplete", self.write.call_args.args[0]["status"])
+
+    def test_only_explicit_retirements_in_scope_reach_paper_worker(self):
+        worker = SelectorMonitor("paper", True, None)
+        worker.members = {"OLD"}
+        worker.screen_ready = worker.watchlist_ready = True
+        for symbol in ("OLD", "OTHER"):
+            worker.lists.removed["daily", symbol, 123] = dict(
+                frame="daily", symbol=symbol, bar=123, plan_id="abc", removed_at=time.time(), detail="Retired")
+        worker.eligible = {"OLD"}
+        worker.check_execution(100)
+        self.select.assert_not_called()
+        worker.checked["OLD"] = (101, STRATEGY)
+        worker.check_execution(160)
+        self.assertEqual(self.select.call_args.kwargs["cancel_retired"], (("daily", "OLD", 123),))
+
+    def test_paper_reconciles_recorded_removals_after_restart_even_if_no_plans_remain(self):
+        worker = SelectorMonitor("paper", False, None)
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"OLD"}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        worker.observe("OLD", {"weekly": ("match", 100, raw, [], None, False)}, self.selection, 100)
+        self.select.return_value = [dict(frame="weekly", symbol="OLD", bar=100, state="removed",
+                                         detail="A newer completed candle superseded this setup.")]
+        worker.check_execution(100)
+        self.assertEqual(self.select.call_args.kwargs["cancel_retired"], ())
+        saved = self.write.call_args.args[0]
+        self.assertEqual(saved["plans"], [])
+        self.select.return_value = []
+        with patch("selector_monitor.read_snapshot", return_value=saved):
+            restored = SelectorMonitor("paper", False, None)
+        restored.screen_ready = restored.watchlist_ready = True
+        restored.check_execution(160)
+        self.select.assert_called_with([], shadow=False, allow_entries=True,
+                                       cancel_retired=(("weekly", "OLD", 100),))
 
     def test_screen_failure_keeps_monitoring_members_without_admitting_candidates(self):
         monitor = self.monitor()

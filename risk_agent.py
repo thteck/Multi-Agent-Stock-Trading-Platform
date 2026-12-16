@@ -22,10 +22,18 @@ def decimal(value):
         raise AlpacaError("Missing or invalid price/account amount.") from None
 
 
+def held_symbols(positions):
+    """Count distinct nonzero positions, including partial fills and shorts."""
+    return {_symbol(p.get("symbol")) for p in positions if decimal(p.get("qty")) != 0}
+
+
+def order_symbols(orders):
+    return {_symbol(o.get("symbol")) for o in orders}
+
+
 def occupied_symbols(positions, orders):
     """Count a ticker once across long/short holdings, entries and working exits."""
-    held = {_symbol(p.get("symbol")) for p in positions if decimal(p.get("qty")) != 0}
-    return held | {_symbol(o.get("symbol")) for o in orders}
+    return held_symbols(positions) | order_symbols(orders)
 
 
 def _symbol(value):
@@ -86,7 +94,9 @@ class RiskAgent:
         self._account = account
         self._orders = tuple(orders)
         self._unreported = tuple(unreported)
-        self.occupied = occupied_symbols(positions, (*self._orders, *self._unreported))
+        self.held = held_symbols(positions)
+        self.reserved = order_symbols((*self._orders, *self._unreported)) - self.held
+        self.occupied = self.held | self.reserved
         self.free_slots = max(0, MAX_POSITIONS - len(self.occupied))
         self.orders_left = orders_left
 
@@ -96,6 +106,10 @@ class RiskAgent:
         if self.orders_left is None:
             return self.free_slots
         return min(self.free_slots, self.orders_left)
+
+    def slot_summary(self):
+        return dict(held_count=len(self.held), reserved_count=len(self.reserved),
+                    reserved_symbols=sorted(self.reserved), free_slots=self.free_slots)
 
     def size_position(self, symbol, entry, stop):
         """Return the permitted shares, dollar commitment and risk at the planned stop."""
@@ -107,14 +121,16 @@ class RiskAgent:
     def _size_position(self, symbol, entry, stop):
         remaining = self.trade_capacity()
         decision = dict(qty=0, notional="0.00", stop_risk="0.00", target_gain="0.00",
-                        risk_budget=f"{FIXED_RISK:.2f}", free_slots=self.free_slots,
+                        risk_budget=f"{FIXED_RISK:.2f}", **self.slot_summary(),
                         orders_left=self.orders_left, remaining_trades=remaining,
                         remaining_trades_after=remaining)
         if _symbol(symbol) in self.occupied:
             return dict(decision, code="duplicate_symbol",
                         reason="Waiting: this symbol already has a position or open order.")
-        if not self.free_slots:
+        if len(self.held) >= MAX_POSITIONS:
             return dict(decision, code="portfolio_full", reason="Waiting: five-symbol portfolio limit reached.")
+        if not self.free_slots:
+            return dict(decision, code="slots_reserved", reason="Waiting for a reserved portfolio slot to open.")
         if not remaining:
             return dict(decision, code="pass_limit", reason="One-pass submission limit reached.")
 

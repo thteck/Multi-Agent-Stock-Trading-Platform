@@ -159,16 +159,27 @@ def history_body(history, snapshot, fill_token):
                    page_links=links)
 
 
+def slot_counts(held, reserved, symbols):
+    """Show reserved tickers locally alongside the count of distinct holdings."""
+    counts = f"{held} held · {reserved} reserved"
+    if (reserved and isinstance(symbols, (list, set)) and len(symbols) == reserved
+            and all(isinstance(symbol, str) for symbol in symbols)):
+        counts += f" ({text(', '.join(sorted(symbols)))})"
+    return counts
+
+
 def risk_capacity(snapshot):
     """Use the complete open-order snapshot, including when viewing older fills."""
     try:
         with workflow("DR1 account trade capacity", scope="dr1.risk"), observe("Risk Agent", "agent"):
             risk = RiskAgent(snapshot["account"], snapshot["positions"], snapshot["orders"])
             capacity = f"{risk.trade_capacity()} of {MAX_POSITIONS}"
+            counts = " · " + slot_counts(len(risk.held), len(risk.reserved), risk.reserved)
     except (AlpacaError, KeyError, ValueError, TypeError):
         capacity = "Unavailable"
+        counts = ""
     return (f'<section id="risk-capacity" class="account-balances"><h2>Risk Agent</h2>'
-            f'<p><strong>Unoccupied portfolio slots · {capacity}</strong></p>'
+            f'<p><strong>Unoccupied portfolio slots · {capacity}</strong>{counts}</p>'
             f'<p>1R = ${FIXED_RISK:,.0f} ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital). '
             'The selector divides this budget by the entry-to-stop distance and rounds down to whole shares. '
             'It defers the order if cash or buying power cannot cover the full quantity.</p>'

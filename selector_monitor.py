@@ -150,11 +150,20 @@ class SelectorMonitor(WatchlistMonitor):
                                    screened_at=self.screened_at or 0))
         # A completed analyst observation can be mirrored while the initial
         # market-wide ranking still waits for other tickers.
-        if candidates:
+        capacity = None
+        can_select = ready and not remaining
+        if candidates or (self.mode == "paper" and can_select):
             try:
                 with observe("Trade Selector", "agent"):
+                    retired = ()
+                    if self.mode == "paper" and can_select:
+                        retired = tuple(
+                            (frame, symbol, bar) for frame, symbol, bar in self.lists.removed
+                            if (not self.watchlist_only or symbol in self.members)
+                            and self.lists.active.get((frame, symbol), {}).get("bar") != bar)
                     decisions = self.selector.select(candidates, shadow=self.mode == "shadow",
-                                                     allow_entries=ready and not remaining)
+                                                     allow_entries=can_select, cancel_retired=retired)
+                    capacity = self.selector.capacity
                     self.lists.apply(decisions, time.time())
                     for row in decisions:
                         if row["state"] != "removed":
@@ -162,7 +171,11 @@ class SelectorMonitor(WatchlistMonitor):
                             with observe(row["frame"].title() + " · " + row["state"], "event",
                                          plan_id=plan["plan_id"], reason=row["detail"]):
                                 pass
-                self.failures.discard("selector")
+                if self.mode == "paper" and can_select and capacity is None:
+                    status = "Paper account reconciliation incomplete. Retrying on the next check."
+                    self.failures.add("selector")
+                else:
+                    self.failures.discard("selector")
             except Exception as exc:
                 # Publishing a confirmed setup does not require an account decision.
                 self.failures.add("selector")
@@ -171,6 +184,8 @@ class SelectorMonitor(WatchlistMonitor):
                 for plan in self.lists.active.values():
                     plan.update(state="deferred", detail=status, price=None, gap_pct=None, risk=None)
         snapshot = self.lists.snapshot(self.mode, status, time.time())
+        if capacity is not None:
+            snapshot["capacity"] = capacity
         for key in self.lists.removed.keys() - self.recorded_removals:
             removed = self.lists.removed[key]
             # A fresh selector quote can retire a plan between analyst scans.

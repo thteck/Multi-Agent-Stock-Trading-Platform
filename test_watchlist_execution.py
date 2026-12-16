@@ -326,6 +326,154 @@ class WatchlistExecutionTests(unittest.TestCase):
         # Relative to entry, BELOW is 1.00% away and ABOVE is 1.01% away.
         self.assertEqual([o["symbol"] for o in accepted.values()], ["BELOW"])
 
+    def test_recheck_after_exit_then_wait_for_fifth_fill_without_a_sixth_buy(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCDE"]
+        accepted = self.use_paper_order_store()
+        candidates = [self.candidate_at("NEAR", 100, 100), self.candidate_at("NEXT", 101, 100)]
+        self.assertEqual(self.paper(candidates)[0]["risk"]["code"], "portfolio_full")
+        self.submit.assert_not_called()
+
+        self.snapshot["positions"].pop()
+        first, second = self.paper(candidates)
+        self.assertEqual(first["state"], "submitted")
+        self.assertEqual(self.executor.capacity, dict(held_count=4, reserved_count=1,
+                                                      reserved_symbols=["NEAR"], free_slots=0))
+        self.assertEqual(second["risk"]["code"], "slots_reserved")
+        self.assertEqual(second["risk"]["reserved_symbols"], ["NEAR"])
+        buy, = accepted.values()
+        self.snapshot["orders"] = [buy]
+        self.assertEqual(self.paper(candidates)[1]["risk"]["held_count"], 4)
+
+        self.snapshot["positions"].append(dict(symbol="NEAR", qty="1"))
+        buy.update(status="partially_filled", filled_qty="1")
+        self.assertEqual(self.paper(candidates)[1]["risk"]["code"], "portfolio_full")
+        buy.update(status="filled", filled_qty=buy["qty"])
+        self.snapshot["positions"][-1]["qty"] = buy["qty"]
+        self.snapshot["orders"] = [dict(symbol="NEAR", side="sell", status="new")]
+        self.assertEqual(self.paper(candidates)[1]["risk"]["code"], "portfolio_full")
+        self.submit.assert_called_once()
+
+    def test_no_active_setups_still_refreshes_capacity_and_clears_it_on_account_failure(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        self.assertEqual(self.paper([]), [])
+        self.assertEqual(self.executor.capacity["free_slots"], 1)
+        self.fetch.side_effect = alpaca.AlpacaError("unavailable")
+        self.assertEqual(self.paper([]), [])
+        self.assertIsNone(self.executor.capacity)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.clock.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_initial_scan_shows_current_broker_capacity_without_order_changes(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        self.snapshot["orders"] = [dict(self.order, status="new", time_in_force="gtc", position_intent="buy_to_open")]
+        row, = self.paper([self.candidate_at("NEXT")], allow_entries=False,
+                          cancel_retired=[("weekly", "TEST", self.candidate["bar"])])
+        self.assertEqual(row["state"], "deferred")
+        self.assertEqual(self.executor.capacity, dict(held_count=4, reserved_count=1,
+                                                      reserved_symbols=["TEST"], free_slots=0))
+        self.cancel.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_retired_daily_buy_keeps_slot_until_cancellation_confirmed_then_refills_once(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        accepted = self.use_paper_order_store()
+        retired = [("daily", "TEST", self.candidate["bar"])]
+        cid = execution.identifier(self.account["id"], "TEST", f"daily:{self.candidate['bar']}")
+        old = dict(self.order, client_order_id=cid, status="new", time_in_force="gtc", position_intent="buy_to_open")
+        self.snapshot["orders"] = [old]
+        accepted[cid] = old
+        candidates = [self.candidate_at("NEAR", 100, 100), self.candidate_at("NEXT", 101, 100)]
+        self.paper(candidates)
+        self.cancel.assert_not_called()
+        rows = self.paper(candidates, cancel_retired=retired)
+        self.assertEqual(rows[0]["risk"]["code"], "slots_reserved")
+        old["status"] = "pending_cancel"
+        self.paper(candidates, cancel_retired=retired)
+        self.snapshot["orders"] = []  # A lagging snapshot is not proof of cancellation.
+        self.paper(candidates, cancel_retired=retired)
+        self.cancel.assert_called_once_with(("key", "secret"), old["id"])
+        self.submit.assert_not_called()
+        old["status"] = "canceled"
+        rows = self.paper(candidates, cancel_retired=retired)
+        self.assertEqual([r["state"] for r in rows], ["submitted", "deferred"])
+        self.assertEqual(self.submit.call_args.args[1]["symbol"], "NEAR")
+        self.paper(candidates, cancel_retired=retired)
+        self.submit.assert_called_once()
+
+    def test_retired_cleanup_excludes_other_setups_manual_orders_exits_and_fills(self):
+        key = ("weekly", "TEST", self.candidate["bar"])
+        old = dict(self.order, status="new", time_in_force="gtc", position_intent="buy_to_open")
+        self.lookup.return_value = old
+        self.snapshot["orders"] = [old]
+        self.paper([], cancel_retired=[("daily", "TEST", key[2]), ("weekly", "TEST", key[2] - 1)])
+        self.paper([], cancel_retired=[key], allow_entries=False)
+        self.select([self.candidate], shadow=True, cancel_retired=[key])
+        for change in (dict(client_order_id="manual"), dict(side="sell"), dict(position_intent="buy_to_close"),
+                       dict(status="partially_filled", filled_qty="1"), dict(filled_qty="1"),
+                       dict(status="pending_cancel"), dict(status="pending_replace")):
+            with self.subTest(change=change):
+                self.executor = execution.PaperExecutor()
+                self.snapshot["orders"] = [dict(old, **change)]
+                self.paper([], cancel_retired=[key])
+        self.snapshot["orders"] = [old]
+        self.snapshot["positions"] = [dict(symbol="TEST", qty="1")]
+        self.paper([], cancel_retired=[key])
+        self.snapshot["positions"] = []
+        self.lookup.return_value = dict(old, status="partially_filled", filled_qty="1")
+        self.paper([], cancel_retired=[key])
+        self.cancel.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_retired_buy_fills_during_cancellation_and_no_sixth_order_is_sent(self):
+        key = ("weekly", "TEST", self.candidate["bar"])
+        old = dict(self.order, status="new", time_in_force="gtc", position_intent="buy_to_open")
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        self.snapshot["orders"] = [old]
+        self.lookup.side_effect = lambda keys, cid: old if cid == self.client_id else None
+        self.cancel.side_effect = broker.PaperAPIError("outcome unknown")
+        self.paper([self.candidate_at("NEXT")], cancel_retired=[key])
+        self.cancel.assert_called_once()
+        self.snapshot["orders"] = []
+        self.snapshot["positions"].append(dict(symbol="TEST", qty=old["qty"]))
+        old.update(status="filled", filled_qty=old["qty"])
+        row, = self.paper([self.candidate_at("NEXT")], cancel_retired=[key])
+        self.assertEqual(row["risk"]["code"], "portfolio_full")
+        self.submit.assert_not_called()
+
+    def test_canceled_partial_fill_stays_reserved_across_multiple_lagging_snapshots(self):
+        old = dict(self.order, status="new", time_in_force="gtc", position_intent="buy_to_open")
+        self.lookup.side_effect = lambda keys, cid: old if cid == self.client_id else None
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        self.snapshot["orders"] = [old]
+        self.paper([], cancel_retired=[("weekly", "TEST", self.candidate["bar"])])
+        self.cancel.assert_called_once()
+        old.update(status="canceled", filled_qty="17")
+        self.snapshot["orders"] = []
+        with patch("watchlist_execution.broker._request", return_value=old):
+            for _ in range(3):
+                row, = self.paper([self.candidate_at("NEXT")])
+                self.assertEqual(row["risk"]["reserved_symbols"], ["TEST"])
+        self.snapshot["positions"].append(dict(symbol="TEST", qty="17"))
+        row, = self.paper([self.candidate_at("NEXT")])
+        self.assertEqual(row["risk"]["code"], "portfolio_full")
+        self.submit.assert_not_called()
+
+    def test_terminal_zero_fill_response_tries_next_eligible_stock_in_same_pass(self):
+        self.snapshot["positions"] = [dict(symbol=s, qty="1") for s in "ABCD"]
+        candidates = [self.candidate_at("AAA"), self.candidate, self.candidate_at("ZZZ")]
+        for status in ("rejected", "canceled", "expired"):
+            with self.subTest(status=status):
+                self.executor = execution.PaperExecutor()
+                failed = dict(self.order, status=status, symbol="AAA",
+                              client_order_id=execution.identifier(self.account["id"], "AAA", self.candidate["bar"]))
+                self.submit.reset_mock()
+                self.submit.side_effect = [failed, self.order]
+                rows = self.paper(candidates)
+                self.assertEqual([r["state"] for r in rows], ["skipped", "submitted", "deferred"])
+                self.assertEqual(rows[2]["risk"]["reserved_symbols"], ["TEST"])
+                self.assertEqual(self.submit.call_count, 2)
+
     def test_single_pass_submission_budget_is_shared_across_execution_checks(self):
         self.executor = execution.PaperExecutor(max_new_orders=1)
         accepted = self.use_paper_order_store()
