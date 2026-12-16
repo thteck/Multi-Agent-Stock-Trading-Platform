@@ -254,9 +254,10 @@ def _sync_summary(run):
         detail = "Waiting for verification"
         if cycles is not None and report["checked"]:
             stamp = datetime.fromtimestamp(report["checked"]).astimezone().strftime("%d %b %Y, %H:%M:%S UTC%z")
-            pending = run["cycles"] - cycles
+            scores = report.get("score_cycles", {}).get(str(run["id"]), cycles)
+            pending = run["cycles"] - scores
             suffix = f"{pending:,} pending" if pending >= 0 else "Refresh to compare"
-            detail = f"Verified through cycle {cycles:,} · {suffix} · {stamp}"
+            detail = f"Scores through cycle {scores:,} · {suffix} · Recovery checkpoint {cycles:,} · {stamp}"
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return ""
     return f'<p class="learning-note"><strong>Supabase · {state}</strong> · {_text(detail)}</p>'

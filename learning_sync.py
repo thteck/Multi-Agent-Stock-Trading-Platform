@@ -21,6 +21,14 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class TrialsAhead(ValueError):
+    """A fresh restore can be replaying trials beyond the newest checkpoint."""
+
+    def __init__(self, run):
+        super().__init__("Cloud run is newer. Check the local database before syncing.")
+        self.run = run
+
+
 def connect(url, key):
     if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", url):
         raise ValueError("Use the project URL https://PROJECTREF.supabase.co")
@@ -28,11 +36,13 @@ def connect(url, key):
         raise ValueError("Use a Supabase secret API key.")
     client = build_opener(NoRedirect())
 
-    def request(query, rows=None):
+    def request(query, rows=None, *, table="dr1_training"):
+        if table != "dr1_training" and (table not in ("dr1_trials", "dr1_folds") or rows is not None):
+            raise ValueError("Only the recovery table accepts writes. Score tables are read-only.")
         headers = {"apikey": key, "Content-Type": "application/json",
                    "Prefer": "resolution=merge-duplicates,return=minimal"}
         data = json.dumps(rows, allow_nan=False).encode() if rows else None
-        req = Request(url + "/rest/v1/dr1_training?" + query, data=data, headers=headers)
+        req = Request(url + "/rest/v1/" + table + "?" + query, data=data, headers=headers)
         with client.open(req, timeout=30) as response:
             return json.loads(response.read()) if not rows else None
 
@@ -63,7 +73,7 @@ def _verified_cycles(request, db, scope, run, start, end):
             if type(cycle) is not int or cycle <= cursor:
                 raise ValueError("Unexpected cloud cycle order.")
             if cycle > end:
-                raise ValueError("Cloud run is newer. Check the local database before syncing.")
+                raise TrialsAhead(run)
             cursor = cycle
         for remote, local in zip(rows, _local_trials(db, run, ids)):
             if remote != local:
@@ -76,6 +86,36 @@ def _checkpoint(request, scope):
     if len(rows) > 1 or (rows and rows[0]["cycle"] != 0):
         raise ValueError("Unexpected cloud checkpoint.")
     return rows[0] if rows else None
+
+
+def _sync_trials(request, db, source, run, start, end):
+    """Upload only missing cycles and verify the complete results and policies."""
+    scope = f"source_id=eq.{source}&run_id=eq.{run}"
+    present = _verified_cycles(request, db, scope, run, start, end)
+    missing = [n for n in range(start + 1, end + 1) if n not in present]
+    for offset in range(0, len(missing), TRIAL_PAGE):
+        batch = _local_trials(db, run, missing[offset:offset + TRIAL_PAGE])
+        request("", [dict(source_id=source, run_id=run, kind="trial", **row) for row in batch])
+    if missing:
+        after = _verified_cycles(request, db, scope, run, missing[0] - 1, end)
+        if len(after) != end - missing[0] + 1:
+            raise ValueError("Cloud trial verification failed.")
+    return len(missing)
+
+
+def _sync_new_scores(request, db, source, scores):
+    """Publish completed trials between the larger optimizer checkpoints."""
+    ends = db.execute("SELECT id,json_extract(snapshot,'$.cycles') FROM runs").fetchall()
+    updated = dict(scores)
+    for run, end in ends:
+        if run not in scores:  # A new run needs the full backup path first.
+            continue
+        if end < scores[run]:
+            raise ValueError("Local run moved backwards.")
+        if end > scores[run]:
+            _sync_trials(request, db, source, run, scores[run], end)
+            updated[run] = end
+    return updated
 
 
 def _sync_trigger(state):
@@ -117,15 +157,7 @@ def mirror(request, db, source, previous=None):
             raise ValueError("Missing local trial. Check the training database.")
         common = dict(source_id=source, run_id=run)
         start = prior[0] if prior and remote_end >= prior[0] else 0
-        present = _verified_cycles(request, db, scope, run, start, end)
-        missing = [n for n in range(start + 1, end + 1) if n not in present]
-        for offset in range(0, len(missing), TRIAL_PAGE):
-            batch = _local_trials(db, run, missing[offset:offset + TRIAL_PAGE])
-            request("", [dict(common, kind="trial", **row) for row in batch])
-        if missing:
-            after = _verified_cycles(request, db, scope, run, missing[0] - 1, end)
-            if len(after) != end - missing[0] + 1:
-                raise ValueError("Cloud trial verification failed.")
+        added = _sync_trials(request, db, source, run, start, end)
         if saved != expected:
             # A different machine may have published a final test during a long audit.
             if _checkpoint(request, scope) != saved:
@@ -135,7 +167,7 @@ def mirror(request, db, source, previous=None):
             if _checkpoint(request, scope) != expected:
                 raise ValueError("Cloud checkpoint verification failed.")
         verified[run] = signature
-        print(f"Run {run} verified through cycle {end}. Added {len(missing)} trials.", flush=True)
+        print(f"Run {run} verified through cycle {end}. Added {added} trials.", flush=True)
     return verified
 
 
@@ -144,17 +176,19 @@ def changes(db):
     return {run: _sync_trigger(json.loads(raw)) for run, raw in db.execute("SELECT id,snapshot FROM runs")}
 
 
-def write_status(state, verified, checked):
+def write_status(state, verified, checked, scores=None):
     # Contains no URL, key, raw error, positions or model parameters.
     path = ROOT / "sync-status.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(dict(state=state, checked=checked, updated=time.time(),
-                                   cycles={k: v[0] for k, v in verified.items()})), encoding="utf-8")
+                                   cycles={k: v[0] for k, v in verified.items()},
+                                   score_cycles=scores or {})), encoding="utf-8")
     tmp.replace(path)
 
 
 def watch(request, db, source, once=False, *, backup=False):
     verified = {}
+    scores = {}
     checked = None
     due = audit = 0
     retry = 0
@@ -173,30 +207,41 @@ def watch(request, db, source, once=False, *, backup=False):
                             if full or run not in verified:
                                 backup_inputs(request, db, source, run, json.loads(raw)["version"])
                     verified = mirror(request, db, source, None if full else verified)
+                    scores = {run: item[0] for run, item in verified.items()}
                     checked = time.time()
                     if full:
                         audit = time.monotonic() + 86400
                     due = time.monotonic() + 300
                     retry = 0
-                    write_status("running", verified, checked)
+                    write_status("running", verified, checked, scores)
                     if once:
                         break
-            except (OSError, HTTPException, sqlite3.OperationalError) as exc:
+                elif not retry:
+                    latest = _sync_new_scores(request, db, source, scores)
+                    if latest != scores:
+                        scores = latest
+                        write_status("running", verified, checked, scores)
+            except (OSError, HTTPException, sqlite3.OperationalError, TrialsAhead) as exc:
                 if once or (isinstance(exc, HTTPError) and exc.code < 500 and exc.code not in (408, 429)):
                     raise
+                if isinstance(exc, TrialsAhead):
+                    # Allow the restored optimizer to replay a short uncheckpointed
+                    # tail. A conflicting result still fails exact verification.
+                    if changes(db)[exc.run][0] != "running":
+                        raise
                 retry = min(300, max(15, 2 * retry))
                 due = time.monotonic() + retry
-                write_status("retrying", verified, checked)
+                write_status("retrying", verified, checked, scores)
                 print(f"Sync unavailable. Retrying in {retry} seconds.", flush=True)
             time.sleep(5)
     except KeyboardInterrupt:
-        write_status("stopped", verified, checked)
+        write_status("stopped", verified, checked, scores)
         raise
     except Exception:
-        write_status("error", verified, checked)
+        write_status("error", verified, checked, scores)
         raise
     else:
-        write_status("stopped", verified, checked)
+        write_status("stopped", verified, checked, scores)
 
 def credentials(path):
     if path is None:
@@ -231,7 +276,8 @@ def main():
         if status["checked"]:
             print("Last verified:", time.ctime(status["checked"]))
         for run, cycle in status["cycles"].items():
-            print(f"Run {run} verified through cycle {cycle}.")
+            score = status.get("score_cycles", {}).get(run, cycle)
+            print(f"Run {run} verified scores through cycle {score}, recovery checkpoint at {cycle}.")
         return
     if args.stop:
         (ROOT / "sync.stop").touch()

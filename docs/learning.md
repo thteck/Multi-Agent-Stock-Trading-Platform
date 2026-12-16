@@ -119,13 +119,41 @@ The trainer repeatedly replays the prepared dataset. It does not download new pr
 
 SQLite commits each completed cycle locally. The sign-in worker copies trial metrics, policy parameters, run settings and optimizer checkpoints to `public.dr1_training`. For each positive run ID it also stores one immutable backup under the corresponding negative run ID. This contains the symbol manifest and the compressed replay inputs, including the reserved test window, with SHA-256 checksums. Backing up the reserved window never scores it. The original price cache, source code, broker records and credentials are excluded. Retain a copy of the project code separately.
 
-For a new project, run [the table setup script](supabase.sql) once in the Supabase SQL Editor. Use a dedicated project and keep the secret key private. The worker never passes the key to the dashboard. Do not put the key in source control, chat, a command argument or a shared folder.
+For a new project or a project with only the original archive, run [the migration](supabase.sql) as the database owner in the Supabase SQL Editor. It backfills existing records and installs a trigger for new uploads in one transaction. Repeating the script checks coverage and fills missing rows. [The SQL smoke test](supabase_test.sql) exercises retries, legacy rules, missing scores and immutable history using synthetic records that roll back. Keep the secret key private. The worker never passes it to the dashboard. Do not put credentials in source control, chat, a command argument or a shared folder.
+
+### Find a cycle in Supabase
+
+In **Table Editor**, open **dr1_trial_trace**, filter by `source_id` and `run_id`, then sort `cycle` descending. Each positive cycle has its own row, including ineligible candidates. The two training windows have separate rewards. A missing Sharpe is stored as SQL NULL even when the trainer assigned a numeric penalty. The historical best and final test are separate from each candidate's own score.
+
+| Table or view | What to look for |
+| --- | --- |
+| `dr1_trial_trace` | One row per cycle with the entry rule, method, validation Sharpe, ordered fold rewards, selection and checkpoint status |
+| `dr1_trials` | Training, pooled validation and selected Sharpe, return, drawdown, trades and eligibility |
+| `dr1_folds` | One row per cycle and training window with the reward, training and validation Sharpe and policy |
+| `dr1_score_coverage` | Recorded cycles and rewards, gaps and counts of undefined validation Sharpes |
+| `dr1_runs`, `dr1_inputs`, `dr1_symbols` | Settings, data fingerprints and symbol inclusion or exclusion |
+| `dr1_comparisons` | Fixed entry rules, risk multipliers and reward targets evaluated before training |
+| `dr1_checkpoints`, `dr1_final_results` | Checkpoint revisions received from migration onward and reserved test results when available |
+| `dr1_training` | Original recovery payloads including the latest optimizer and selected model, plus frozen data under negative run IDs |
+
+The trigger records the cycle and its folds in the same transaction as the upload. It rejects missing reward fields, mismatched policies, conflicting rewrites and checkpoints that skip cycles. The worker writes only to the original archive. Tables use row-level security and the derived tables and views are read-only for the worker.
+
+```sql
+select source_id, run_id, checkpoint_cycles, last_cycle, recorded_cycles,
+       recorded_rewards, missing_cycles, missing_rewards, undefined_sharpe_cycles
+from public.dr1_score_coverage
+order by source_id, run_id;
+```
+
+Both missing counts should be zero. This view sees only data received by Supabase. Compare with the dashboard for unsent local cycles.
 
 ### Check progress
 
-Open [Reinforcement learning](http://127.0.0.1:8765/learning) to see the last verified cycle, pending cycle count and local verification time. In Supabase, open **Table Editor → dr1_training**. Filter by `run_id` and `kind = trial`, then sort `cycle` descending. Rows with `kind = checkpoint` use cycle zero as a fixed key. The saved cycle is in `result.cycles`. The selected policy is in `models.best_models`.
+Open [Reinforcement learning](http://127.0.0.1:8765/learning) to see the verified score count, pending cycles and latest recovery checkpoint with its verification time. The worker checks for completed trials every five seconds while connected. It uploads missing trials and reads the results and policies back to verify them. It also checks the full archive at startup and daily.
 
-The worker syncs every five minutes. It checks for a new best model, a new run or a state change every five seconds and starts an early upload when detected. Each upload verifies the new trial IDs before updating and reading back the checkpoint. On startup and daily, it checks all cycle IDs to repair gaps. Interrupted requests retry with a delay of 15 seconds to five minutes. If the worker reports an error, check the key, project, database quota and table permissions before restarting.
+Optimizer checkpoints sync every five minutes and earlier for a new leader, run, state change or final test. A score can be visible before its checkpoint. A replacement machine restores the most recent checkpoint and can replay those recent cycles. Interrupted requests retry after 15 seconds to five minutes. Local SQLite holds completed cycles across shutdown. If the worker reports an error, check the key, project, database quota and table permissions before restarting.
+
+Run `python learning_audit.py --checkpointed` to compare each normalized score and fold reward through the latest cloud checkpoint with SQLite. Its pending count includes any newer local cycles, even if their scores have already uploaded. Run `python learning_audit.py` to check the full local history. Both commands are read-only and use the saved Windows profile when present. The checker accepts the API's 15-significant-digit rendering of floating-point values. The raw archive comparison uses the original JSON values.
 
 ### Control sync separately from training
 

@@ -276,6 +276,38 @@ class LearningSyncTests(unittest.TestCase):
         self.mirror()
         self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"]["cycles"], 3)
 
+    def test_new_scores_do_not_rewrite_checkpoint_or_duplicate_existing_trials(self):
+        self.record(2)
+        prior = sync.mirror(self.cloud, self.db, SOURCE)
+        self.cloud.batches.clear()
+        self.record(5)
+        self.record(1, run=2)
+        scores = sync._sync_new_scores(self.cloud, self.db, SOURCE, {1: 2})
+        self.assertEqual(scores, {1: 5})
+        self.assertEqual(self.cloud.trial_cycles_written(), [3, 4, 5])
+        self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"]["cycles"], 2)
+        self.assertEqual(sync._sync_new_scores(self.cloud, self.db, SOURCE, scores), scores)
+        self.cloud.batches.clear()
+        sync.mirror(self.cloud, self.db, SOURCE, prior)
+        self.assertEqual(self.cloud.trial_cycles_written(), [1])  # Newly discovered run.
+        self.assertEqual(self.cloud.data[SOURCE, 1, "checkpoint", 0]["result"]["cycles"], 5)
+
+    def test_score_tail_is_checked_after_checkpoint_restore(self):
+        self.record(2)
+        self.mirror()
+        self.record(3)
+        sync._sync_new_scores(self.cloud, self.db, SOURCE, {1: 2})
+        self.record(2)
+        self.cloud.batches.clear()
+        with self.assertRaises(sync.TrialsAhead):
+            self.mirror()
+        self.assertEqual(self.cloud.batches, [])
+        self.record(3)
+        self.cloud.data[SOURCE, 1, "trial", 3]["result"]["sharpe"] = 42
+        with self.assertRaisesRegex(ValueError, "Cloud trial differs"):
+            self.mirror()
+        self.assertEqual(self.cloud.batches, [])
+
     def test_worker_schedules_regular_and_early_uploads_and_retries(self):
         self.record(1)
         receipts = []
@@ -300,7 +332,10 @@ class LearningSyncTests(unittest.TestCase):
             if clock[0] == 330:
                 raise KeyboardInterrupt
 
-        def receipt(state, verified, checked):
+        def receipt(state, verified, checked, scores):
+            if clock[0] == 20:
+                self.assertEqual(scores[1], 2)
+                self.assertEqual(verified[1][0], 1)
             receipts.append(state)
 
         # No filesystem access or real delays.
@@ -312,7 +347,7 @@ class LearningSyncTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 sync.watch(self.cloud, self.db, SOURCE)
         self.assertEqual(attempts, [0, 15, 25, 325])
-        self.assertEqual(receipts, ["retrying", "running", "running", "running", "stopped"])
+        self.assertEqual(receipts, ["retrying", "running", "running", "running", "running", "stopped"])
         self.assertEqual(self.cloud.trial_cycles_written(), [1, 2])
 
     def test_dashboard_reports_only_local_verification_and_detects_stale_status(self):
@@ -323,7 +358,9 @@ class LearningSyncTests(unittest.TestCase):
             file = root.__truediv__.return_value
             file.read_text.return_value = json.dumps(report)
             run = dict(id=7, cycles=20)
-            self.assertIn("Verified through cycle 18 · 2 pending", ui._sync_summary(run))
+            self.assertIn("Scores through cycle 18 · 2 pending", ui._sync_summary(run))
+            file.read_text.return_value = json.dumps(dict(report, score_cycles={"7": 20}))
+            self.assertIn("Scores through cycle 20 · 0 pending · Recovery checkpoint 18", ui._sync_summary(run))
             clock.return_value = now + 800
             self.assertIn("No recent update", ui._sync_summary(run))
             file.read_text.return_value = "incomplete"
@@ -360,3 +397,11 @@ class LearningSyncTests(unittest.TestCase):
         self.assertEqual(sent.get_header("Apikey"), key)
         self.assertNotIn(key, repr(sent))
         self.assertIsNone(sync.NoRedirect().redirect_request(None, None, 307, "", {}, url))
+        for table in ("dr1_trials", "dr1_folds"):
+            self.assertEqual(request("select=cycle", table=table), [])
+            sent = opener.return_value.open.call_args.args[0]
+            self.assertEqual(sent.full_url, f"{url}/rest/v1/{table}?select=cycle")
+            with self.assertRaises(ValueError):
+                request("", [{"cycle": 1}], table=table)
+        with self.assertRaises(ValueError):
+            request("", table="../other")
