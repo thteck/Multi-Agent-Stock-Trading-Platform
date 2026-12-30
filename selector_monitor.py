@@ -62,7 +62,11 @@ class SelectorMonitor(WatchlistMonitor):
         super().__init__(watchlist_only=watchlist_only)
         self.mode = mode
         self.selector = PaperExecutor(max_new_orders)
-        self.lists = Watchlists(read_snapshot())
+        try:
+            self.lists = Watchlists(read_snapshot())
+        except OSError as exc:
+            raise RuntimeError(f"Cannot read {PATH.name}. Check file access before restarting the selector.") from exc
+        self.pending_snapshot = None
         self.recorded_removals = set(self.lists.removed)
         self.unavailable = set()
         self.cloud_members = set()
@@ -113,6 +117,8 @@ class SelectorMonitor(WatchlistMonitor):
             self.publish_completed_scan({"plans": []}, inactive)
 
     def refresh_watchlist(self, now):
+        if self.pending_snapshot is not None:
+            return  # The fundamentals progress callback can also reach this path.
         if not self.watchlist_only:
             if now >= self.next_watchlist:
                 self.next_watchlist = now + 60
@@ -193,17 +199,40 @@ class SelectorMonitor(WatchlistMonitor):
         if not force and now < self.next_execution:
             return
         self.next_execution = now + 60
+        if self.pending_snapshot is not None:
+            # Retry only persistence. The previous decision may already have
+            # reached the broker, so never replay it to fix a local file error.
+            self._commit_snapshot(self.pending_snapshot)
+            return
         with workflow("DR1 trade selector · " + self.mode, config=langfuse_settings(),
                       scope="dr1.selector", independent=True) as delivery:
             snapshot, ready_to_sync = self._select_and_save(now, allow_entries)
+        if self.pending_snapshot is not None:
+            return
         if delivery:
-            snapshot.update(delivery)
-            write_snapshot(snapshot)
+            try:
+                write_snapshot({**snapshot, **delivery})
+            except OSError as exc:
+                # The primary snapshot is already safe. Only trace metadata is missing.
+                report("selector_trace_save_failed", error=type(exc).__name__)
         if ready_to_sync and (any(self.checked_for_sync.values()) or self.screened_out_for_sync):
             scope = {frame: checked | self.screened_out_for_sync for frame, checked in self.checked_for_sync.items()}
             self.publish_completed_scan(snapshot, scope)
         report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=snapshot["status"],
                submitted=sum(plan["state"] == "submitted" for plan in snapshot["plans"]))
+
+    def _commit_snapshot(self, snapshot):
+        try:
+            write_snapshot(snapshot)
+        except OSError as exc:
+            self.pending_snapshot = snapshot
+            report("selector_save_failed", error=type(exc).__name__,
+                   detail="Cannot save selector.json. Scanning and order changes paused until the save succeeds.")
+            return
+        self.recorded_removals = set(self.lists.removed)
+        if self.pending_snapshot is not None:
+            self.pending_snapshot = None
+            report("selector_save_recovered")
 
     def publish_completed_scan(self, snapshot, scope):
         if not SYNC_DISABLED.is_file():
@@ -288,9 +317,8 @@ class SelectorMonitor(WatchlistMonitor):
             with observe(removed["frame"].title() + " · removed", "event",
                          plan_id=removed["plan_id"], reason=removed["detail"]):
                 pass
-        self.recorded_removals = set(self.lists.removed)
         # Commit removal IDs before any optional telemetry request.
-        write_snapshot(snapshot)
+        self._commit_snapshot(snapshot)
         return snapshot, ready
 
 
@@ -300,15 +328,22 @@ def run_selector(mode, *, once=False, watchlist_only=False, max_new_orders=None)
         worker = SelectorMonitor(mode, watchlist_only, max_new_orders)
         while True:
             now = time.time()
-            worker.refresh_watchlist(now)
-            worker.refresh_screen(now)
+            if worker.pending_snapshot is None:
+                worker.refresh_watchlist(now)
+                worker.refresh_screen(now)
             worker.check_execution(time.time())
+            if worker.pending_snapshot is not None:
+                if once:
+                    return 1
+                time.sleep(5)
+                continue
             selection = market_selection()
             symbols = worker.due(time.time(), selection, once=once)
             if not symbols:
                 if once:
                     worker.check_execution(time.time(), force=True)
-                    return int(bool(worker.failures or worker.unavailable or not worker.watchlist_ready))
+                    return int(bool(worker.pending_snapshot or worker.failures or worker.unavailable
+                                    or not worker.watchlist_ready))
                 time.sleep(5)
                 continue
             rows = [(s, None, None, worker.screen_ready and s in worker.eligible) for s in symbols]

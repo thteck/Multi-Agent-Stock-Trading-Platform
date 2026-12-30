@@ -7,6 +7,63 @@ from unittest.mock import patch
 import selector_store as store
 
 
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder) / "selector.json"
+        self.enterContext(patch.object(store, "PATH", self.path))
+        self.sleep = self.enterContext(patch("selector_store.time.sleep"))
+        store.write_snapshot({"version": 1})
+
+    def test_replace_retries_sharing_errors_with_the_same_closed_file(self):
+        old_stage = self.path.with_suffix(".tmp")
+        old_stage.write_text("unrelated")
+        original = Path.replace
+        attempts = []
+
+        def replace(staged, target):
+            attempts.append(staged)
+            self.assertEqual(staged.parent, self.path.parent)
+            self.assertEqual(json.loads(staged.read_text()), {"version": 2})
+            self.assertEqual(store.read_snapshot(), {"version": 1})
+            if len(attempts) <= 3:
+                error = PermissionError("locked") if len(attempts) == 1 else OSError("sharing violation")
+                error.winerror = (5, 32, 33)[len(attempts) - 1]
+                raise error
+            return original(staged, target)
+
+        with patch.object(Path, "replace", replace):
+            store.write_snapshot({"version": 2})
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual(self.sleep.call_count, 3)
+        self.assertEqual(store.read_snapshot(), {"version": 2})
+        self.assertEqual(old_stage.read_text(), "unrelated")
+        self.assertFalse(attempts[0].exists())
+
+    def test_permanent_lock_preserves_previous_snapshot_and_cleans_up(self):
+        with patch.object(Path, "replace", side_effect=PermissionError("locked")) as replace:
+            with self.assertRaises(PermissionError):
+                store.write_snapshot({"version": 2})
+        self.assertEqual(replace.call_count, len(store._RETRY_DELAYS) + 1)
+        self.assertEqual(store.read_snapshot(), {"version": 1})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_unrelated_io_error_and_invalid_json_do_not_retry(self):
+        with patch.object(Path, "replace", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                store.write_snapshot({"version": 2})
+        with self.assertRaises(ValueError):
+            store.write_snapshot({"invalid": float("nan")})
+        self.sleep.assert_not_called()
+        self.assertEqual(store.read_snapshot(), {"version": 1})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_snapshot_read_retries_a_brief_lock(self):
+        with patch.object(Path, "read_text", side_effect=[PermissionError("busy"), '{"version": 1}']):
+            self.assertEqual(store.read_snapshot(), {"version": 1})
+        self.sleep.assert_called_once()
+
+
 class WatchlistTests(unittest.TestCase):
     def setUp(self):
         self.lists = store.Watchlists(None)

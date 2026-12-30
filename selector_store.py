@@ -2,27 +2,52 @@
 import hashlib
 import json
 import os
+import time
+from contextlib import suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 
 _project = hashlib.sha256(str(Path(__file__).resolve().parent).encode()).hexdigest()[:16]
 PATH = (Path(os.getenv("LOCALAPPDATA") or Path.home() / ".cache")
         / "dr1" / _project / "selector.json")
+_RETRY_DELAYS = (0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.0)
+
+
+def _retry_file_access(operation):
+    # On Windows even a brief read of the destination can block os.replace.
+    for delay in _RETRY_DELAYS:
+        try:
+            return operation()
+        except OSError as exc:
+            if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+        time.sleep(delay)
+    return operation()
 
 
 def read_snapshot():
     try:
-        return json.loads(PATH.read_text(encoding="utf-8"))
+        return json.loads(_retry_file_access(lambda: PATH.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None
 
 
 def write_snapshot(snapshot):
+    payload = json.dumps(snapshot, allow_nan=False)
     PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary = PATH.with_suffix(".tmp")
-    temporary.write_text(json.dumps(snapshot, allow_nan=False), encoding="utf-8")
-    temporary.replace(PATH)
+    # Always close the staged file before replacing the last good snapshot.
+    staged = NamedTemporaryFile(mode="w", encoding="utf-8", dir=PATH.parent,
+                                prefix=PATH.stem + "-", suffix=".tmp", delete=False)
+    temporary = Path(staged.name)
+    try:
+        with staged:
+            staged.write(payload)
+        _retry_file_access(lambda: temporary.replace(PATH))
+    finally:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
 
 
 def key(plan):

@@ -14,7 +14,7 @@ from weekly import STRATEGY
 class WatchlistMonitorTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("watchlist_monitor.report"))
-        self.enterContext(patch("selector_monitor.report"))
+        self.report = self.enterContext(patch("selector_monitor.report"))
         self.selection = SimpleNamespace(version=STRATEGY)
         self.enterContext(patch("selector_monitor.market_selection", return_value=self.selection))
         self.sessions = self.enterContext(patch("selector_monitor.confirmation_sessions",
@@ -32,6 +32,63 @@ class WatchlistMonitorTests(unittest.TestCase):
 
     def monitor(self):
         return SelectorMonitor("shadow", False, None)
+
+    def test_blocked_primary_save_pauses_activity_and_retries_only_the_snapshot(self):
+        worker = SelectorMonitor("paper", False, None)
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"ABC"}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        worker.observe("ABC", {"weekly": ("match", 100, raw, [], None, False)}, self.selection, 100)
+        self.select.return_value = [dict(frame="weekly", symbol="ABC", bar=100, state="removed",
+                                         detail="A newer completed candle superseded this setup.")]
+        self.write.side_effect = [PermissionError("locked"), PermissionError("locked"), None, None]
+        worker.check_execution(100)
+        pending = worker.pending_snapshot
+        self.assertEqual(pending["removed"][0]["symbol"], "ABC")
+        self.assertFalse(worker.recorded_removals)
+        self.assertEqual(self.report.call_args.args[0], "selector_save_failed")
+        worker.refresh_watchlist(150)
+        self.cloud.assert_not_called()
+        worker.check_execution(159)
+        self.write.assert_called_once()
+        worker.check_execution(160)
+        worker.check_execution(220)
+        self.assertIsNone(worker.pending_snapshot)
+        self.assertEqual(self.report.call_args.args[0], "selector_save_recovered")
+        self.assertEqual(worker.recorded_removals, {("weekly", "ABC", 100)})
+        self.assertEqual(self.write.call_count, 3)
+        self.assertTrue(all(c.args[0] is pending for c in self.write.call_args_list))
+        self.select.assert_called_once()
+        self.publish.assert_not_called()
+        self.select.return_value = []
+        worker.check_execution(280)
+        self.assertEqual(self.select.call_count, 2)
+        self.assertEqual(self.select.call_args.kwargs["cancel_retired"], (("weekly", "ABC", 100),))
+        self.publish.assert_called_once()
+
+    def test_optional_trace_failure_preserves_committed_decision_and_sync(self):
+        worker = SelectorMonitor("paper", False, None)
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.checked_for_sync["daily"].add("ABC")
+        self.write.side_effect = [None, PermissionError("locked")]
+        with patch("selector_monitor.workflow", return_value=nullcontext({"langfuse_trace_id": "a"*32})):
+            worker.check_execution(100)
+        self.assertIsNone(worker.pending_snapshot)
+        self.select.assert_called_once()
+        self.assertNotIn("langfuse_trace_id", self.write.call_args_list[0].args[0])
+        self.assertIn("langfuse_trace_id", self.write.call_args_list[1].args[0])
+        self.assertEqual(self.report.call_args_list[0].args[0], "selector_trace_save_failed")
+        self.publish.assert_called_once()
+
+    def test_once_returns_failure_without_repeating_a_failed_save_or_selector(self):
+        self.write.side_effect = PermissionError("locked")
+        with (patch("selector_monitor.monitor_lock", return_value=nullcontext()),
+              patch("watchlist_monitor.universe", return_value=set()),
+              patch("watchlist_monitor.stock_fundamentals", return_value={})):
+            self.assertEqual(run_selector("paper", once=True), 1)
+        self.write.assert_called_once()
+        self.select.assert_called_once()
+        self.publish.assert_not_called()
 
     def test_once_waits_for_all_screened_names_and_routes_both_frames_to_selector(self):
         symbols = {f"NAME{i}" for i in range(12)}
