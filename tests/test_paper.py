@@ -10,9 +10,12 @@ from dr1 import scan
 from decimal import Decimal
 
 
+SAMPLE_CSV = Path(__file__).resolve().parents[1] / "sample.csv"
+
+
 class PaperReplayTests(unittest.TestCase):
     def setUp(self):
-        with Path(__file__).with_name("sample.csv").open() as source:
+        with SAMPLE_CSV.open() as source:
             self.rows = list(csv.DictReader(source))
 
     def test_signal_to_exit(self):
@@ -48,7 +51,7 @@ class PaperReplayTests(unittest.TestCase):
         result = replay_csv(raw)
         self.assertEqual(result["signal_evidence"][0]["entry"], "103.33")
         self.assertEqual(result["history"][0]["exit"], Decimal("109.99"))
-        with Path(__file__).with_name("sample.csv").open() as source:
+        with SAMPLE_CSV.open() as source:
             self.assertEqual(replay_csv(source), replay(self.rows))
 
     def test_annotated_csv_preserves_entry_type_and_earlier_breakout_format(self):

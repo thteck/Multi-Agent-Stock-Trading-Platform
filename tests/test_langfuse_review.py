@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import openai_review as review
-from test_openai_review import evidence, reply
+from tests.test_openai_review import evidence, reply
 
 
 def attributes(span):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import evaluate_signals as ev
 from dr1 import scan
-from test_dr1 import daily_rows, FIXTURE
+from tests.test_dr1 import daily_rows, FIXTURE
 
 
 class EdgeEvaluationTests(unittest.TestCase):

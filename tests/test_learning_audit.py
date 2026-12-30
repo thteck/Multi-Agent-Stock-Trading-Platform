@@ -7,7 +7,7 @@ from urllib.parse import parse_qs
 
 import learning_audit as audit
 import learning_restore
-from test_learning_sync import SOURCE, OTHER
+from tests.test_learning_sync import SOURCE, OTHER
 
 
 class AuditTests(unittest.TestCase):

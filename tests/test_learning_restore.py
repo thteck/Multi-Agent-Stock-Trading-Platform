@@ -10,7 +10,7 @@ import learning
 import learning_restore as restore
 import learning_startup as boot
 import learning_sync as sync
-from test_learning_sync import MemoryCloud, SOURCE
+from tests.test_learning_sync import MemoryCloud, SOURCE
 
 
 def sample(db, n, state="running"):

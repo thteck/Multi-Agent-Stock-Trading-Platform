@@ -1,4 +1,4 @@
--- Run after supabase.sql. All synthetic data is rolled back.
+-- Run after docs/supabase.sql. All synthetic data is rolled back.
 begin;
 set local role service_role;
 do $test$

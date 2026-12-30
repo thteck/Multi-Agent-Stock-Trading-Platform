@@ -286,10 +286,10 @@ A passing push to `main` publishes the tested ZIP and its SHA-256 digest in a ve
 
 | Architectural behavior | Representative regression tests |
 |---|---|
-| Closed sessions, independent timeframes and evidence | [DR1](../test_dr1.py), [weekly](../test_weekly.py), [market scan](../test_market_scan.py) |
-| Recovery, watchlist synchronization and selection | [Snapshot](../test_selector_store.py), [monitor](../test_watchlist_monitor.py), [watchlist writes](../test_alpaca_watchlist.py) |
-| Capacity, duplicate orders and retirement | [Risk Agent](../test_risk_agent.py), [paper executor](../test_watchlist_execution.py), [bracket validation](../test_execution.py) |
-| Account separation and fill reconstruction | [Broker routes](../test_broker_account_routes.py), [journal](../test_trade_journal.py), [IBKR](../test_ibkr.py) |
-| Historical fills, policies and promotion | [Backtesting](../test_backtest.py), [learning replay](../test_learning_replay.py), [final evaluation](../test_learning.py), [daily policy](../test_signal_selection.py) |
-| Recovery and cloud consistency | [Synchronization](../test_learning_sync.py), [restore](../test_learning_restore.py), [audit](../test_learning_audit.py) |
-| Limited model access and telemetry | [Summaries](../test_selector_summary.py), [reviews](../test_openai_review.py), [tracing](../test_langfuse_workflow.py) |
+| Closed sessions, independent timeframes and evidence | [DR1](../tests/test_dr1.py), [weekly](../tests/test_weekly.py), [market scan](../tests/test_market_scan.py) |
+| Recovery, watchlist synchronization and selection | [Snapshot](../tests/test_selector_store.py), [monitor](../tests/test_watchlist_monitor.py), [watchlist writes](../tests/test_alpaca_watchlist.py) |
+| Capacity, duplicate orders and retirement | [Risk Agent](../tests/test_risk_agent.py), [paper executor](../tests/test_watchlist_execution.py), [bracket validation](../tests/test_execution.py) |
+| Account separation and fill reconstruction | [Broker routes](../tests/test_broker_account_routes.py), [journal](../tests/test_trade_journal.py), [IBKR](../tests/test_ibkr.py) |
+| Historical fills, policies and promotion | [Backtesting](../tests/test_backtest.py), [learning replay](../tests/test_learning_replay.py), [final evaluation](../tests/test_learning.py), [daily policy](../tests/test_signal_selection.py) |
+| Recovery and cloud consistency | [Synchronization](../tests/test_learning_sync.py), [restore](../tests/test_learning_restore.py), [audit](../tests/test_learning_audit.py) |
+| Limited model access and telemetry | [Summaries](../tests/test_selector_summary.py), [reviews](../tests/test_openai_review.py), [tracing](../tests/test_langfuse_workflow.py) |

@@ -19,7 +19,7 @@ from learning_dashboard import learning_page
 from learning_experiment import metrics, reward, split, deflated_sharpe, window
 from review_cases import _daily_bars, demo_bars
 from strategy_review import backtest, portfolio_backtest, RULES
-from test_learning_replay import bar
+from tests.test_learning_replay import bar
 
 
 def sessions():
