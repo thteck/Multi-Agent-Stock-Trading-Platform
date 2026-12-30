@@ -1,0 +1,868 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2121" viewBox="0 0 3000 2121" role="img" aria-labelledby="mapTitle mapDesc">
+<title id="mapTitle">DR1 trading platform | End-to-end architecture</title>
+<desc id="mapDesc">Four connected workflows. The monitor scans Nasdaq and Yahoo data, ranks daily and weekly plans and checks risk before sending orders to Alpaca paper. The local dashboard combines plan evidence, broker reads and separate replay data. Optional models generate explanations and reports. Offline experiments can update only the historical backtest default. Matching lettered ports indicate shared endpoints.</desc>
+<style>text{font-family:"Segoe UI",Arial,sans-serif} .M{font-weight:600}.B{font-weight:700}.C,.D{font-family:Consolas,"Liberation Mono",monospace}.D{font-weight:700}</style>
+<rect x="0" y="0" width="3000" height="2121" rx="0" fill="#F4F7F9" stroke="none" stroke-width="1"/>
+<g id="overview"><title>System architecture and legend</title>
+<rect x="0" y="0" width="3000" height="154" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1"/>
+<rect x="64" y="34" width="78" height="78" rx="15" fill="#102D43" stroke="none" stroke-width="1"/>
+<path d="M85 61 L85 99" fill="none" stroke="#77E0C4" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="80" y="70" width="10" height="21" rx="2" fill="#77E0C4" stroke="none" stroke-width="1"/>
+<path d="M103 53 L103 88" fill="none" stroke="#77E0C4" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="98" y="62" width="10" height="18" rx="2" fill="#77E0C4" stroke="none" stroke-width="1"/>
+<path d="M121 39 L121 76" fill="none" stroke="#77E0C4" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="116" y="48" width="10" height="20" rx="2" fill="#77E0C4" stroke="none" stroke-width="1"/>
+<text x="165.00" y="70" font-size="50" textLength="505.49" lengthAdjust="spacingAndGlyphs" fill="#102D43" class="B">DR1 trading platform</text>
+<text x="166.00" y="109" font-size="23" textLength="672.11" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">End-to-end architecture   /   Multi-Agent Stock Trading Platform</text>
+<rect x="1028" y="25" width="44" height="42" rx="9" fill="#102D43" stroke="#102D43" stroke-width="1.6"/>
+<path d="M1037 46 L1049 46 L1049 36 L1061 36" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1049 46 L1049 56 L1061 56" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1057 32 L1061 36 L1057 40" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1057 52 L1061 56 L1057 60" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1085.00" y="54" font-size="20.2" textLength="110.76" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Coordinator</text>
+<rect x="1282" y="25" width="44" height="42" rx="9" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.6"/>
+<path d="M1294 37 L1294 57" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1291" y="44" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1304 34 L1304 53" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1301" y="38" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1314 39 L1314 60" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1311" y="47" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<text x="1339.00" y="54" font-size="20.2" textLength="98.46" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Rule agent</text>
+<rect x="1524" y="25" width="44" height="42" rx="9" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.6"/>
+<ellipse cx="1546" cy="36" rx="12" ry="4" fill="none" stroke="#86570E" stroke-width="2.2"/>
+<path d="M1534 36 L1534 55 C1534 61 1558 61 1558 55 L1558 36" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1534 45 C1534 51 1558 51 1558 45" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1581.00" y="54" font-size="20.2" textLength="144.79" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">File or database</text>
+<rect x="1828" y="25" width="44" height="42" rx="9" fill="#F2EEFE" stroke="#B7A4E3" stroke-width="1.6"/>
+<ellipse cx="1850" cy="35" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1850 38 L1850 46" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1839" cy="54" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1839 51 L1850 46" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1861" cy="54" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1861 51 L1850 46" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1850" cy="46" rx="3" ry="3" fill="#643FB2" stroke="#643FB2" stroke-width="2.2"/>
+<text x="1885.00" y="54" font-size="20.2" textLength="126.26" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Model or tool</text>
+<rect x="2104" y="25" width="44" height="42" rx="9" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.6"/>
+<path d="M2118 55 C2111 55 2110 43 2117 42 C2117 31 2134 30 2135 42 C2144 42 2144 55 2136 55 L2118 55" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2161.00" y="54" font-size="20.2" textLength="64.96" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Service</text>
+<path d="M2316 47 L2368.07 47.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2364.0 41.72 L2375 47 L2364.0 52.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2389.00" y="54" font-size="20.2" textLength="104.12" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Data or call</text>
+<path d="M2542 47 L2594.07 47.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2590.0 41.72 L2601 47 L2590.0 52.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2614.00" y="54" font-size="20.2" textLength="79.69" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="M">Optional</text>
+<path d="M2741 47 L2793.07 47.0" fill="none" stroke="#B72C32" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2789.0 41.72 L2800 47 L2789.0 52.28 Z" fill="#B72C32" stroke="#B72C32" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2813.00" y="54" font-size="20.2" textLength="104.74" lengthAdjust="spacingAndGlyphs" fill="#B72C32" class="M">Order write</text>
+<text x="1028.00" y="113" font-size="18.7" textLength="154.27" lengthAdjust="spacingAndGlyphs" fill="#102D43" class="B">Shared endpoints</text>
+<rect x="1210" y="92" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="1221.49" y="111.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="1253.00" y="112" font-size="19.6" textLength="129.45" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Yahoo Finance</text>
+<rect x="1434" y="92" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="1444.70" y="111.2" font-size="16.5" textLength="11.60" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">A</text>
+<text x="1477.00" y="112" font-size="19.6" textLength="116.67" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Alpaca paper</text>
+<rect x="1649" y="92" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1656.92" y="111.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="1692.00" y="112" font-size="19.6" textLength="96.96" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Dashboard</text>
+<rect x="1838" y="92" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="1849.43" y="111.2" font-size="16.5" textLength="10.14" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">P</text>
+<text x="1881.00" y="112" font-size="19.6" textLength="102.81" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Daily policy</text>
+<rect x="2031" y="92" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="2036.13" y="111.2" font-size="16.5" textLength="22.74" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">DB</text>
+<text x="2074.00" y="112" font-size="19.6" textLength="104.05" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Run archive</text>
+<rect x="2234" y="92" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2244.24" y="111.2" font-size="16.5" textLength="12.51" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">O</text>
+<text x="2277.00" y="112" font-size="19.6" textLength="166.06" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">OpenAI Responses</text>
+<rect x="2509" y="92" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2520.67" y="111.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<text x="2552.00" y="112" font-size="19.6" textLength="138.15" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Langfuse traces</text>
+<path d="M64 153 L2936 153" fill="none" stroke="#CCD9E0" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<rect x="64" y="177" width="48" height="36" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="76.21" y="203" font-size="20.5" textLength="23.58" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">01</text>
+<text x="130.00" y="208" font-size="32" textLength="485.86" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Market signals and paper orders</text>
+<path d="M640.86 184 L640.86 209" fill="none" stroke="#B4C8D2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="663.86" y="205" font-size="21" textLength="742.38" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">monitor.py   /   Local lock on 127.0.0.1:8766   /   One paper worker per account</text>
+<text x="2145.04" y="205" font-size="21.5" textLength="790.96" lengthAdjust="spacingAndGlyphs" fill="#B72C32" class="M">Paper is the default. Shadow can publish lists but cannot submit or cancel orders.</text>
+<g id="listing-sources"><title>Nasdaq data | Nasdaq Trader lists US equities. Screener supplies price and market cap.</title>
+<rect x="64" y="270" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M90 310 C83 310 82 298 89 297 C89 286 106 285 107 297 C116 297 116 310 108 310 L90 310" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="126.00" y="309" font-size="25.2" textLength="148.80" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Nasdaq data</text>
+<text x="84.00" y="342" font-size="20.4" textLength="282.71" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Nasdaq Trader lists US equities.</text>
+<text x="84.00" y="368" font-size="20.4" textLength="356.36" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Screener supplies price and market cap.</text>
+<text x="84.00" y="399" font-size="17.1" textLength="319.66" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">nasdaqlisted.txt + otherlisted.txt</text>
+</g>
+<g id="market-feed"><title>Yahoo Finance | Daily bars and regular-session quotes. Fallback fundamentals in batches of 200.</title>
+<rect x="64" y="468" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M90 508 C83 508 82 496 89 495 C89 484 106 483 107 495 C116 495 116 508 108 508 L90 508" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="427" y="486" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="438.49" y="505.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="126.00" y="507" font-size="25.2" textLength="171.83" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Yahoo Finance</text>
+<text x="84.00" y="540" font-size="20.4" textLength="341.98" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Daily bars and regular-session quotes.</text>
+<text x="84.00" y="566" font-size="20.4" textLength="364.45" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Fallback fundamentals in batches of 200.</text>
+<text x="84.00" y="597" font-size="17.1" textLength="291.45" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">HTTPS   /   v8 chart + v7 quote</text>
+</g>
+<g id="discovery"><title>Universe and screen | At least $2B cap and $10 by default. Optional legacy DR1 list restricts scope.</title>
+<rect x="556" y="270" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M577 290 L603 290 L593 302 L593 311 L587 314 L587 302 L577 290" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="919" y="288" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="929.70" y="307.2" font-size="16.5" textLength="11.60" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">A</text>
+<text x="618.00" y="309" font-size="25.2" textLength="236.71" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Universe and screen</text>
+<text x="576.00" y="342" font-size="20.4" textLength="322.29" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">At least $2B cap and $10 by default.</text>
+<text x="576.00" y="368" font-size="20.4" textLength="353.70" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Optional legacy DR1 list restricts scope.</text>
+<text x="576.00" y="399" font-size="17.1" textLength="188.03" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">watchlist_monitor.py</text>
+</g>
+<g id="collection"><title>Price collection | Four workers check completed USD bars. Trim duplicates and long gaps.</title>
+<rect x="556" y="468" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M576 493 L590 486 L604 493 L590 500 L576 493" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M576 499 L590 506 L604 499" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M576 505 L590 512 L604 505" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="919" y="486" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="930.67" y="505.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<text x="618.00" y="507" font-size="25.2" textLength="180.52" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Price collection</text>
+<text x="576.00" y="540" font-size="20.4" textLength="367.88" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Four workers check completed USD bars.</text>
+<text x="576.00" y="566" font-size="20.4" textLength="275.97" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Trim duplicates and long gaps.</text>
+<text x="576.00" y="597" font-size="17.1" textLength="244.44" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">market_scan.inspect_frames</text>
+</g>
+<g id="daily"><title>Daily Analyst | Detect a sweep and bullish reclaim. Use completed bars from prior UTC days.</title>
+<rect x="1048" y="270" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M1072 292 L1072 312" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1069" y="299" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1082 289 L1082 308" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1079" y="293" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1092 294 L1092 315" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1089" y="302" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<text x="1110.00" y="309" font-size="25.2" textLength="155.11" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Daily Analyst</text>
+<text x="1068.00" y="342" font-size="20.4" textLength="315.87" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Detect a sweep and bullish reclaim.</text>
+<text x="1068.00" y="368" font-size="20.4" textLength="369.88" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Use completed bars from prior UTC days.</text>
+<text x="1068.00" y="399" font-size="17.1" textLength="329.06" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">dr1.scan   /   252-session lookback</text>
+</g>
+<g id="weekly"><title>Weekly Analyst | Aggregate up to 52 completed weeks. Release each week on Saturday UTC.</title>
+<rect x="1048" y="468" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M1072 490 L1072 510" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1069" y="497" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1082 487 L1082 506" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1079" y="491" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<path d="M1092 492 L1092 513" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1089" y="500" width="6" height="7" rx="1" fill="#095D55" stroke="#095D55" stroke-width="2.2"/>
+<text x="1110.00" y="507" font-size="25.2" textLength="182.49" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Weekly Analyst</text>
+<text x="1068.00" y="540" font-size="20.4" textLength="342.70" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Aggregate up to 52 completed weeks.</text>
+<text x="1068.00" y="566" font-size="20.4" textLength="328.64" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Release each week on Saturday UTC.</text>
+<text x="1068.00" y="597" font-size="17.1" textLength="300.85" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">weekly.released_weeks + dr1.scan</text>
+</g>
+<g id="plans"><title>Watchlist manager | Paper replay filters blocked setups. Keep one plan per ticker and timeframe.</title>
+<rect x="1540" y="270" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M1560 291 L1563 294 L1568 288" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1573 291 L1587 291" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1560 301 L1563 304 L1568 298" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1573 301 L1587 301" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1560 311 L1563 314 L1568 308" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1573 311 L1587 311" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1602.00" y="309" font-size="25.2" textLength="222.84" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Watchlist manager</text>
+<text x="1560.00" y="342" font-size="20.4" textLength="312.43" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Paper replay filters blocked setups.</text>
+<text x="1560.00" y="368" font-size="20.4" textLength="361.19" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Keep one plan per ticker and timeframe.</text>
+<text x="1560.00" y="399" font-size="17.1" textLength="366.66" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">selector_monitor.py + selector_store.py</text>
+</g>
+<g id="plan-store"><title>selector.json | Evidence, decisions and submitted risk. Retain removals for 30 days.</title>
+<rect x="1540" y="468" width="412" height="145" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<path d="M1577 486 L1564 486 L1564 512 L1585 512 L1585 494 L1577 486 L1577 494 L1585 494" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1569 500 L1579 500" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1569 505 L1579 505" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1602.00" y="507" font-size="25.2" textLength="148.58" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">selector.json</text>
+<text x="1560.00" y="540" font-size="20.4" textLength="349.32" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Evidence, decisions and submitted risk.</text>
+<text x="1560.00" y="566" font-size="20.4" textLength="252.80" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Retain removals for 30 days.</text>
+<text x="1560.00" y="597" font-size="17.1" textLength="357.26" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">atomic replace   /   rescan on restart</text>
+</g>
+<g id="selector"><title>Trade Selector | Rank by quote distance from entry. Retire above 102% of the entry price.</title>
+<rect x="2032" y="270" width="412" height="145" rx="13" fill="#102D43" stroke="#102D43" stroke-width="1.9"/>
+<path d="M2053 301 L2065 301 L2065 291 L2077 291" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2065 301 L2065 311 L2077 311" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2073 287 L2077 291 L2073 295" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2073 307 L2077 311 L2073 315" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2395" y="288" width="33" height="26" rx="6" fill="#DCF2FA" stroke="none" stroke-width="1"/>
+<text x="2406.67" y="307.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">T</text>
+<rect x="2356" y="288" width="33" height="26" rx="6" fill="#DCF2FA" stroke="none" stroke-width="1"/>
+<text x="2367.49" y="307.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Y</text>
+<text x="2094.00" y="309" font-size="25.2" textLength="170.43" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Trade Selector</text>
+<text x="2052.00" y="342" font-size="20.4" textLength="315.21" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Rank by quote distance from entry.</text>
+<text x="2052.00" y="368" font-size="20.4" textLength="332.56" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Retire above 102% of the entry price.</text>
+<text x="2052.00" y="399" font-size="17.1" textLength="310.25" lengthAdjust="spacingAndGlyphs" fill="#99EAD8" class="C">watchlist_execution.PaperExecutor</text>
+</g>
+<g id="risk"><title>Risk Agent | Five slots across holdings and orders. Round down to stay within $1,000 risk.</title>
+<rect x="2032" y="468" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M2066 485 L2078 490 L2077 502 L2075 508 L2066 513 L2057 508 L2055 502 L2054 490 L2066 485" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2060 498 L2065 503 L2072 495" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2094.00" y="507" font-size="25.2" textLength="127.75" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Risk Agent</text>
+<text x="2052.00" y="540" font-size="20.4" textLength="334.00" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Five slots across holdings and orders.</text>
+<text x="2052.00" y="566" font-size="20.4" textLength="347.01" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Round down to stay within $1,000 risk.</text>
+<text x="2052.00" y="597" font-size="17.1" textLength="366.66" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">risk_agent.py  /  cash and buying power</text>
+</g>
+<g id="alpaca"><title>Alpaca paper API. The order adapter can only mutate orders in paper mode. Watchlist sync is independent.</title>
+<rect x="2524" y="270" width="412" height="343" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2550 310 C2543 310 2542 298 2549 297 C2549 286 2566 285 2567 297 C2576 297 2576 310 2568 310 L2550 310" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2887" y="288" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="2897.70" y="307.2" font-size="16.5" textLength="11.60" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">A</text>
+<text x="2586.00" y="309" font-size="25.2" textLength="203.29" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Alpaca paper API</text>
+<text x="2544.00" y="342" font-size="21.5" textLength="271.90" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">DR1 Daily and DR1 Weekly</text>
+<text x="2544.00" y="368" font-size="19.8" textLength="332.44" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Sync checked ticker membership only.</text>
+<rect x="2525" y="387" width="410" height="118" rx="0" fill="#FFECE9" stroke="none" stroke-width="1"/>
+<rect x="2525" y="387" width="5" height="118" rx="0" fill="#B72C32" stroke="none" stroke-width="1"/>
+<text x="2544.00" y="416" font-size="21.5" textLength="178.65" lengthAdjust="spacingAndGlyphs" fill="#B72C32" class="B">Paper orders only</text>
+<text x="2544.00" y="443" font-size="19.8" textLength="357.02" lengthAdjust="spacingAndGlyphs" fill="#793739" class="R">POST a buy bracket with stop and target.</text>
+<text x="2544.00" y="468" font-size="19.8" textLength="329.31" lengthAdjust="spacingAndGlyphs" fill="#793739" class="R">DELETE unfilled buys for retired plans.</text>
+<text x="2544.00" y="492" font-size="16.8" textLength="332.52" lengthAdjust="spacingAndGlyphs" fill="#B72C32" class="C">alpaca_execution.py   /   /v2/orders</text>
+<text x="2544.00" y="536" font-size="21.5" textLength="245.48" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Account, orders and fills</text>
+<text x="2544.00" y="563" font-size="19.8" textLength="320.84" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Clock, calendar, positions and assets.</text>
+<text x="2544.00" y="591" font-size="19.8" textLength="309.79" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Reconcile orders by stable client ID.</text>
+</g>
+<path d="M479 342 L546.07 342.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 336.72 L553 342 L542.0 347.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="492.49" y="329" font-size="16.7" textLength="47.03" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">stocks</text>
+<path d="M479 541 L546.07 541.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 535.72 L553 541 L542.0 546.28 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="499.92" y="528" font-size="16.7" textLength="32.16" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">bars</text>
+<path d="M479 508 L513 508 L513 391 L546.07 391.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 385.72 L553 391 L542.0 396.28 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M762 418 L762.0 458.07" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M767.28 454.0 L762 465 L756.72 454.0 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="780.00" y="449" font-size="17.6" textLength="115.06" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">eligible tickers</text>
+<path d="M971 522 L1007 522 L1007 343 L1038.07 343.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 337.72 L1045 343 L1034.0 348.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M971 558 L1038.07 558.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 552.72 L1045 558 L1034.0 563.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="991.92" y="545" font-size="16.7" textLength="32.16" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">bars</text>
+<path d="M1463 343 L1530.07 343.0" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 337.72 L1537 343 L1526.0 348.28 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1483.56" y="330" font-size="16.7" textLength="32.89" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">plan</text>
+<path d="M1463 541 L1500 541 L1500 383 L1530.07 383.0" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 377.72 L1537 383 L1526.0 388.28 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1961.93 342.0 L2022.07 342.0" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 336.72 L2029 342 L2018.0 347.28 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1966.0 347.28 L1955 342 L1966.0 336.72 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1975.30" y="329" font-size="16.7" textLength="33.41" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">rank</text>
+<path d="M1746.0 424.93 L1746.0 458.07" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1751.28 454.0 L1746 465 L1740.72 454.0 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1740.72 429.0 L1746 418 L1751.28 429.0 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1764.00" y="449" font-size="17.6" textLength="86.91" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">load / save</text>
+<path d="M2238.0 424.93 L2238.0 458.07" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2243.28 454.0 L2238 465 L2232.72 454.0 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2232.72 429.0 L2238 418 L2243.28 429.0 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2256.00" y="449" font-size="17.6" textLength="88.55" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">size / defer</text>
+<path d="M2521 538 L2507 538 L2507 456 L2461 456 L2461 401 L2453.93 401.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2458.0 406.28 L2447 401 L2458.0 395.72 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2459.18" y="483" font-size="17" textLength="35.64" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">read</text>
+<path d="M2447 350 L2493 350 L2493 417 L2512.81 417.0" fill="none" stroke="#B72C32" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2508.0 410.76 L2521 417 L2508.0 423.24 Z" fill="#B72C32" stroke="#B72C32" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2462.52" y="333" font-size="17" textLength="40.96" lengthAdjust="spacingAndGlyphs" fill="#B72C32" class="B">write</text>
+<path d="M1746.0 260.07 L1746 241 L2730 241 L2730.0 260.07" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2735.28 256.0 L2730 267 L2724.72 256.0 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1751.28 256.0 L1746 267 L1740.72 256.0 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1973.5166015625" y="227" width="528.966796875" height="28" rx="5" fill="#F4F7F9" stroke="none" stroke-width="1"/>
+<text x="1985.52" y="247" font-size="18" textLength="504.97" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">Read shared membership and publish changes in either mode</text>
+<rect x="64" y="639" width="48" height="36" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="76.21" y="665" font-size="20.5" textLength="23.58" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">02</text>
+<text x="130.00" y="670" font-size="32" textLength="475.16" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Dashboard and local simulation</text>
+<path d="M630.16 646 L630.16 671" fill="none" stroke="#B4C8D2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="653.16" y="667" font-size="21" textLength="736.68" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">dashboard.py   /   The server reads broker and simulated accounts separately.</text>
+<g id="legacy"><title>Legacy collectors | Single-symbol feed or weekly scanner. The default selector bypasses SQLite.</title>
+<rect x="64" y="706" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<rect x="84" y="725" width="28" height="24" rx="3" fill="none" stroke="#122D40" stroke-width="2.2"/>
+<path d="M90 732 L95 737 L90 742" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M99 742 L106 742" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="427" y="724" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="438.49" y="743.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="126.00" y="745" font-size="25.2" textLength="202.17" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Legacy collectors</text>
+<text x="84.00" y="778" font-size="20.4" textLength="343.98" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Single-symbol feed or weekly scanner.</text>
+<text x="84.00" y="804" font-size="20.4" textLength="332.05" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">The default selector bypasses SQLite.</text>
+<text x="84.00" y="835" font-size="17.1" textLength="329.06" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">monitor.py --symbol or run_market()</text>
+</g>
+<g id="market-db"><title>market.sqlite3 | daily_candles and market_quotes daily_market_scan and paper_account_bars</title>
+<rect x="556" y="706" width="412" height="145" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<ellipse cx="590" cy="727" rx="12" ry="4" fill="none" stroke="#86570E" stroke-width="2.2"/>
+<path d="M578 727 L578 746 C578 752 602 752 602 746 L602 727" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M578 736 C578 742 602 742 602 736" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="618.00" y="745" font-size="25.2" textLength="169.98" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">market.sqlite3</text>
+<text x="576.00" y="778" font-size="20.4" textLength="296.33" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">daily_candles and market_quotes</text>
+<text x="576.00" y="804" font-size="19.7" textLength="372.10" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">daily_market_scan and paper_account_bars</text>
+<text x="576.00" y="835" font-size="17.1" textLength="206.84" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">portfolio.load_account</text>
+</g>
+<g id="simulator"><title>Paper Simulator | Replay recorded plans or demo candles. Rebuild pending orders, fills and exits.</title>
+<rect x="1048" y="706" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M1070 749 L1095 749" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1074 743 L1074 735" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1082 743 L1082 726" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1090 743 L1090 731" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1411" y="724" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="1422.67" y="743.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<rect x="1372" y="724" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="1383.43" y="743.2" font-size="16.5" textLength="10.14" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">P</text>
+<text x="1110.00" y="745" font-size="25.2" textLength="190.86" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Paper Simulator</text>
+<text x="1068.00" y="778" font-size="20.4" textLength="359.73" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Replay recorded plans or demo candles.</text>
+<text x="1068.00" y="804" font-size="20.4" textLength="341.62" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Rebuild pending orders, fills and exits.</text>
+<text x="1068.00" y="835" font-size="17.1" textLength="338.46" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">paper.replay + portfolio.replay_days</text>
+</g>
+<g id="signals"><title>Market signals | Join shared lists to local chart evidence. Refresh display quotes independently.</title>
+<rect x="1540" y="706" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M1564 728 L1564 748" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1561" y="735" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<path d="M1574 725 L1574 744" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1571" y="729" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<path d="M1584 730 L1584 751" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1581" y="738" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<rect x="1903" y="724" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="1914.49" y="743.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<rect x="1864" y="724" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="1874.70" y="743.2" font-size="16.5" textLength="11.60" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">A</text>
+<text x="1602.00" y="745" font-size="25.2" textLength="173.09" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Market signals</text>
+<text x="1560.00" y="778" font-size="20.4" textLength="353.68" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Join shared lists to local chart evidence.</text>
+<text x="1560.00" y="804" font-size="20.4" textLength="342.27" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Refresh display quotes independently.</text>
+<text x="1560.00" y="835" font-size="17.1" textLength="319.66" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">/   /market-quote   /?frame=legacy</text>
+</g>
+<g id="account-reader"><title>Account and journal | Read positions, orders and executions. Group fills and show Risk Agent capacity.</title>
+<rect x="2524" y="706" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M2544 727 L2547 730 L2552 724" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 727 L2571 727" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2544 737 L2547 740 L2552 734" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 737 L2571 737" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2544 747 L2547 750 L2552 744" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 747 L2571 747" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2887" y="724" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2898.67" y="743.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<text x="2586.00" y="745" font-size="25.2" textLength="239.73" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Account and journal</text>
+<text x="2544.00" y="778" font-size="20.4" textLength="345.10" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Read positions, orders and executions.</text>
+<text x="2544.00" y="804" font-size="20.4" textLength="368.78" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Group fills and show Risk Agent capacity.</text>
+<text x="2544.00" y="835" font-size="17.1" textLength="263.25" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">/orders   /trades   /history</text>
+</g>
+<g id="ollama"><title>Ollama | Optional local classifier for free text. Return an allowed report name.</title>
+<rect x="64" y="899" width="412" height="145" rx="13" fill="#F2EEFE" stroke="#B7A4E3" stroke-width="1.9"/>
+<ellipse cx="98" cy="919" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M98 922 L98 930" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="87" cy="938" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M87 935 L98 930" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="109" cy="938" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M109 935 L98 930" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="98" cy="930" rx="3" ry="3" fill="#643FB2" stroke="#643FB2" stroke-width="2.2"/>
+<text x="126.00" y="938" font-size="25.2" textLength="83.63" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="B">Ollama</text>
+<text x="84.00" y="971" font-size="20.4" textLength="322.23" lengthAdjust="spacingAndGlyphs" fill="#493971" class="R">Optional local classifier for free text.</text>
+<text x="84.00" y="997" font-size="20.4" textLength="284.18" lengthAdjust="spacingAndGlyphs" fill="#493971" class="R">Return an allowed report name.</text>
+<text x="84.00" y="1028" font-size="17.1" textLength="225.64" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="C">127.0.0.1:11434/api/chat</text>
+</g>
+<g id="planner"><title>Report Planner | Explicit report choices bypass the model. Default to performance on timeout.</title>
+<rect x="556" y="899" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M577 930 L589 930 L589 920 L601 920" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M589 930 L589 940 L601 940" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M597 916 L601 920 L597 924" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M597 936 L601 940 L597 944" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="919" y="917" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="926.92" y="936.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="618.00" y="938" font-size="25.2" textLength="178.26" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Report Planner</text>
+<text x="576.00" y="971" font-size="20.4" textLength="365.34" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Explicit report choices bypass the model.</text>
+<text x="576.00" y="997" font-size="20.4" textLength="319.55" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Default to performance on timeout.</text>
+<text x="576.00" y="1028" font-size="17.1" textLength="197.43" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">planner.choose_report</text>
+</g>
+<g id="analysis"><title>Analysis Agent | Compute exposure or performance from the simulated ledger.</title>
+<rect x="1048" y="899" width="412" height="145" rx="13" fill="#E5F6F0" stroke="#86C9B7" stroke-width="1.9"/>
+<path d="M1070 942 L1095 942" fill="none" stroke="#095D55" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1074 936 L1074 928" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1082 936 L1082 919" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1090 936 L1090 924" fill="none" stroke="#095D55" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1110.00" y="938" font-size="25.2" textLength="175.54" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="B">Analysis Agent</text>
+<text x="1068.00" y="971" font-size="20.4" textLength="315.79" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">Compute exposure or performance</text>
+<text x="1068.00" y="997" font-size="20.4" textLength="238.34" lengthAdjust="spacingAndGlyphs" fill="#265D54" class="R">from the simulated ledger.</text>
+<text x="1068.00" y="1028" font-size="17.1" textLength="310.25" lengthAdjust="spacingAndGlyphs" fill="#095D55" class="C">agents.analyse   /   REPORT_TOOLS</text>
+</g>
+<g id="replay-views"><title>Replay views | Single-stock, demo and account reports. Yahoo supplies the S&amp;P 500 benchmark.</title>
+<rect x="1540" y="899" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<rect x="1560" y="918" width="28" height="19" rx="2" fill="none" stroke="#122D40" stroke-width="2.2"/>
+<path d="M1574 937 L1574 942" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1567 942 L1581 942" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1561 924 L1587 924" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1903" y="917" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="1914.49" y="936.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="1602.00" y="938" font-size="25.2" textLength="152.58" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Replay views</text>
+<text x="1560.00" y="971" font-size="20.4" textLength="363.08" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Single-stock, demo and account reports.</text>
+<text x="1560.00" y="997" font-size="20.4" textLength="363.92" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Yahoo supplies the S&amp;P 500 benchmark.</text>
+<text x="1560.00" y="1028" font-size="17.1" textLength="272.65" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">/?source=demo   /simulation/*</text>
+</g>
+<g id="ibkr"><title>IBKR paper session | Read a DU account through local ibapi. TWS on 7497 or Gateway on 4002.</title>
+<rect x="2524" y="899" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2550 939 C2543 939 2542 927 2549 926 C2549 915 2566 914 2567 926 C2576 926 2576 939 2568 939 L2550 939" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2586.00" y="938" font-size="25.2" textLength="224.03" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">IBKR paper session</text>
+<text x="2544.00" y="971" font-size="20.4" textLength="351.58" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Read a DU account through local ibapi.</text>
+<text x="2544.00" y="997" font-size="20.4" textLength="309.50" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">TWS on 7497 or Gateway on 4002.</text>
+<text x="2544.00" y="1028" font-size="17.1" textLength="329.06" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">ibkr.py   /   /ibkr   /   read only</text>
+</g>
+<g id="dashboard"><title>Local dashboard and browser. No order route.</title>
+<rect x="2032" y="706" width="412" height="338" rx="13" fill="#102D43" stroke="none" stroke-width="1"/>
+<rect x="2053" y="725" width="28" height="19" rx="2" fill="none" stroke="#79E7CB" stroke-width="2.2"/>
+<path d="M2067 744 L2067 749" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2060 749 L2074 749" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2054 731 L2080 731" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2395" y="724" width="33" height="26" rx="6" fill="#DCF2FA" stroke="none" stroke-width="1"/>
+<text x="2402.92" y="743.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">UI</text>
+<text x="2094.00" y="745" font-size="26" textLength="132.70" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Dashboard</text>
+<text x="2052.00" y="781" font-size="20.5" textLength="250.34" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Threaded local HTTP server.</text>
+<text x="2052.00" y="807" font-size="20.5" textLength="341.63" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Serves charts, ledgers and summaries.</text>
+<text x="2052.00" y="833" font-size="20.5" textLength="331.86" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Runs backtests and controls training.</text>
+<text x="2052.00" y="859" font-size="20.5" textLength="238.89" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">No broker order endpoint.</text>
+<text x="2052.00" y="892" font-size="17.5" textLength="317.51" lengthAdjust="spacingAndGlyphs" fill="#99EAD8" class="C">127.0.0.1:8765   /   default port</text>
+<path d="M2074.0 916.67 L2074.0 950.33" fill="none" stroke="#80DCC7" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2078.32 947.0 L2074 956 L2069.68 947.0 Z" fill="#80DCC7" stroke="#80DCC7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2069.68 920.0 L2074 911 L2078.32 920.0 Z" fill="#80DCC7" stroke="#80DCC7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2096.00" y="940" font-size="18.8" textLength="279.03" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="M">Local requests and HTML / JSON</text>
+<rect x="2046" y="969" width="384" height="60" rx="9" fill="#24485F" stroke="none" stroke-width="1"/>
+<ellipse cx="2078" cy="992" rx="6" ry="6" fill="none" stroke="#B7DFEC" stroke-width="2.2"/>
+<path d="M2066 1012 C2066 998 2090 998 2090 1012 L2066 1012" fill="none" stroke="#B7DFEC" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2111.00" y="1007" font-size="22.8" textLength="227.10" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="M">Operator in a browser</text>
+</g>
+<path d="M1746 616 L1746.0 696.07" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1751.28 692.0 L1746 703 L1740.72 692.0 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1764.00" y="664" font-size="18" textLength="112.73" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">plan evidence</text>
+<path d="M2730 616 L2730.0 696.07" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2735.28 692.0 L2730 703 L2724.72 692.0 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2748.00" y="664" font-size="18" textLength="133.29" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">account and fills</text>
+<path d="M479 778 L546.07 778.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 772.72 L553 778 L542.0 783.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="496.96" y="765" font-size="16.7" textLength="38.08" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">write</text>
+<path d="M971 778 L1038.07 778.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 772.72 L1045 778 L1034.0 783.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="984.66" y="765" font-size="16.7" textLength="46.68" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">replay</text>
+<path d="M1254 854 L1254.0 889.07" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1259.28 885.0 L1254 896 L1248.72 885.0 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1272.00" y="881" font-size="17.5" textLength="50.73" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">ledger</text>
+<path d="M485.93 972.0 L546.07 972.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 966.72 L553 972 L542.0 977.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M490.0 977.28 L479 972 L490.0 966.72 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="493.60" y="959" font-size="16.7" textLength="44.79" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">intent</text>
+<path d="M971 972 L1038.07 972.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 966.72 L1045 972 L1034.0 977.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="984.35" y="959" font-size="16.7" textLength="47.30" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">report</text>
+<path d="M1463 972 L1530.07 972.0" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 966.72 L1537 972 L1526.0 977.28 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1475.20" y="959" font-size="16.7" textLength="49.59" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">results</text>
+<path d="M1955 778 L2022.07 778.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 772.72 L2029 778 L2018.0 783.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1977.42" y="765" font-size="16.7" textLength="29.16" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">lists</text>
+<path d="M1955 972 L2022.07 972.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 966.72 L2029 972 L2018.0 977.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1971.23" y="959" font-size="16.7" textLength="41.54" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">views</text>
+<path d="M2521 778 L2453.93 778.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2458.0 783.28 L2447 778 L2458.0 772.72 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2457.46" y="765" font-size="16.7" textLength="53.08" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">journal</text>
+<path d="M2521 972 L2453.93 972.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2458.0 977.28 L2447 972 L2458.0 966.72 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2467.08" y="959" font-size="16.7" textLength="33.83" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">read</text>
+<rect x="64" y="1072" width="48" height="36" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="76.21" y="1098" font-size="20.5" textLength="23.58" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">03</text>
+<text x="130.00" y="1103" font-size="32" textLength="411.23" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Explanations and telemetry</text>
+<path d="M566.23 1079 L566.23 1104" fill="none" stroke="#B4C8D2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="589.23" y="1100" font-size="21" textLength="1037.02" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Optional calls   /   Model outputs can explain a stored decision or select a report. They cannot change orders.</text>
+<g id="comparison"><title>Strategy replay | Legacy charts or a fictional demo. Compare four daily and weekly rules.</title>
+<rect x="64" y="1140" width="412" height="165" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M88 1162 L88 1182" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="85" y="1169" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<path d="M98 1159 L98 1178" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="95" y="1163" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<path d="M108 1164 L108 1185" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="105" y="1172" width="6" height="7" rx="1" fill="#122D40" stroke="#122D40" stroke-width="2.2"/>
+<rect x="427" y="1158" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="438.49" y="1177.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<rect x="388" y="1158" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="395.92" y="1177.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="126.00" y="1179" font-size="25.2" textLength="180.65" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Strategy replay</text>
+<text x="84.00" y="1212" font-size="20.4" textLength="301.38" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Legacy charts or a fictional demo.</text>
+<text x="84.00" y="1238" font-size="20.4" textLength="331.64" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Compare four daily and weekly rules.</text>
+<text x="84.00" y="1289" font-size="17.1" textLength="216.24" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">strategy_review.compare</text>
+</g>
+<g id="review-cache"><title>review.sqlite3 | A 15-minute handle selects evidence. Reuse reviews by model and evidence.</title>
+<rect x="556" y="1140" width="412" height="165" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<ellipse cx="590" cy="1161" rx="12" ry="4" fill="none" stroke="#86570E" stroke-width="2.2"/>
+<path d="M578 1161 L578 1180 C578 1186 602 1186 602 1180 L602 1161" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M578 1170 C578 1176 602 1176 602 1170" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="618.00" y="1179" font-size="25.2" textLength="163.98" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">review.sqlite3</text>
+<text x="576.00" y="1212" font-size="20.4" textLength="333.98" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">A 15-minute handle selects evidence.</text>
+<text x="576.00" y="1238" font-size="20.4" textLength="345.29" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Reuse reviews by model and evidence.</text>
+<text x="576.00" y="1289" font-size="17.1" textLength="366.66" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">/strategy-review   /   openai_review.py</text>
+</g>
+<g id="review-team"><title>Three review roles use restricted, local tools in sequence. Validated findings return to the browser.</title>
+<rect x="1048" y="1140" width="904" height="165" rx="13" fill="#F2EEFE" stroke="#B7A4E3" stroke-width="1.9"/>
+<ellipse cx="1082" cy="1158" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1082 1161 L1082 1169" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1071" cy="1177" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1071 1174 L1082 1169" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1093" cy="1177" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M1093 1174 L1082 1169" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="1082" cy="1169" rx="3" ry="3" fill="#643FB2" stroke="#643FB2" stroke-width="2.2"/>
+<text x="1110.00" y="1176" font-size="25.2" textLength="151.67" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="B">Review team</text>
+<text x="1291.00" y="1175" font-size="20" textLength="379.27" lengthAdjust="spacingAndGlyphs" fill="#574383" class="M">One argument-free evidence tool per role</text>
+<rect x="1827" y="1156" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1834.92" y="1175.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<rect x="1868" y="1156" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="1879.67" y="1175.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<rect x="1909" y="1156" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="1919.24" y="1175.2" font-size="16.5" textLength="12.51" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">O</text>
+<text x="1068.00" y="1218" font-size="21.5" textLength="132.34" lengthAdjust="spacingAndGlyphs" fill="#362956" class="B">Daily Analyst</text>
+<text x="1068.00" y="1245" font-size="17.6" textLength="135.47" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="C">read_daily_bar</text>
+<text x="1348.00" y="1218" font-size="21.5" textLength="155.70" lengthAdjust="spacingAndGlyphs" fill="#362956" class="B">Weekly Analyst</text>
+<text x="1348.00" y="1245" font-size="17.6" textLength="145.15" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="C">read_weekly_bar</text>
+<text x="1648.00" y="1218" font-size="21.5" textLength="183.75" lengthAdjust="spacingAndGlyphs" fill="#362956" class="B">Strategy Reviewer</text>
+<text x="1648.00" y="1245" font-size="17.6" textLength="241.91" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="C">inspect_strategy_decision</text>
+<path d="M1245 1222 L1302.7 1222.0" fill="none" stroke="#643FB2" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1299.0 1217.2 L1309 1222 L1299.0 1226.8 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1542 1222 L1599.7 1222.0" fill="none" stroke="#643FB2" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1596.0 1217.2 L1606 1222 L1596.0 1226.8 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1068 1260 L1932 1260" fill="none" stroke="#CBBCEB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1068.00" y="1288" font-size="19.4" textLength="822.97" lengthAdjust="spacingAndGlyphs" fill="#48346F" class="R">Each specialist checks its own bar. The reviewer compares both findings with the replay decision.</text>
+</g>
+<g id="responses"><title>OpenAI Responses | Selected dates, levels and decisions. Keep the ticker and ledgers local. Validate structured replies locally.</title>
+<rect x="2032" y="1140" width="412" height="165" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2058 1180 C2051 1180 2050 1168 2057 1167 C2057 1156 2074 1155 2075 1167 C2084 1167 2084 1180 2076 1180 L2058 1180" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2395" y="1158" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2405.24" y="1177.2" font-size="16.5" textLength="12.51" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">O</text>
+<text x="2094.00" y="1179" font-size="25.2" textLength="219.53" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">OpenAI Responses</text>
+<text x="2052.00" y="1212" font-size="20.4" textLength="322.34" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Selected dates, levels and decisions.</text>
+<text x="2052.00" y="1238" font-size="20.4" textLength="297.45" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Keep the ticker and ledgers local.</text>
+<text x="2052.00" y="1264" font-size="20.4" textLength="301.36" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Validate structured replies locally.</text>
+<text x="2052.00" y="1289" font-size="17.1" textLength="253.84" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">api.openai.com/v1/responses</text>
+</g>
+<g id="openai-tracing"><title>OpenAI tracing | Export review roles, tools, timing and generic failures when tracing is on.</title>
+<rect x="2524" y="1140" width="412" height="165" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2545 1172 L2551 1172 L2555 1160 L2561 1183 L2565 1172 L2572 1172" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2586.00" y="1179" font-size="25.2" textLength="179.77" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">OpenAI tracing</text>
+<text x="2544.00" y="1212" font-size="20.4" textLength="331.89" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Export review roles, tools, timing and</text>
+<text x="2544.00" y="1238" font-size="20.4" textLength="311.22" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">generic failures when tracing is on.</text>
+<text x="2544.00" y="1289" font-size="17.1" textLength="291.45" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">api.openai.com/v1/traces/ingest</text>
+</g>
+<g id="eval-review"><title>Review evaluation | Use fictional cases or dated CSV data. Paid comparisons bypass the cache.</title>
+<rect x="64" y="1354" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<rect x="84" y="1373" width="28" height="24" rx="3" fill="none" stroke="#122D40" stroke-width="2.2"/>
+<path d="M90 1380 L95 1385 L90 1390" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M99 1390 L106 1390" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="126.00" y="1393" font-size="25.2" textLength="216.02" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Review evaluation</text>
+<text x="84.00" y="1426" font-size="20.4" textLength="337.35" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Use fictional cases or dated CSV data.</text>
+<text x="84.00" y="1452" font-size="20.4" textLength="321.81" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Paid comparisons bypass the cache.</text>
+<text x="84.00" y="1483" font-size="17.1" textLength="244.44" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">evaluate_reviews.py --paid</text>
+</g>
+<g id="single-review"><title>Single Analyst | Read both bars and the replay decision. Compare validated replies in the CLI.</title>
+<rect x="556" y="1354" width="412" height="145" rx="13" fill="#F2EEFE" stroke="#B7A4E3" stroke-width="1.9"/>
+<ellipse cx="590" cy="1374" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M590 1377 L590 1385" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="579" cy="1393" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M579 1390 L590 1385" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="601" cy="1393" rx="3" ry="3" fill="none" stroke="#643FB2" stroke-width="2.2"/>
+<path d="M601 1390 L590 1385" fill="none" stroke="#643FB2" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="590" cy="1385" rx="3" ry="3" fill="#643FB2" stroke="#643FB2" stroke-width="2.2"/>
+<rect x="919" y="1372" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="930.67" y="1391.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<rect x="880" y="1372" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="890.24" y="1391.2" font-size="16.5" textLength="12.51" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">O</text>
+<text x="618.00" y="1393" font-size="25.2" textLength="168.02" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="B">Single Analyst</text>
+<text x="576.00" y="1426" font-size="20.4" textLength="355.88" lengthAdjust="spacingAndGlyphs" fill="#493971" class="R">Read both bars and the replay decision.</text>
+<text x="576.00" y="1452" font-size="20.4" textLength="328.90" lengthAdjust="spacingAndGlyphs" fill="#493971" class="R">Compare validated replies in the CLI.</text>
+<text x="576.00" y="1483" font-size="17.1" textLength="338.46" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="C">inspect_replay   /   evaluation only</text>
+</g>
+<g id="summary-request"><title>Setup summary | A decision digest selects server facts. Send only allowed setup descriptions.</title>
+<rect x="1048" y="1354" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M1070 1397 L1072 1389 L1089 1372 L1095 1378 L1078 1395 L1070 1397" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1085 1376 L1091 1382" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1084 1397 L1095 1397" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1411" y="1372" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1418.92" y="1391.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="1110.00" y="1393" font-size="25.2" textLength="185.04" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Setup summary</text>
+<text x="1068.00" y="1426" font-size="20.4" textLength="330.49" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">A decision digest selects server facts.</text>
+<text x="1068.00" y="1452" font-size="20.4" textLength="338.35" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Send only allowed setup descriptions.</text>
+<text x="1068.00" y="1483" font-size="17.1" textLength="357.26" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">/selector-summary   /   signal_list.js</text>
+</g>
+<g id="summary-cache"><title>Summary cache | Reuse short answers in memory. Filter wording or use local text.</title>
+<rect x="1540" y="1354" width="412" height="145" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<path d="M1560 1379 L1574 1372 L1588 1379 L1574 1386 L1560 1379" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1560 1385 L1574 1392 L1588 1385" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1560 1391 L1574 1398 L1588 1391" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1903" y="1372" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1910.92" y="1391.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="1602.00" y="1393" font-size="25.2" textLength="186.19" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">Summary cache</text>
+<text x="1560.00" y="1426" font-size="20.4" textLength="289.62" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Reuse short answers in memory.</text>
+<text x="1560.00" y="1452" font-size="20.4" textLength="276.59" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Filter wording or use local text.</text>
+<text x="1560.00" y="1483" font-size="17.1" textLength="347.86" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">selector_summary.py   /   128 entries</text>
+</g>
+<g id="summary-model"><title>OpenAI summary | One text response with no tools. Separate from the review team.</title>
+<rect x="2032" y="1354" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2058 1394 C2051 1394 2050 1382 2057 1381 C2057 1370 2074 1369 2075 1381 C2084 1381 2084 1394 2076 1394 L2058 1394" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2395" y="1372" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2405.24" y="1391.2" font-size="16.5" textLength="12.51" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">O</text>
+<text x="2094.00" y="1393" font-size="25.2" textLength="205.92" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">OpenAI summary</text>
+<text x="2052.00" y="1426" font-size="20.4" textLength="291.10" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">One text response with no tools.</text>
+<text x="2052.00" y="1452" font-size="20.4" textLength="281.25" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Separate from the review team.</text>
+<text x="2052.00" y="1483" font-size="17.1" textLength="253.84" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">api.openai.com/v1/responses</text>
+</g>
+<g id="langfuse"><title>Langfuse | Monitor, replay, capacity and reviews. Export metadata and opaque plan IDs.</title>
+<rect x="2524" y="1354" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2545 1386 L2551 1386 L2555 1374 L2561 1397 L2565 1386 L2572 1386" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2887" y="1372" width="33" height="26" rx="6" fill="#643FB2" stroke="none" stroke-width="1"/>
+<text x="2898.67" y="1391.2" font-size="16.5" textLength="9.67" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">T</text>
+<text x="2586.00" y="1393" font-size="25.2" textLength="106.92" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Langfuse</text>
+<text x="2544.00" y="1426" font-size="20.4" textLength="337.08" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Monitor, replay, capacity and reviews.</text>
+<text x="2544.00" y="1452" font-size="20.4" textLength="344.95" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">Export metadata and opaque plan IDs.</text>
+<text x="2544.00" y="1483" font-size="17.1" textLength="310.25" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">OTLP   /api/public/otel/v1/traces</text>
+</g>
+<path d="M479 1223 L546.07 1223.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 1217.72 L553 1223 L542.0 1228.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="498.22" y="1210" font-size="16.7" textLength="35.56" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">facts</text>
+<path d="M971 1223 L1038.07 1223.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 1217.72 L1045 1223 L1034.0 1228.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="991.22" y="1210" font-size="16.7" textLength="33.55" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">miss</text>
+<path d="M1961.93 1223.0 L2022.07 1223.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 1217.72 L2029 1223 L2018.0 1228.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1966.0 1228.28 L1955 1223 L1966.0 1217.72 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1973.23" y="1210" font-size="16.7" textLength="37.54" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">tools</text>
+<path d="M1810 1137 L1810 1097 L2730 1097 L2730.0 1130.07" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2735.28 1126.0 L2730 1137 L2724.72 1126.0 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2062.814453125" y="1083" width="394.37109375000006" height="28" rx="5" fill="#F4F7F9" stroke="none" stroke-width="1"/>
+<text x="2074.81" y="1103" font-size="18" textLength="370.37" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">Role metadata from the local review exporter</text>
+<path d="M479 1426 L546.07 1426.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 1420.72 L553 1426 L542.0 1431.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="496.08" y="1413" font-size="16.7" textLength="39.84" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">cases</text>
+<path d="M270 1351 L270 1328 L1014 1328 L1014 1275 L1038.07 1275.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 1269.72 L1045 1275 L1034.0 1280.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="505.4072265625" y="1314" width="281.18554687500006" height="28" rx="5" fill="#F4F7F9" stroke="none" stroke-width="1"/>
+<text x="517.41" y="1334" font-size="18" textLength="257.19" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">Same cases for the team review</text>
+<path d="M1463 1426 L1530.07 1426.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 1420.72 L1537 1426 L1526.0 1431.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1482.22" y="1413" font-size="16.7" textLength="35.56" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">facts</text>
+<path d="M1961.93 1426.0 L2022.07 1426.0" fill="none" stroke="#643FB2" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 1420.72 L2029 1426 L2018.0 1431.28 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1966.0 1431.28 L1955 1426 L1966.0 1420.72 Z" fill="#643FB2" stroke="#643FB2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1977.35" y="1413" font-size="16.7" textLength="29.31" lengthAdjust="spacingAndGlyphs" fill="#643FB2" class="M">text</text>
+<rect x="64" y="1525" width="48" height="36" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="76.21" y="1551" font-size="20.5" textLength="23.58" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">04</text>
+<text x="130.00" y="1556" font-size="32" textLength="476.08" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Historical research and learning</text>
+<path d="M631.08 1532 L631.08 1557" fill="none" stroke="#B4C8D2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="654.08" y="1553" font-size="21" textLength="952.64" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">Offline training   /   CLI or dashboard controls. Only the final test can promote a Backtesting default.</text>
+<text x="2487.95" y="1553" font-size="21.5" textLength="448.05" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">The paper selector continues to use DR1 rules.</text>
+<g id="learning-input"><title>Historical data | US listings and Yahoo price history, local CSV or SQLite daily_candles.</title>
+<rect x="64" y="1593" width="412" height="162" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M84 1618 L98 1611 L112 1618 L98 1625 L84 1618" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M84 1624 L98 1631 L112 1624" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M84 1630 L98 1637 L112 1630" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="427" y="1611" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="438.49" y="1630.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="126.00" y="1632" font-size="25.2" textLength="172.25" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Historical data</text>
+<text x="84.00" y="1665" font-size="20.4" textLength="315.95" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">US listings and Yahoo price history,</text>
+<text x="84.00" y="1691" font-size="20.4" textLength="300.17" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">local CSV or SQLite daily_candles.</text>
+<text x="84.00" y="1739" font-size="16.5" textLength="371.94" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">learning.py prepare   /   400-day warm-up</text>
+</g>
+<g id="learning-cache"><title>Prepared data | Cache listings and bars in prices-*.sqlite3. Compile versioned DR1 instructions.</title>
+<rect x="556" y="1593" width="412" height="162" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<ellipse cx="590" cy="1614" rx="12" ry="4" fill="none" stroke="#86570E" stroke-width="2.2"/>
+<path d="M578 1614 L578 1633 C578 1639 602 1639 602 1633 L602 1614" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M578 1623 C578 1629 602 1629 602 1623" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="618.00" y="1632" font-size="25.2" textLength="167.07" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">Prepared data</text>
+<text x="576.00" y="1665" font-size="20.4" textLength="371.14" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Cache listings and bars in prices-*.sqlite3.</text>
+<text x="576.00" y="1691" font-size="20.4" textLength="324.82" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Compile versioned DR1 instructions.</text>
+<text x="576.00" y="1739" font-size="17.1" textLength="357.26" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">rule_search.sqlite3 or signals.sqlite3</text>
+</g>
+<g id="trainer"><title>Offline trainer | Compare 40 fixed settings, then alternate REINFORCE and Bayesian optimization. Validate twice in the first 80% of dates.</title>
+<rect x="1048" y="1593" width="412" height="162" rx="13" fill="#102D43" stroke="#102D43" stroke-width="1.9"/>
+<path d="M1069 1624 L1081 1624 L1081 1614 L1093 1614" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1081 1624 L1081 1634 L1093 1634" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1089 1610 L1093 1614 L1089 1618" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1089 1630 L1093 1634 L1089 1638" fill="none" stroke="#79E7CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1411" y="1611" width="33" height="26" rx="6" fill="#DCF2FA" stroke="none" stroke-width="1"/>
+<text x="1418.92" y="1630.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">UI</text>
+<text x="1110.00" y="1632" font-size="25.2" textLength="168.05" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Offline trainer</text>
+<text x="1068.00" y="1665" font-size="20.4" textLength="370.49" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Compare 40 fixed settings, then alternate</text>
+<text x="1068.00" y="1691" font-size="20.4" textLength="350.23" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">REINFORCE and Bayesian optimization.</text>
+<text x="1068.00" y="1717" font-size="20.4" textLength="348.38" lengthAdjust="spacingAndGlyphs" fill="#DAE9F4" class="R">Validate twice in the first 80% of dates.</text>
+<text x="1068.00" y="1739" font-size="15.7" textLength="371.17" lengthAdjust="spacingAndGlyphs" fill="#99EAD8" class="C">learning_experiment.py + learning_replay.py</text>
+</g>
+<g id="experiments"><title>experiments.sqlite3 | runs, inputs and trials store frozen data, policies and optimizer checkpoints. Commit each completed cycle atomically.</title>
+<rect x="1540" y="1593" width="412" height="162" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<ellipse cx="1574" cy="1614" rx="12" ry="4" fill="none" stroke="#86570E" stroke-width="2.2"/>
+<path d="M1562 1614 L1562 1633 C1562 1639 1586 1639 1586 1633 L1586 1614" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1562 1623 C1562 1629 1586 1629 1586 1623" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1903" y="1611" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="1908.13" y="1630.2" font-size="16.5" textLength="22.74" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">DB</text>
+<text x="1602.00" y="1632" font-size="25.2" textLength="232.63" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">experiments.sqlite3</text>
+<text x="1560.00" y="1665" font-size="20.4" textLength="355.50" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">runs, inputs and trials store frozen data,</text>
+<text x="1560.00" y="1691" font-size="20.4" textLength="315.13" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">policies and optimizer checkpoints.</text>
+<text x="1560.00" y="1717" font-size="20.4" textLength="372.15" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Commit each completed cycle atomically.</text>
+<text x="1560.00" y="1739" font-size="17.1" textLength="338.46" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">.learning/   /   worker.sqlite3 lock</text>
+</g>
+<g id="evaluation"><title>Final evaluation | Open the reserved 20% once. Beat DR1 and the incumbent on net Sharpe while meeting trade, return and risk limits.</title>
+<rect x="2032" y="1593" width="412" height="162" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M2066 1610 L2078 1615 L2077 1627 L2075 1633 L2066 1638 L2057 1633 L2055 1627 L2054 1615 L2066 1610" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2060 1623 L2065 1628 L2072 1620" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2094.00" y="1632" font-size="25.2" textLength="187.62" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Final evaluation</text>
+<text x="2052.00" y="1665" font-size="20.4" textLength="352.73" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Open the reserved 20% once. Beat DR1</text>
+<text x="2052.00" y="1691" font-size="20.4" textLength="354.71" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">and the incumbent on net Sharpe while</text>
+<text x="2052.00" y="1717" font-size="20.4" textLength="325.75" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">meeting trade, return and risk limits.</text>
+<text x="2052.00" y="1739" font-size="17.1" textLength="310.25" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">learning.py test   /   freeze run</text>
+</g>
+<g id="backtesting"><title>Backtesting | Fresh histories for market, watchlists or one ticker. Replay each stock and one shared portfolio with the chosen policy.</title>
+<rect x="2524" y="1593" width="412" height="162" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M2546 1636 L2571 1636" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2550 1630 L2550 1622" fill="none" stroke="#122D40" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2558 1630 L2558 1613" fill="none" stroke="#122D40" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2566 1630 L2566 1618" fill="none" stroke="#122D40" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2887" y="1611" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="2897.70" y="1630.2" font-size="16.5" textLength="11.60" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">A</text>
+<rect x="2848" y="1611" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="2859.49" y="1630.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<rect x="2809" y="1611" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="2816.92" y="1630.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="2586.00" y="1632" font-size="25.2" textLength="138.24" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Backtesting</text>
+<text x="2544.00" y="1665" font-size="20.4" textLength="350.00" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Fresh histories for market, watchlists or</text>
+<text x="2544.00" y="1691" font-size="20.4" textLength="338.55" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">one ticker. Replay each stock and one</text>
+<text x="2544.00" y="1717" font-size="20.4" textLength="355.02" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">shared portfolio with the chosen policy.</text>
+<text x="2544.00" y="1739" font-size="17.1" textLength="338.46" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">/backtest   /   default or DR1 rules</text>
+</g>
+<g id="signal-eval"><title>Daily policy study | Daily histories or a saved screen sample. Train and validate a take-or-skip filter.</title>
+<rect x="64" y="1805" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<rect x="84" y="1824" width="28" height="24" rx="3" fill="none" stroke="#122D40" stroke-width="2.2"/>
+<path d="M90 1831 L95 1836 L90 1841" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M99 1841 L106 1841" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="427" y="1823" width="33" height="26" rx="6" fill="#175D9A" stroke="none" stroke-width="1"/>
+<text x="438.49" y="1842.2" font-size="16.5" textLength="10.01" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Y</text>
+<text x="126.00" y="1844" font-size="25.2" textLength="210.24" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Daily policy study</text>
+<text x="84.00" y="1877" font-size="20.4" textLength="360.92" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Daily histories or a saved screen sample.</text>
+<text x="84.00" y="1903" font-size="20.4" textLength="341.46" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Train and validate a take-or-skip filter.</text>
+<text x="84.00" y="1934" font-size="17.1" textLength="347.86" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">evaluate_signals.py   /   60-40 split</text>
+</g>
+<g id="policy-file"><title>dr1_policy.json | Export only after held-out validation. Optional input to daily replay only.</title>
+<rect x="556" y="1805" width="412" height="145" rx="13" fill="#FFF6E4" stroke="#DBBA7D" stroke-width="1.9"/>
+<path d="M593 1823 L580 1823 L580 1849 L601 1849 L601 1831 L593 1823 L593 1831 L601 1831" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M585 1837 L595 1837" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M585 1842 L595 1842" fill="none" stroke="#86570E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="919" y="1823" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="930.43" y="1842.2" font-size="16.5" textLength="10.14" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">P</text>
+<text x="618.00" y="1844" font-size="25.2" textLength="177.32" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="B">dr1_policy.json</text>
+<text x="576.00" y="1877" font-size="20.4" textLength="329.67" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Export only after held-out validation.</text>
+<text x="576.00" y="1903" font-size="20.4" textLength="311.61" lengthAdjust="spacingAndGlyphs" fill="#664A24" class="R">Optional input to daily replay only.</text>
+<text x="576.00" y="1934" font-size="17.1" textLength="347.86" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="C">DR1_SIGNAL_MODE=rl pauses new entries</text>
+</g>
+<g id="windows"><title>Windows startup | Verify backup and resume compatible runs. Launch dashboard and sync, never orders.</title>
+<rect x="1048" y="1805" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M1094 1832 C1091 1822 1077 1821 1072 1830 L1069 1835" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1069 1826 L1069 1835 L1078 1835" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1070 1840 C1074 1851 1087 1851 1093 1842 L1095 1837" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1086 1837 L1095 1837 L1095 1846" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1411" y="1823" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1418.92" y="1842.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="1110.00" y="1844" font-size="25.2" textLength="202.03" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Windows startup</text>
+<text x="1068.00" y="1877" font-size="19.5" textLength="372.04" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Verify backup and resume compatible runs.</text>
+<text x="1068.00" y="1903" font-size="20.1" textLength="371.95" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Launch dashboard and sync, never orders.</text>
+<text x="1068.00" y="1934" font-size="17.1" textLength="366.66" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">learning_startup.py   /   DPAPI profile</text>
+</g>
+<g id="sync"><title>Sync and restore | Mirror scores and verified checkpoints. Recover checked inputs if backed up.</title>
+<rect x="1540" y="1805" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M1586 1832 C1583 1822 1569 1821 1564 1830 L1561 1835" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1561 1826 L1561 1835 L1570 1835" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1562 1840 C1566 1851 1579 1851 1585 1842 L1587 1837" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1578 1837 L1587 1837 L1587 1846" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1903" y="1823" width="33" height="26" rx="6" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="1910.92" y="1842.2" font-size="16.5" textLength="17.16" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">UI</text>
+<text x="1602.00" y="1844" font-size="25.2" textLength="196.96" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Sync and restore</text>
+<text x="1560.00" y="1877" font-size="20.4" textLength="347.33" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Mirror scores and verified checkpoints.</text>
+<text x="1560.00" y="1903" font-size="20.4" textLength="333.09" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Recover checked inputs if backed up.</text>
+<text x="1560.00" y="1934" font-size="16.9" textLength="371.67" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">sync-status.json   /   sync-lock.sqlite3</text>
+</g>
+<g id="supabase"><title>Supabase | REST writes to dr1_training. SQL triggers populate reporting tables and views.</title>
+<rect x="2032" y="1805" width="412" height="145" rx="13" fill="#EDF5FF" stroke="#95BAE0" stroke-width="1.9"/>
+<path d="M2058 1845 C2051 1845 2050 1833 2057 1832 C2057 1821 2074 1820 2075 1832 C2084 1832 2084 1845 2076 1845 L2058 1845" fill="none" stroke="#175D9A" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2094.00" y="1844" font-size="25.2" textLength="112.46" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="B">Supabase</text>
+<text x="2052.00" y="1877" font-size="20.4" textLength="361.43" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">REST writes to dr1_training. SQL triggers</text>
+<text x="2052.00" y="1903" font-size="20.4" textLength="327.64" lengthAdjust="spacingAndGlyphs" fill="#284F74" class="R">populate reporting tables and views.</text>
+<text x="2052.00" y="1934" font-size="17.1" textLength="357.26" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="C">/rest/v1/dr1_training   /   PostgreSQL</text>
+</g>
+<g id="audit"><title>Read-only audit | Check cloud trial and fold scores against local experiments.</title>
+<rect x="2524" y="1805" width="412" height="145" rx="13" fill="#FFFFFF" stroke="#BCCDD6" stroke-width="1.9"/>
+<path d="M2544 1826 L2547 1829 L2552 1823" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 1826 L2571 1826" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2544 1836 L2547 1839 L2552 1833" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 1836 L2571 1836" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2544 1846 L2547 1849 L2552 1843" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2557 1846 L2571 1846" fill="none" stroke="#122D40" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="2887" y="1823" width="33" height="26" rx="6" fill="#86570E" stroke="none" stroke-width="1"/>
+<text x="2892.13" y="1842.2" font-size="16.5" textLength="22.74" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">DB</text>
+<text x="2586.00" y="1844" font-size="25.2" textLength="189.14" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="B">Read-only audit</text>
+<text x="2544.00" y="1877" font-size="20.4" textLength="292.16" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">Check cloud trial and fold scores</text>
+<text x="2544.00" y="1903" font-size="20.4" textLength="232.14" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="R">against local experiments.</text>
+<text x="2544.00" y="1934" font-size="17.1" textLength="206.84" lengthAdjust="spacingAndGlyphs" fill="#122D40" class="C">dr1_trials + dr1_folds</text>
+</g>
+<path d="M479 1674 L546.07 1674.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 1668.72 L553 1674 L542.0 1679.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="499.92" y="1661" font-size="16.7" textLength="32.16" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">bars</text>
+<path d="M971 1674 L1038.07 1674.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1034.0 1668.72 L1045 1674 L1034.0 1679.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="984.43" y="1661" font-size="16.7" textLength="47.15" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">inputs</text>
+<path d="M1469.93 1674.0 L1530.07 1674.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 1668.72 L1537 1674 L1526.0 1679.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1474.0 1679.28 L1463 1674 L1474.0 1668.72 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1477.69" y="1661" font-size="16.7" textLength="44.63" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">cycles</text>
+<path d="M1961.93 1674.0 L2022.07 1674.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 1668.72 L2029 1674 L2018.0 1679.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1966.0 1679.28 L1955 1674 L1966.0 1668.72 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1977.93" y="1661" font-size="16.7" textLength="28.14" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">test</text>
+<path d="M2447 1674 L2514.07 1674.0" fill="none" stroke="#087364" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2510.0 1668.72 L2521 1674 L2510.0 1679.28 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2458.23" y="1661" font-size="16.7" textLength="51.54" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">winner</text>
+<path d="M270 1758 L270.0 1795.07" fill="none" stroke="#597386" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M275.28 1791.0 L270 1802 L264.72 1791.0 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="286.00" y="1786" font-size="17.3" textLength="114.76" lengthAdjust="spacingAndGlyphs" fill="#435D70" class="M">separate study</text>
+<path d="M479 1877 L546.07 1877.0" fill="none" stroke="#86570E" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M542.0 1871.72 L553 1877 L542.0 1882.28 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="491.26" y="1864" font-size="16.7" textLength="49.49" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">export</text>
+<path d="M1254 1802 L1254.0 1764.93" fill="none" stroke="#087364" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1248.72 1769.0 L1254 1758 L1259.28 1769.0 Z" fill="#087364" stroke="#087364" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1271.00" y="1786" font-size="17.3" textLength="57.66" lengthAdjust="spacingAndGlyphs" fill="#087364" class="M">resume</text>
+<path d="M1746.0 1764.93 L1746.0 1795.07" fill="none" stroke="#86570E" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1751.28 1791.0 L1746 1802 L1740.72 1791.0 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1740.72 1769.0 L1746 1758 L1751.28 1769.0 Z" fill="#86570E" stroke="#86570E" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1764.00" y="1786" font-size="17.3" textLength="129.08" lengthAdjust="spacingAndGlyphs" fill="#86570E" class="M">backup / restore</text>
+<path d="M1463 1877 L1530.07 1877.0" fill="none" stroke="#597386" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1526.0 1871.72 L1537 1877 L1526.0 1882.28 Z" fill="#597386" stroke="#597386" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1482.92" y="1864" font-size="16.7" textLength="34.17" lengthAdjust="spacingAndGlyphs" fill="#597386" class="M">start</text>
+<path d="M1961.93 1877.0 L2022.07 1877.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2018.0 1871.72 L2029 1877 L2018.0 1882.28 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1966.0 1882.28 L1955 1877 L1966.0 1871.72 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1967.22" y="1864" font-size="16.7" textLength="49.56" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">HTTPS</text>
+<path d="M2447 1877 L2514.07 1877.0" fill="none" stroke="#175D9A" stroke-width="3.1" stroke-dasharray="8 7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2510.0 1871.72 L2521 1877 L2510.0 1882.28 Z" fill="#175D9A" stroke="#175D9A" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2460.36" y="1864" font-size="16.7" textLength="47.28" lengthAdjust="spacingAndGlyphs" fill="#175D9A" class="M">scores</text>
+<g id="ci"><title>Software delivery, separate from the runtime</title>
+<rect x="0" y="1990" width="3000" height="131" rx="0" fill="#102D43" stroke="none" stroke-width="1"/>
+<text x="64.00" y="2044" font-size="29.8" textLength="245.62" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Software delivery</text>
+<text x="65.00" y="2081" font-size="20.5" textLength="287.76" lengthAdjust="spacingAndGlyphs" fill="#A9C8D9" class="M">Isolated from broker execution</text>
+<rect x="491" y="2023" width="28" height="24" rx="3" fill="none" stroke="#81E4CB" stroke-width="2.2"/>
+<path d="M497 2030 L502 2035 L497 2040" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M506 2040 L513 2040" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="535.00" y="2044" font-size="24.5" textLength="175.52" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">GitHub Actions</text>
+<text x="490.00" y="2081" font-size="19.7" textLength="173.78" lengthAdjust="spacingAndGlyphs" fill="#CEE0E9" class="R">Push or pull request</text>
+<path d="M990 2022 L977 2022 L977 2048 L998 2048 L998 2030 L990 2022 L990 2030 L998 2030" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M982 2036 L992 2036" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M982 2041 L992 2041" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1017.00" y="2044" font-size="24.5" textLength="195.09" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Package and test</text>
+<text x="972.00" y="2081" font-size="19.7" textLength="232.13" lengthAdjust="spacingAndGlyphs" fill="#CEE0E9" class="R">Python 3.12 and JavaScript</text>
+<path d="M1469 2029 L1483 2022 L1497 2029 L1483 2036 L1469 2029" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1469 2035 L1483 2042 L1497 2035" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1469 2041 L1483 2048 L1497 2041" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1513.00" y="2044" font-size="24.5" textLength="188.85" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Docker and kind</text>
+<text x="1468.00" y="2081" font-size="19.7" textLength="260.06" lengthAdjust="spacingAndGlyphs" fill="#CEE0E9" class="R">Temporary Kubernetes cluster</text>
+<path d="M1970 2036 L1976 2036 L1980 2024 L1986 2047 L1990 2036 L1997 2036" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2013.00" y="2044" font-size="24.5" textLength="177.43" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">Recovery check</text>
+<text x="1968.00" y="2081" font-size="19.7" textLength="401.05" lengthAdjust="spacingAndGlyphs" fill="#CEE0E9" class="R">Check /review-demo around pod replacement</text>
+<path d="M2566 2022 L2553 2022 L2553 2048 L2574 2048 L2574 2030 L2566 2022 L2566 2030 L2574 2030" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2558 2036 L2568 2036" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2558 2041 L2568 2041" fill="none" stroke="#81E4CB" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="2593.00" y="2044" font-size="24.5" textLength="176.14" lengthAdjust="spacingAndGlyphs" fill="#FFFFFF" class="B">GitHub Release</text>
+<text x="2548.00" y="2081" font-size="19.7" textLength="296.69" lengthAdjust="spacingAndGlyphs" fill="#CEE0E9" class="R">Main push only · ZIP and SHA-256</text>
+<path d="M857 2040 L917.07 2040.0" fill="none" stroke="#81E4CB" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M913.0 2034.72 L924 2040 L913.0 2045.28 Z" fill="#81E4CB" stroke="#81E4CB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1350 2040 L1410.07 2040.0" fill="none" stroke="#81E4CB" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1406.0 2034.72 L1417 2040 L1406.0 2045.28 Z" fill="#81E4CB" stroke="#81E4CB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1850 2040 L1910.07 2040.0" fill="none" stroke="#81E4CB" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1906.0 2034.72 L1917 2040 L1906.0 2045.28 Z" fill="#81E4CB" stroke="#81E4CB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2417 2040 L2477.07 2040.0" fill="none" stroke="#81E4CB" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M2473.0 2034.72 L2484 2040 L2473.0 2045.28 Z" fill="#81E4CB" stroke="#81E4CB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+</svg>

@@ -1,5 +1,11 @@
 # Multi-Agent Stock Trading Platform
 
+The [system architecture overview](docs/architecture.md) traces a DR1 signal from market data through risk checks and Alpaca paper execution. It also explains how the dashboard, historical simulations, learning experiments and optional AI reviews share data.
+
+View the [architecture diagram](docs/architecture.svg) or [print the A4 PDF](output/pdf/dr1-architecture.pdf). In the [local explorer](docs/architecture-map.html), select a component to inspect its role and source files, or choose **Detailed map** to trace a workflow.
+
+**`python monitor.py` can submit and cancel paper orders by default.** Shadow mode blocks order changes but can still publish watchlists. See [runtime and permissions](docs/architecture.md#runtime-and-authority) before starting a monitor.
+
 ## Reinforcement learning
 
 Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting. Expand **Terminal commands** to copy the commands for preparation, training, progress checks and the final test. The search compares four DR1 entry rules, five profit targets and two risk budgets, then alternates reinforcement learning with Bayesian optimisation. Training continues after reaching the validation Sharpe milestone of 0.52.

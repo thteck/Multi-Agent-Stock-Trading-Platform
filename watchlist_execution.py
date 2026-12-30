@@ -54,6 +54,13 @@ def _sessions(keys, now, is_open):
     return {"daily": daily, "weekly": confirmation}, quoting
 
 
+def confirmation_sessions():
+    """Read only the paper clock and calendar used for DR1 confirmation dates."""
+    keys = alpaca.credentials()
+    now, is_open = _clock(keys)
+    return _sessions(keys, now, is_open)[0]
+
+
 def _active_account(account):
     return (account.get("status") == "ACTIVE" and account.get("currency") == "USD"
             and all(account.get(k) is False for k in ("trading_blocked", "account_blocked")))

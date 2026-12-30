@@ -17,6 +17,8 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.enterContext(patch("selector_monitor.report"))
         self.selection = SimpleNamespace(version=STRATEGY)
         self.enterContext(patch("selector_monitor.market_selection", return_value=self.selection))
+        self.sessions = self.enterContext(patch("selector_monitor.confirmation_sessions",
+                                                return_value={"daily": "1970-01-01", "weekly": "1970-01-01"}))
         self.enterContext(patch("selector_monitor.read_snapshot", return_value=None))
         self.write = self.enterContext(patch("selector_monitor.write_snapshot"))
         self.enterContext(patch("selector_monitor.langfuse_settings", return_value=None))
@@ -57,6 +59,7 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.cloud.side_effect = [{"weekly": ["PARR"]}, AlpacaError("offline"), {"daily": ["NEXT"]}]
         worker = self.monitor()
         worker.eligible = {"AAA", "PARR", "NEXT"}
+        worker.fundamentals = {s: (3e9, 100) for s in worker.eligible}
         worker.screen_ready = True
         worker.refresh_watchlist(100)
         self.assertEqual(worker.due(100, self.selection)[0], "PARR")
@@ -69,6 +72,120 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.assertFalse(worker.lists.active)
         self.select.assert_not_called()
         self.publish.assert_not_called()
+
+    def test_startup_reviews_cloud_before_screen_and_only_removes_verified_inactive_frame(self):
+        worker = SelectorMonitor("paper", False, None)
+        self.cloud.return_value = {"daily": ["FIZZ", "ZM"], "weekly": ["FIZZ"]}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        clear = ("clear", 100, None, [], None, False)
+        match = ("match", 100, raw, [], None, False)
+        missing = ("unavailable", None, None, [], None, False)
+
+        def inspect(row, selection):
+            self.assertTrue(row[3])  # Never use synthetic clears from an unscreened scan.
+            return {"daily": clear if row[0] == "FIZZ" else missing, "weekly": match}
+
+        with patch("selector_monitor.inspect_frames", side_effect=inspect) as read:
+            worker.refresh_watchlist(100)
+        self.assertEqual(read.call_count, 2)
+        self.publish.assert_called_once_with({"plans": []}, checked_symbols={"daily": {"FIZZ"}, "weekly": set()})
+        worker.check_execution(101, allow_entries=False)
+        saved = self.write.call_args.args[0]
+        self.assertEqual(saved["plans"], [])
+        self.assertEqual(saved["removed"], [])
+        preview, = saved["verified"]
+        self.assertEqual((preview["frame"], preview["symbol"], preview["state"]), ("weekly", "FIZZ", "verifying"))
+        self.assertFalse(worker.checked)
+        self.select.assert_not_called()
+
+    def test_before_screen_failure_and_stale_or_incomplete_prices_cannot_remove_members(self):
+        self.cloud.return_value = {"daily": ["FIZZ"], "weekly": ["FIZZ"]}
+        self.sessions.side_effect = [AlpacaError("no calendar"), {"daily": "1970-01-02", "weekly": "1970-01-01"}]
+        worker = self.monitor()
+        with patch("selector_monitor.inspect_frames", return_value={
+                "daily": ("clear", 100, None, [], None, False),
+                "weekly": ("insufficient", 100, None, [], None, False)}) as read:
+            worker.refresh_watchlist(100)
+            read.assert_not_called()
+            worker.refresh_watchlist(160)
+            read.assert_called_once()
+        self.publish.assert_not_called()
+        self.assertFalse(worker.verified)
+        self.assertFalse(worker.lists.removed)
+
+    def test_pre_screen_sync_failure_rechecks_before_retry_and_respects_disabled_sync(self):
+        worker = self.monitor()
+        self.cloud.return_value = {"daily": ["FIZZ"]}
+        self.publish.side_effect = [AlpacaError("offline"), None]
+        with patch("selector_monitor.inspect_frames", return_value={
+                "daily": ("clear", 100, None, [], None, False)}) as read:
+            worker.refresh_watchlist(100)
+            self.assertIn("watchlist_sync", worker.failures)
+            worker.refresh_watchlist(160)
+            self.assertNotIn("watchlist_sync", worker.failures)
+            with patch("selector_monitor.SYNC_DISABLED") as disabled:
+                disabled.is_file.return_value = True
+                worker.refresh_watchlist(220)
+            self.assertEqual(read.call_count, 3)
+        self.assertEqual(self.publish.call_count, 2)
+        self.select.assert_not_called()
+
+    def test_screen_recovery_rescans_members_and_removes_known_screen_failures(self):
+        worker = self.monitor()
+        worker.members = {"FIZZ", "ZM"}
+        worker.watchlist_ready = True
+        worker.observe("FIZZ", {"daily": ("clear", 100, None, [], None, False)}, self.selection, 100)
+        with (patch("watchlist_monitor.universe", return_value=worker.members),
+              patch("watchlist_monitor.stock_fundamentals", return_value={"FIZZ": (3e9, 30), "ZM": (1, 10)})):
+            worker.refresh_screen(110)
+        self.assertIn("FIZZ", worker.due(111, self.selection))
+        worker.check_execution(112)
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.kwargs["checked_symbols"], {"daily": {"ZM"}, "weekly": {"ZM"}})
+
+    def test_routine_screen_keeps_current_checks_for_account_reconciliation(self):
+        worker = SelectorMonitor("paper", False, None)
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"FIZZ"}
+        worker.checked = {"FIZZ": (100, STRATEGY)}
+        with (patch("watchlist_monitor.universe", return_value={"FIZZ"}),
+              patch("watchlist_monitor.stock_fundamentals", return_value={"FIZZ": (3e9, 30)})):
+            worker.refresh_screen(110)
+        self.assertEqual(worker.due(111, self.selection), [])
+        worker.check_execution(112)
+        self.select.assert_called_once_with([], shadow=False, allow_entries=True, cancel_retired=())
+
+    def test_pending_review_rotates_failed_names_and_skips_previously_retired_matches(self):
+        worker = self.monitor()
+        self.cloud.return_value = {"daily": ["A", "B", "C", "D", "E"]}
+        worker.lists.removed["daily", "E", 100] = {"removed_at": 101}
+
+        def inspect(row, selection):
+            if row[0] == "E":
+                return {"daily": ("match", 100, None, [], None, False)}
+            return {"daily": ("unavailable", None, None, [], None, False)}
+
+        with patch("selector_monitor.inspect_frames", side_effect=inspect) as read:
+            worker.refresh_watchlist(100)
+            self.assertEqual(read.call_count, 4)
+            self.publish.assert_not_called()
+            worker.refresh_watchlist(160)
+        self.publish.assert_called_once_with({"plans": []}, checked_symbols={"daily": {"E"}, "weekly": set()})
+        self.assertFalse(worker.verified)
+
+    def test_outdated_screened_frame_cannot_add_or_clear_a_membership(self):
+        worker = self.monitor()
+        worker.screen_ready = worker.watchlist_ready = True
+        worker.eligible = {"FIZZ"}
+        self.sessions.return_value = {"daily": "1970-01-02", "weekly": "1970-01-01"}
+        raw = json.dumps(dict(strategy=STRATEGY, entry="100", target="110", stop="95"))
+        for state in ("match", "clear"):
+            worker.observe("FIZZ", {"daily": (state, 100, raw, [], None, False)}, self.selection, 100)
+        worker.check_execution(101)
+        self.assertFalse(worker.lists.active)
+        self.assertFalse(worker.lists.removed)
+        self.publish.assert_not_called()
+        self.select.assert_not_called()
 
     def test_account_check_failure_does_not_block_retry_of_an_analyst_confirmation(self):
         worker = self.monitor()

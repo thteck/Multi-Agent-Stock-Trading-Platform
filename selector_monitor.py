@@ -5,16 +5,52 @@ import time
 from alpaca import AlpacaError
 from alpaca_watchlist import load_watchlist, publish_selector_watchlists, read_selector_watchlists
 from langfuse_trace import call_tool, observe, with_context, workflow
-from market_scan import inspect_frames, SCAN_WORKERS
+from market_scan import inspect_frames, SCAN_INTERVAL, SCAN_WORKERS
 from review_config import langfuse_settings
-from selector_store import PATH, Watchlists, read_snapshot, write_snapshot
-from signal_selection import market_selection
-from watchlist_execution import PaperExecutor
+from selector_store import PATH, Watchlists, key, read_snapshot, write_snapshot
+from signal_selection import market_selection, session_date
+from watchlist_execution import PaperExecutor, confirmation_sessions
 from watchlist_monitor import WatchlistMonitor, monitor_lock, report
-from weekly import STRATEGY
+from weekly import DAY, STRATEGY
 
 
 SYNC_DISABLED = PATH.with_name("publish-watchlists.disabled")
+
+
+def _current_result(frame, result, sessions):
+    """An outdated 'clear' is no more conclusive than a failed price read."""
+    if result[0] in ("match", "clear", "below_price"):
+        if not result[1] or session_date(result[1]).isoformat() != sessions.get(frame):
+            return "unavailable", None, None, [], None, False
+    return result
+
+
+def review_memberships(members, selection, sessions, removed):
+    """Check existing (frame, symbol) pairs without admitting any order candidates."""
+    verified = Watchlists(None)
+    inactive = {"daily": set(), "weekly": set()}
+    if selection.version != STRATEGY or not sessions:
+        return verified.active, inactive
+    # Run the actual pattern rules here. Passing eligible=False to the normal
+    # scanner would produce a synthetic clear before fundamentals are available.
+    def inspect(symbol):
+        return inspect_frames((symbol, None, None, True), selection)
+
+    symbols = sorted({symbol for _, symbol in members})
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        for symbol, frames in zip(symbols, pool.map(with_context(inspect), symbols), strict=True):
+            for frame, row in frames.items():
+                if (frame, symbol) not in members:
+                    continue
+                result = _current_result(frame, row, sessions)
+                state, bar = result[:2]
+                if state in ("clear", "below_price") or (state == "match" and (frame, symbol, bar) in removed):
+                    inactive[frame].add(symbol)
+                elif state == "match":
+                    verified.observe(symbol, frame, result, time.time())
+                    verified.active[frame, symbol].update(
+                        state="verifying", detail="Confirmed on the latest candle. Waiting for market screening.")
+    return verified.active, inactive
 
 
 class SelectorMonitor(WatchlistMonitor):
@@ -30,8 +66,51 @@ class SelectorMonitor(WatchlistMonitor):
         self.recorded_removals = set(self.lists.removed)
         self.unavailable = set()
         self.cloud_members = set()
+        self.verified = {}
+        self.reviewed_at = {}
+        self.sessions = {}
+        self.next_calendar = 0
         self.checked_for_sync = {"daily": set(), "weekly": set()}
         self.screened_out_for_sync = set()
+
+    def _sessions(self, now):
+        if now >= self.next_calendar:
+            try:
+                self.sessions = confirmation_sessions()
+            except (AlpacaError, ValueError, TypeError, KeyError, AttributeError):
+                self.sessions = {}
+                report("calendar_unavailable")
+            # The daily and weekly releases change only at UTC midnight.
+            complete = self.sessions.get("daily") and self.sessions.get("weekly")
+            self.next_calendar = min(now + (SCAN_INTERVAL if complete else 60), (now // DAY + 1) * DAY)
+        return self.sessions
+
+    def _review_memberships(self, lists, now):
+        # Screened names already have a scheduled analyst check. Verify every
+        # other published name even during a slow or failed market-wide screen.
+        members = {(frame, symbol) for frame, symbols in lists.items() for symbol in symbols}
+        self.verified = {pair: p for pair, p in self.verified.items()
+                         if pair in members and key(p) not in self.lists.removed
+                         and 0 <= now - p["checked"] < SCAN_INTERVAL and p["checked"] // DAY == now // DAY}
+        due = {pair for pair in members - self.verified.keys()
+               if not self.screen_ready or pair[1] not in self.fundamentals}
+        if not due:
+            return
+        selection = market_selection()
+        if selection.version != STRATEGY:
+            return
+        # Limit blocking history reads to one batch. Rotate failed reads behind
+        # unchecked names so a single bad feed cannot monopolize the worker.
+        self.reviewed_at = {s: stamp for s, stamp in self.reviewed_at.items() if s in self.cloud_members}
+        symbols = sorted({s for _, s in due}, key=lambda s: (self.reviewed_at.get(s, 0), s))[:SCAN_WORKERS]
+        due = {pair for pair in due if pair[1] in symbols}
+        verified, inactive = review_memberships(due, selection, self._sessions(now), self.lists.removed)
+        self.reviewed_at.update(dict.fromkeys(symbols, now))
+        self.verified.update(verified)
+        if any(inactive.values()):
+            # Only these individual confirmed clears are in scope. No orders,
+            # local retirement records or memberships on the other frame change.
+            self.publish_completed_scan({"plans": []}, inactive)
 
     def refresh_watchlist(self, now):
         if not self.watchlist_only:
@@ -40,6 +119,9 @@ class SelectorMonitor(WatchlistMonitor):
                 try:
                     lists = read_selector_watchlists()
                     self.cloud_members = set().union(*lists.values())
+                    if self.screen_ready:
+                        self.screened_out_for_sync.update((self.cloud_members & self.fundamentals.keys()) - self.eligible)
+                    self._review_memberships(lists, now)
                 except AlpacaError as exc:
                     report("watchlist_read_failed", detail=str(exc))
             # Prioritize tickers confirmed elsewhere. They still need a local scan
@@ -61,22 +143,34 @@ class SelectorMonitor(WatchlistMonitor):
 
     def refresh_screen(self, now):
         if now >= self.next_screen:
+            previously_eligible = self.eligible if self.screen_ready else set()
+            self.screen_ready = False
             with workflow("DR1 market screen", config=langfuse_settings(), scope="dr1.scan", background=True):
                 super().refresh_screen(now)
             if self.screen_ready:
+                # Recheck names previously scanned without eligibility. Preserve
+                # genuine checks across routine daily fundamentals refreshes.
+                for symbol in self.eligible - previously_eligible:
+                    self.checked.pop(symbol, None)
                 self.screened_out_for_sync = self.fundamentals.keys() - self.eligible
+                self.verified = {k: p for k, p in self.verified.items() if k[1] not in self.screened_out_for_sync}
                 for checked in self.checked_for_sync.values():
                     checked.intersection_update(self.eligible)
 
     def observe(self, symbol, frames, selection, now):
         confirmations = []
         self.checked[symbol] = (now, selection.version)
+        eligible = self.screen_ready and symbol in self.eligible and selection.version == STRATEGY
+        if eligible:
+            sessions = self._sessions(now)
+            frames = {frame: _current_result(frame, result, sessions) for frame, result in frames.items()}
         if any(row[0] == "unavailable" for row in frames.values()):
             self.unavailable.add(symbol)
         else:
             self.unavailable.discard(symbol)
-        if self.screen_ready and symbol in self.eligible and selection.version == STRATEGY:
+        if eligible:
             for frame, result in frames.items():
+                self.verified.pop((frame, symbol), None)
                 with observe(frame.title() + " Analyst", "agent"):
                     previous = self.lists.active.get((frame, symbol))
                     last_checked_bar = previous["bar"] if previous and previous["checked"] else None
@@ -105,8 +199,7 @@ class SelectorMonitor(WatchlistMonitor):
         if delivery:
             snapshot.update(delivery)
             write_snapshot(snapshot)
-        if (ready_to_sync and (any(self.checked_for_sync.values())
-                or (not self.eligible and self.screened_out_for_sync))):
+        if ready_to_sync and (any(self.checked_for_sync.values()) or self.screened_out_for_sync):
             scope = {frame: checked | self.screened_out_for_sync for frame, checked in self.checked_for_sync.items()}
             self.publish_completed_scan(snapshot, scope)
         report("selector", mode=self.mode, plans=len(snapshot["plans"]), detail=snapshot["status"],
@@ -184,10 +277,12 @@ class SelectorMonitor(WatchlistMonitor):
                 for plan in self.lists.active.values():
                     plan.update(state="deferred", detail=status, price=None, gap_pct=None, risk=None)
         snapshot = self.lists.snapshot(self.mode, status, time.time())
+        if self.verified:
+            snapshot["verified"] = [p for p in self.verified.values() if key(p) not in self.lists.removed]
         if capacity is not None:
             snapshot["capacity"] = capacity
-        for key in self.lists.removed.keys() - self.recorded_removals:
-            removed = self.lists.removed[key]
+        for retired_key in self.lists.removed.keys() - self.recorded_removals:
+            removed = self.lists.removed[retired_key]
             # A fresh selector quote can retire a plan between analyst scans.
             self.checked_for_sync[removed["frame"]].add(removed["symbol"])
             with observe(removed["frame"].title() + " · removed", "event",

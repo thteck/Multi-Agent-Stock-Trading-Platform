@@ -8,7 +8,7 @@ from alpaca import AlpacaError
 from dashboard import FIXTURE, scanner_page
 from dr1 import STRATEGY as DAILY
 from weekly import STRATEGY
-from market_scan import evaluate
+from market_scan import SCAN_INTERVAL, evaluate
 from risk_agent import RiskAgent
 from signal_chart import signal_detail
 import watchlist_dashboard
@@ -73,7 +73,7 @@ class SignalDashboardTests(unittest.TestCase):
 
     def plans(self):
         self.cloud.return_value = {"daily": ["BKNG", "AAPL"], "weekly": ["BKNG"]}
-        weekly = dict(symbol="BKNG", frame="weekly", bar=self.stamp, evidence=self.evidence,
+        weekly = dict(symbol="BKNG", frame="weekly", bar=self.stamp, checked=time.time(), evidence=self.evidence,
                       entry="103.33", stop="100.00", target="109.99", price="104", gap_pct=0.648,
                       state="selected", detail="Closest eligible entry.", plan_id="f" * 16)
         daily = dict(weekly, frame="daily", evidence=dict(self.evidence, strategy=DAILY),
@@ -209,24 +209,76 @@ class SignalDashboardTests(unittest.TestCase):
         self.assertIn("This order used the earlier sizing rules", page)
         self.assertIn("−$319.68", page)
 
-    def test_startup_reads_alpaca_with_missing_empty_or_outdated_local_plans(self):
+    def test_cloud_only_names_are_diagnostic_until_locally_confirmed(self):
         stale = self.plans()
         self.cloud.return_value = {"daily": [], "weekly": ["PARR"]}
         for snapshot in (None, dict(stale, plans=[]), stale):
             self.snapshot.return_value = snapshot
             with self.subTest(local_plans=snapshot and len(snapshot["plans"])):
                 page = scanner_page()
-                self.assertIn('data-symbol="PARR"', page)
-                self.assertIn('Weekly <span>1</span>', page)
+                self.assertNotIn('data-symbol="PARR"', page)
+                self.assertIn('Weekly <span>0</span>', page)
                 self.assertNotIn('data-symbol="BKNG"', page)
-                self.assertEqual(page.count('data-selector-summary="'), 1)
-                self.assertIn("PARR · Setup summary", page)
-                self.assertIn("weekly DR1 watchlist tracks a sweep below support", page)
-                self.assertIn("confirming candle is unavailable locally", page)
+                self.assertNotIn('data-selector-summary=', page)
+                self.assertIn("Awaiting local verification", page)
         self.assertEqual(self.cloud.call_count, 3)
         summary = scanner_page(frame="cloud")
-        self.assertIn('<h2>DR1 Weekly</h2><ul><li><a href="/?frame=weekly&amp;signal=PARR">PARR</a>', summary)
+        self.assertIn('PARR · No verified local setup', summary)
+        self.assertNotIn('signal=PARR', summary)
+        self.assertEqual(watchlist_dashboard.watchlist_symbols("all"), (["PARR"], ""))
         self.load_watchlist.assert_not_called()
+
+    def test_each_frame_needs_its_own_confirmation_and_only_active_cloud_rows_link_to_charts(self):
+        snapshot = self.plans()
+        snapshot["plans"][1]["checked"] = 0
+        page = scanner_page("BKNG")
+        self.assertIn('All <span>2</span>', page)
+        self.assertIn('Daily <span>2</span>', page)
+        self.assertIn('Weekly <span>0</span>', page)
+        self.assertIn("Daily · Deferred", page)
+        self.assertIn("Daily candlesticks", page)
+        self.assertNotIn("Show weekly chart", page)
+        self.assertIn("Awaiting local verification", scanner_page("BKNG", "weekly"))
+        cloud = scanner_page(frame="cloud")
+        self.assertIn('href="/?frame=daily&amp;signal=BKNG"', cloud)
+        self.assertNotIn('href="/?frame=weekly&amp;signal=BKNG"', cloud)
+
+    def test_stale_mismatched_removed_or_incomplete_setups_are_not_active(self):
+        snapshot = self.plans()
+        plan = snapshot["plans"][1]
+        evidence = plan["evidence"]
+        for change in (dict(checked=0), dict(checked=time.time() - SCAN_INTERVAL - 181),
+                       dict(checked=time.time() + 60), dict(state="removed"), dict(bar=self.stamp + 1),
+                       dict(evidence=None), dict(evidence=dict(evidence, strategy=DAILY)),
+                       dict(evidence=dict(evidence, symbol="AAPL")), dict(evidence=dict(evidence, candles=[])),
+                       dict(evidence=dict(evidence, events=[dict(evidence["events"][0], blocked="overlap")])),
+                       dict(entry="1.00")):
+            with self.subTest(changed=list(change)):
+                snapshot["plans"] = [dict(plan, **change)]
+                self.assertNotIn('data-symbol="BKNG"', scanner_page(frame="weekly"))
+        snapshot["plans"] = [dict(plan, checked=time.time() - SCAN_INTERVAL - 60)]
+        self.assertIn("Weekly candlesticks", scanner_page(frame="weekly"))
+        snapshot["removed"].append(dict(plan, removed_at=time.time()))
+        self.assertNotIn('data-symbol="BKNG"', scanner_page(frame="weekly"))
+
+    def test_verified_candles_show_without_risk_until_a_screened_plan_takes_priority(self):
+        snapshot = self.plans()
+        plan = snapshot["plans"][1]
+        snapshot["plans"] = []
+        snapshot["verified"] = [dict(plan, state="verifying", detail="Waiting for market screening.")]
+        page = scanner_page("BKNG")
+        self.assertIn("Weekly candlesticks", page)
+        self.assertIn("Weekly · Awaiting screening", page)
+        self.assertNotIn("Risk Agent", page)
+        self.cloud.side_effect = AlpacaError("offline")
+        offline = scanner_page("BKNG")
+        self.assertIn("Showing local scan results.", offline)
+        self.assertIn("Weekly candlesticks", offline)
+        self.assertEqual(watchlist_dashboard.watchlist_symbols("weekly")[0], [])
+        snapshot["plans"] = [plan]
+        page = scanner_page("BKNG")
+        self.assertIn("Weekly · Would select", page)
+        self.assertIn("Risk Agent", page)
 
     def test_refresh_replaces_cloud_membership_and_invalidates_the_ticker_list(self):
         self.plans()
@@ -236,7 +288,8 @@ class SignalDashboardTests(unittest.TestCase):
         second = scanner_page("BKNG", "weekly")
         self.assertIn("Weekly candlesticks", first)
         self.assertNotIn('data-symbol="BKNG"', second)
-        self.assertIn("Showing PARR.", second)
+        self.assertNotIn('data-symbol="PARR"', second)
+        self.assertIn("Awaiting local verification", second)
         revision = lambda page: page.split('id="setup" data-snapshot="')[1].split('"')[0]
         self.assertNotEqual(revision(first), revision(second))
 
@@ -251,11 +304,12 @@ class SignalDashboardTests(unittest.TestCase):
             self.assertNotIn("No tickers in this watchlist", unavailable)
 
     def test_local_fallback_is_labelled_and_only_used_when_the_broker_read_fails(self):
-        self.plans()
+        self.plans()["plans"][2]["checked"] = 0
         self.cloud.side_effect = [AlpacaError("offline"), {"daily": [], "weekly": []}]
         offline = scanner_page()
         self.assertIn("Cloud watchlists unavailable. offline Showing local scan results.", offline)
         self.assertIn('data-symbol="BKNG"', offline)
+        self.assertNotIn('data-symbol="AAPL"', offline)
         empty = scanner_page()
         self.assertNotIn('data-symbol="BKNG"', empty)
         self.assertIn("No active plans in this watchlist", empty)

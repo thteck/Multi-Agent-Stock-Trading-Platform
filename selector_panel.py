@@ -9,11 +9,17 @@ import time
 from urllib.parse import urlencode
 
 from alpaca_dashboard import slot_counts
-from dr1 import REWARD_R, profit_target
+from dr1 import REWARD_R, STRATEGY as DAILY_STRATEGY, profit_target
 from journal_view import share_count
+from market_scan import SCAN_INTERVAL
+from monitor import valid_symbol
 from risk_agent import FIXED_RISK, RISK_FRACTION, STARTING_CASH, fixed_risk_quantity
 from selector_summary import fallback, setup_description
 from signal_chart import session_date, signal_detail
+from weekly import STRATEGY as WEEKLY_STRATEGY
+
+
+SNAPSHOT_GRACE = 180
 
 
 def _url(frame, symbol=None):
@@ -47,7 +53,7 @@ def _capacity_text(capacity):
 def snapshot_note(snapshot):
     updated = snapshot["updated"]
     stamp = datetime.fromtimestamp(updated, timezone.utc).strftime("%d %b %Y %H:%M:%S UTC")
-    warning = ("" if 0 <= time.time() - updated <= 180 else
+    warning = ("" if 0 <= time.time() - updated <= SNAPSHOT_GRACE else
                '<strong class="negative">Stale snapshot · Check the selector before relying on these decisions.</strong> ')
     mode = ('<strong>Paper mode</strong> · Only the trade selector can submit daily or weekly plans to Alpaca paper.'
             if snapshot["mode"] == "paper" else
@@ -59,6 +65,8 @@ def snapshot_note(snapshot):
 
 
 def _state(plan):
+    if plan["state"] == "verifying":
+        return "Awaiting screening"
     return "Would select" if plan["state"] == "selected" else escape(plan["state"].capitalize())
 
 
@@ -68,8 +76,12 @@ def _amount(value):
 
 def _priority(plan):
     gap = plan.get("gap_pct")
-    return (plan["state"] not in ("selected", "submitted"),
-            Decimal(str(gap)) if gap is not None else Decimal("Infinity"),
+    try:
+        gap = Decimal(str(gap)) if gap is not None else Decimal("Infinity")
+    except ArithmeticError:
+        gap = Decimal("Infinity")
+    return (plan["state"] == "verifying", plan["state"] not in ("selected", "submitted"),
+            gap if gap.is_finite() else Decimal("Infinity"),
             plan["bar"], plan["symbol"], plan["frame"])
 
 
@@ -159,35 +171,53 @@ def _history(snapshot, frame):
             f'<ul class="selector-removals">{"".join(items)}</ul></details></section>' if items else '')
 
 
+def _confirmed(plan, now, *, screened):
+    """A current analyst confirmation can remain active while an order is deferred."""
+    try:
+        frame, bar, symbol = plan["frame"], plan["bar"], plan["symbol"]
+        strategy = {"daily": DAILY_STRATEGY, "weekly": WEEKLY_STRATEGY}[frame]
+        evidence = plan["evidence"]
+        candles = evidence["candles"]
+        states = ("selected", "submitted", "deferred", "skipped") if screened else ("verifying",)
+        return (valid_symbol(symbol) and plan["state"] in states
+                and 0 < bar <= plan["checked"] <= now and now - plan["checked"] <= SCAN_INTERVAL + SNAPSHOT_GRACE
+                and plan.get("strategy", strategy) == evidence["strategy"] == strategy
+                and evidence.get("symbol", symbol) == symbol
+                and evidence["time"] == bar == candles[-1][0]
+                and any(c[0] == evidence["lp_time"] for c in candles)
+                and all(plan[k] == evidence[k] for k in ("entry", "stop", "target"))
+                and any(e["kind"] == "setup" and e["signal_time"] == bar and not e.get("blocked")
+                        for e in evidence["events"]))
+    except (KeyError, TypeError, IndexError):
+        return False
+
+
 def watchlist_views(snapshot, memberships):
-    # Alpaca supplies membership. A local scan supplies optional evidence for
-    # the same symbol and timeframe, even when only one machine has scanned it.
-    frames = {name: dict.fromkeys(sorted(memberships.get(name, ()))) for name in ("daily", "weekly")}
-    all_symbols = dict.fromkeys(sorted(frames["daily"].keys() | frames["weekly"].keys()))
-    for plan in sorted(snapshot["plans"] if snapshot else [], key=_priority):
-        symbol = plan["symbol"]
-        members = frames[plan["frame"]]
-        if symbol in members:
-            members[symbol] = plan
-            if all_symbols[symbol] is None:
-                all_symbols[symbol] = plan
+    """Keep only shared members with a verified local setup on the same timeframe."""
+    frames = {"daily": {}, "weekly": {}}
+    all_symbols = {}
+    if snapshot:
+        now = time.time()
+        retired = {(p["frame"], p["symbol"], p["bar"]) for p in snapshot.get("removed", [])}
+        for source in ("plans", "verified"):
+            for plan in snapshot.get(source, []):
+                if not _confirmed(plan, now, screened=source == "plans"):
+                    continue
+                frame, symbol = plan["frame"], plan["symbol"]
+                if symbol not in memberships.get(frame, ()) or (frame, symbol, plan["bar"]) in retired:
+                    continue
+                if symbol in frames[frame]:
+                    continue
+                frames[frame][symbol] = plan
+                if symbol not in all_symbols or _priority(plan) < _priority(all_symbols[symbol]):
+                    all_symbols[symbol] = plan
     return {"all": all_symbols, **frames}
-
-
-def member_setup(lists, frame, symbol):
-    plan = lists[frame][symbol]
-    if plan is not None:
-        return plan
-    if frame == "all":
-        frame = " and ".join(name for name in ("daily", "weekly") if symbol in lists[name])
-    return dict(symbol=symbol, frame=frame)
 
 
 def selector_page(snapshot, selected, frame, memberships, warning=""):
     lists = watchlist_views(snapshot, memberships)
     visible = lists[frame]
-    ranked = sorted((plan for plan in visible.values() if plan), key=_priority)
-    symbols = [plan["symbol"] for plan in ranked] + [s for s, plan in visible.items() if plan is None]
+    symbols = sorted(visible, key=lambda symbol: _priority(visible[symbol]))
     requested = selected
     if selected not in visible:
         selected = symbols[0] if symbols else None
@@ -203,7 +233,7 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
         if frame == "all":
             timeframes = [name for name in ("daily", "weekly") if symbol in lists[name]]
             label = "Both" if len(timeframes) == 2 else timeframes[0].title()
-        status = f" · {_state(plan)}" if plan else ""
+        status = f" · {_state(plan)}"
         active = ' aria-current="true"' if selected == symbol else ''
         rows.append(f'<a class="signal-row" data-symbol="{escape(symbol)}" '
                     f'href="{_url(frame, symbol)}"{active}><strong>{escape(symbol)}</strong>'
@@ -212,22 +242,20 @@ def selector_page(snapshot, selected, frame, memberships, warning=""):
               '<p>New setups can appear after a daily or weekly candle closes.</p></section>')
     if not memberships or (frame != "all" and frame not in memberships):
         detail = '<section><h2>Awaiting first sync to Alpaca</h2></section>'
+    elif not visible and (any(memberships.values()) if frame == "all" else memberships[frame]):
+        detail = ('<section><h2>Awaiting local verification</h2>'
+                  '<p>Only setups confirmed by the latest local scan appear here. '
+                  'This page checks for updates every minute.</p></section>')
     if selected:
         plan = visible[selected]
-        setup = member_setup(lists, frame, selected)
-        heading = "Setup summary"
-        if plan:
-            local = [lists[name][selected] for name in ("daily", "weekly") if lists[name].get(selected)]
-            detail = _detail(plan, local)
-        else:
-            heading = f"{escape(selected)} · {heading}"
-            detail = ""
-        detail += (f'<div class="selector-stack"><section class="selector-panel"><h2>{heading}</h2>'
-                   f'<p data-selector-summary="{decision_key(setup)}" aria-live="polite">'
-                   f'{escape(fallback(setup))}</p></section>'
-                   f'{_risk_panel(plan, show_capacity=not snapshot.get("capacity")) if plan else ""}</div>')
+        local = [lists[name][selected] for name in ("daily", "weekly") if selected in lists[name]]
+        detail = _detail(plan, local)
+        risk = "" if plan["state"] == "verifying" else _risk_panel(plan, show_capacity=not snapshot.get("capacity"))
+        detail += ('<div class="selector-stack"><section class="selector-panel"><h2>Setup summary</h2>'
+                   f'<p data-selector-summary="{decision_key(plan)}" aria-live="polite">'
+                   f'{escape(fallback(plan))}</p></section>{risk}</div>')
         if requested and requested != selected:
-            detail = f'<p role="status">Ticker no longer in this list. Showing {escape(selected)}.</p>' + detail
+            detail = f'<p role="status">No active setup for that ticker in this list. Showing {escape(selected)}.</p>' + detail
     source = '<a href="/?frame=cloud">Alpaca paper watchlists</a>'
     if warning:
         source = f'<strong role="status">{escape(warning)} Showing local scan results.</strong> · {source}'

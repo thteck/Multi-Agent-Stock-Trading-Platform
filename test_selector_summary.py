@@ -4,15 +4,17 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import math
-import re
 from threading import Thread
+import time
 import unittest
 from unittest.mock import patch
 
 import selector_summary as summaries
-from dashboard import Handler
+from dashboard import FIXTURE, Handler
+from market_scan import evaluate
 from selector_panel import decision_key
 from watchlist_dashboard import request_selector_summary, scanner_page
+from weekly import STRATEGY
 
 
 class SelectorSummaryTests(unittest.TestCase):
@@ -96,46 +98,53 @@ class SelectorSummaryTests(unittest.TestCase):
             with self.subTest(text=text), patch.object(summaries, "_post", return_value={"output": [message]}):
                 self.assertEqual(generate(*args), expected)
 
-    def test_synced_members_get_setup_summaries_in_each_view_until_membership_changes(self):
+    def confirmed_plan(self):
+        bars = [[i*86400, low, high, opening, close, 1000]
+                for i, (opening, high, low, close) in enumerate(FIXTURE[:7])]
+        _, stamp, payload = evaluate(bars, 7*86400)
+        evidence = dict(json.loads(payload), strategy=STRATEGY)
+        return dict(self.plan, symbol="SYNC", bar=stamp, checked=time.time(), evidence=evidence,
+                    **{k: evidence[k] for k in ("entry", "stop", "target")})
+
+    def test_summaries_require_current_local_confirmation_and_matching_membership(self):
         cloud = self.enterContext(patch("watchlist_dashboard.read_selector_watchlists",
                                         return_value={"daily": ["SYNC"], "weekly": ["SYNC"]}))
         snapshot = self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=None))
         self.enterContext(patch("watchlist_dashboard._last_memberships", None))
-        handles = {}
-        for view, timeframe in (("all", "daily and weekly"), ("daily", "daily"), ("weekly", "weekly")):
+        for view in ("all", "daily", "weekly"):
             with self.subTest(view=view):
-                page = scanner_page("SYNC", view)
-                handle, = re.findall(r'data-selector-summary="([a-f0-9]{64})"', page)
-                handles[view] = handle
-                result = request_selector_summary(handle)
-                self.assertTrue(result["pending"])
-                self.assertIn(timeframe + " DR1", result["text"])
-                self.assertIn("confirming candle is unavailable locally", result["text"])
-                facts = json.loads(self.submit.call_args.args[-1])
-                self.assertEqual(facts, dict(timeframe=timeframe, setup=result["text"]))
-                self.assertNotIn("SYNC", json.dumps(facts))
+                self.assertNotIn("data-selector-summary=", scanner_page("SYNC", view))
+                self.assertIsNone(request_selector_summary(decision_key(dict(symbol="SYNC", frame=view))))
         self.assertEqual(cloud.call_count, 3)
+        self.submit.assert_not_called()
 
-        # A local confirmation supersedes the membership-only summary on that timeframe.
-        plan = dict(self.plan, symbol="SYNC")
-        snapshot.return_value = dict(plans=[plan], removed=[], updated=100, mode="shadow", status="Ready")
-        self.assertIsNone(request_selector_summary(handles["weekly"]))
-        self.assertIsNone(request_selector_summary(handles["all"]))
-        self.assertTrue(request_selector_summary(handles["daily"])["pending"])
-        self.assertIn("Bullish Pin", request_selector_summary(decision_key(plan))["text"])
+        plan = self.confirmed_plan()
+        snapshot.return_value = dict(plans=[plan], removed=[], updated=time.time(), mode="shadow", status="Ready")
+        handle = decision_key(plan)
+        for view in ("all", "weekly"):
+            self.assertIn(f'data-selector-summary="{handle}"', scanner_page("SYNC", view))
+        self.assertNotIn("data-selector-summary=", scanner_page("SYNC", "daily"))
+        self.assertIn("Bullish Pin", request_selector_summary(handle)["text"])
+        plan["checked"] = 0
+        self.assertIsNone(request_selector_summary(handle))
+        pending = dict(plan, checked=time.time(), state="verifying", detail="Waiting for market screening.")
+        snapshot.return_value["verified"] = [pending]
+        self.assertIn("Bullish Pin", request_selector_summary(decision_key(pending))["text"])
+        plan["checked"] = time.time()
+        self.assertIsNone(request_selector_summary(decision_key(pending)))
 
         # A successful empty broker read also invalidates a still-saved local plan.
         cloud.return_value = {"daily": [], "weekly": []}
         self.assertNotIn("data-selector-summary=", scanner_page("SYNC"))
-        for handle in (*handles.values(), decision_key(plan)):
-            self.assertIsNone(request_selector_summary(handle))
-        self.assertEqual(self.submit.call_count, 4)
+        self.assertIsNone(request_selector_summary(handle))
+        self.assertEqual(self.submit.call_count, 2)
 
     def test_http_poll_uses_the_current_decision_and_same_origin(self):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         self.enterContext(patch.object(Handler, "log_message"))
+        self.plan = self.confirmed_plan()
         snapshot = dict(plans=[self.plan])
         self.enterContext(patch("watchlist_dashboard.read_snapshot", return_value=snapshot))
         self.enterContext(patch("watchlist_dashboard._last_memberships", None))

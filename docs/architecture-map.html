@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR1 architecture explorer</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; background:#dde7ed; color:#122d40; font:15px/1.45 "Segoe UI",system-ui,sans-serif }
+header,footer { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; background:#fff; padding:12px 20px }
+h1 { margin:0 auto 0 0; font-size:19px; letter-spacing:-.4px }
+label { display:flex; align-items:center; gap:8px; font-weight:600 }
+button,select { color:inherit; font:inherit; font-weight:500; background:white; border:1px solid #adbfcb; height:38px; border-radius:7px; cursor:pointer; padding:0 10px; min-width:0 }
+button:hover,select:hover { background:#edf5fa }
+:focus-visible { outline:3px solid #00866c; outline-offset:2px }
+#component,#topic { width:220px }
+#trace { width:174px }
+nav { display:flex; gap:5px; align-items:center }
+nav button { min-width:38px }
+nav output { min-width:50px; text-align:center; font-variant-numeric:tabular-nums }
+#fit { color:white; background:#102d43; border-color:#102d43 }
+main { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; position:relative; cursor:grab; scroll-behavior:auto }
+#surface { position:relative; user-select:none; overflow:hidden; min-width:100%; min-height:100%; display:grid; place-items:center; width:max-content; height:max-content }
+#map { position:relative; flex:none; overflow:hidden; background:white; box-shadow:0 3px 19px #19354920 }
+img { width:100%; height:100%; display:block; -webkit-user-drag:none }
+.node { position:absolute; padding:0; border:none; border-radius:4px; background:transparent; touch-action:manipulation; outline-offset:2px }
+.node:hover,.node:focus-visible { background:#0076600d; outline:2px solid #007660 }
+.node.active { outline:3px solid #086758; outline-offset:3px; box-shadow:0 0 0 5px white; border-radius:5px }
+.node.linked { outline:3px solid #643fb2; outline-offset:2px }
+main.moving,main.moving button { cursor:grabbing }
+footer { flex-wrap:nowrap; min-height:78px; align-items:flex-start; gap:16px; border-top:1px solid #cddae1 }
+#detail { flex:1 }
+#detail strong { margin-right:10px; color:#075f54 }
+#detail span { color:#304d60 }
+footer a { color:#175d9a; white-space:nowrap; font-weight:600 }
+#origin { font:13px Consolas,monospace; display:block; margin-top:4px; color:#435d70; overflow-wrap:anywhere }
+#switch { background:#086758; color:#fff; border-color:#086758; font-weight:600 }
+body.simple .full-only,body:not(.simple) .overview-only,body.simple #width { display:none }
+body.simple footer { min-height:0; align-items:center }
+body.simple #origin:empty { display:none }
+@media (max-width:1220px) {
+  h1 { display:none }
+  header { justify-content:center; padding:10px; gap:8px }
+  label span { display:none }
+}
+@media (max-width:630px) {
+  header { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+  #switch { grid-column:1/-1 }
+  body.simple #switch { grid-column:2; grid-row:1; font-size:14px }
+  #component,#trace,#topic { width:100%; height:42px }
+  nav { grid-column:1/-1; justify-content:center }
+  nav button { height:42px; min-width:44px }
+  label,nav,footer { font-size:14px }
+  footer { padding:10px 14px; flex-wrap:wrap; gap:7px 18px; max-height:34vh; overflow:auto }
+  #detail { flex-basis:100% }
+}
+@media (max-height:530px) { footer { max-height:24vh; overflow:auto } }
+@page { size:A2 landscape; margin:0 }
+@page overview { size:A4 landscape; margin:0 }
+@media print {
+  body.simple { page:overview }
+  header,footer,.node { display:none }
+  body,main,#surface,#map { position:static; display:block; width:100%!important; height:auto!important; min-height:0; overflow:visible; margin:0; box-shadow:none }
+  img { height:auto }
+}
+</style>
+</head>
+<body class="simple">
+<header>
+  <h1>DR1 architecture</h1>
+  <label class="overview-only"><span>Inspect</span><select id="topic" aria-label="Inspect the overview"><option value="">All components</option></select></label>
+  <button id="switch">Detailed map</button>
+  <label class="full-only"><span>Inspect</span><select id="component" aria-label="Find a component"><option value="">Find a component</option></select></label>
+  <label class="full-only"><span>Trace</span><select id="trace" aria-label="Highlight a connection"><option value="">All connections</option></select></label>
+  <nav aria-label="Diagram magnification">
+    <button id="minus" aria-label="Zoom out">−</button>
+    <output id="scale" aria-label="Zoom"></output>
+    <button id="plus" aria-label="Zoom in">+</button>
+    <button id="width">Fit width</button>
+    <button id="fit">Fit</button>
+  </nav>
+</header>
+<main aria-label="Scrollable architecture diagram">
+  <div id="surface"><div id="map">
+    <img draggable="false" src="architecture.svg" alt="DR1 architecture. Market and broker data feed deterministic agents. The dashboard reads their decisions and account records. AI explanations and historical learning have no access to order execution.">
+  </div></div>
+</main>
+<footer>
+  <div id="detail" aria-live="polite"><strong></strong><span></span><code id="origin"></code></div>
+  <a href="architecture.svg">Open SVG</a>
+  <a href="../output/pdf/dr1-architecture.pdf">Print PDF</a>
+</footer>
+<script>
+"use strict";
+// Coordinates match the six columns and eight rows of architecture-detailed.svg.
+const rows = [[270,145],[468,145],[706,145],[899,145],[1140,165],[1354,145],[1593,162],[1805,145]];
+const sections = ["Market signals and orders","Dashboard and simulation","Explanations and telemetry","Research and learning","Software delivery"];
+// Row, column, name, source and behavior. The SVG remains readable without this viewer.
+const nodes = {
+  nasdaq:[0,0,"Nasdaq data","market_scan.py","Two listing directories exclude test issues, ETFs and unsupported tickers. The Nasdaq screener supplies price and capitalization for the monitor. Research uses the listing identifiers without the current screen."],
+  yahoo:[1,0,"Yahoo Finance","monitor.py · market_fundamentals.py","The monitor and historical tools fetch daily candles. Execution rechecks fresh regular-session quotes independently of any display cache. Yahoo also supplies fallback fundamentals."],
+  screen:[0,1,"Universe and screen","watchlist_monitor.py · selector_monitor.py","Full discovery prioritizes shared members. Restricted mode requires the original DR1 list. A failed required screen pauses entries until a successful refresh."],
+  collector:[1,1,"Price collection","market_scan.py · monitor.py","Each symbol yields one snapshot for both analysts. A symbol normally becomes due again after 15 minutes. Unavailable data cannot qualify an order."],
+  daily:[0,2,"Daily Analyst","dr1.py · market_scan.py","Look for a swing low, rebound, held retest, sweep and bullish reclaim. The setup defines a breakout or pullback entry, a protective stop and a 2R target."],
+  weekly:[1,2,"Weekly Analyst","weekly.py · dr1.py","Aggregate daily bars by exchange week, date the candle at the last session and release it on Saturday UTC. The weekly and daily plans can coexist."],
+  plans:[0,3,"Watchlist manager","selector_monitor.py · selector_store.py · alpaca_watchlist.py","Only the ticker is shared. Local evidence includes prices, the confirmation, chart history and liquidity. A cloud member must pass its own local scan before selection."],
+  snapshot:[1,3,"selector.json","selector_store.py","An atomic file replacement publishes decisions to the dashboard. Both modes share the same checkout-specific file. After restart, active plans wait for a fresh scan and removal IDs survive for 30 days."],
+  selector:[0,4,"Trade Selector","watchlist_execution.py · execution.py","Rank by absolute price gap divided by entry, then by availability, symbol and timeframe. Recheck quotes against the broker clock and calendar, verify exposure and look up the stable client ID. An ambiguous outcome pauses new entries pending reconciliation."],
+  risk:[1,4,"Risk Agent","risk_agent.py · execution.py","The bracket requires 20 sessions averaging at least $10 million in daily dollar volume. Count distinct symbols in holdings, orders and unreported buys. Divide $1,000 by entry minus stop, round down to whole shares and require full funding."],
+  alpaca:[0,5,"Alpaca paper API","alpaca.py · alpaca_execution.py · alpaca_watchlist.py","Only the paper worker submits orders. Pullbacks use limit buys and breakouts use stop-limit buys. Cancellation targets verified, fully unfilled retired parents. Orders remain at the broker when the worker stops."],
+  feeds:[2,0,"Legacy collectors","monitor.py · market_scan.py","The optional single-symbol collector writes daily candles. The older weekly market scanner is a separate callable. Neither sends an order to Alpaca."],
+  market:[2,1,"market.sqlite3","monitor.py · market_scan.py · portfolio.py","The local replay stores candles, quotes, scanner observations and paper account bars. The simulator reconstructs a ledger from these observations. Daily candles can also be imported for research."],
+  paper:[2,2,"Paper Simulator","paper.py · portfolio.py","Replay simulated orders on later bars and reconstruct pending orders, positions and completed trades. The legacy account sizes whole shares against 1% of current equity and cash."],
+  signals:[2,3,"Market signals","watchlist_dashboard.py · selector_panel.py · signal_chart.py","Shared Daily and Weekly memberships come from Alpaca. The dashboard draws the confirmation chart using evidence from selector.json and labels local fallback data if the watchlist read fails."],
+  dashboard:[2,4,"Dashboard","dashboard.py · learning_dashboard.py","The browser calls the loopback dashboard. Its three POST routes request a selector summary, request a strategy review or control an existing training run. No dashboard route submits a broker order."],
+  journal:[2,5,"Account and journal","alpaca_dashboard.py · trade_journal.py","Alpaca supplies open positions, orders and fill activity. The journal weights partial fills and counts only fully reconstructable closed trades on the current page. A broker outage leaves these views unavailable."],
+  ollama:[3,0,"Ollama","planner.py","The optional local classifier sees at most 240 characters of the replay question. It can choose only performance or exposure. No market or order tools are exposed."],
+  planner:[3,1,"Report Planner","planner.py · agents.py","Explicit selections bypass the model. Other questions route through the optional local classifier. A five-second timeout or unsupported answer selects performance."],
+  analysis:[3,2,"Analysis Agent","agents.py","The selected report reads the simulated ledger. Application code calculates realized trade statistics or current exposure, including empty-history results."],
+  views:[3,3,"Replay views","dashboard.py · journal_view.py · benchmark.py","Local simulation views reconstruct an account from SQLite. The single-stock page uses stored weekly history or fictional data. The benchmark widget separately caches Yahoo S&P 500 minute closes."],
+  ibkr:[3,5,"IBKR paper session","ibkr.py · ibkr_dashboard.py","The adapter connects to a local TWS or Gateway socket, verifies a paper account, reads its snapshot and disconnects. No IBKR data flows into the order selector."],
+  compare:[4,0,"Strategy replay","strategy_review.py · review_cases.py","Compare daily, weekly, either and weekly-confirmed daily entries against the same history. The application fixes the replay decision before asking any model for an explanation."],
+  reviews:[4,1,"review.sqlite3","review_panel.py · openai_review.py","The browser sends an expiring handle. The server resolves it to stored evidence and checks the review cache by model, mode, version and evidence. Cache hits avoid new model calls."],
+  team:[4,2,"Review team","openai_review.py · review_tools.py","Daily and Weekly Analysts each read only their assigned evidence. The Strategy Reviewer compares both findings with the recorded decision. Each role has one argument-free tool. Structured replies are checked against the evidence."],
+  responses:[4,4,"OpenAI Responses","openai_review.py · review_config.py","A new team review can use up to six billable requests. It sends selected evidence and price levels. The ticker, account and trade ledgers stay local."],
+  otrace:[4,5,"OpenAI tracing","review_trace.py","The local review exporter records role names, tool names, timings and generic errors. It honors OPENAI_AGENTS_DISABLE_TRACING and does not retry application work."],
+  cases:[5,0,"Review evaluation","evaluate_reviews.py","Default evaluation uses fictional cases or local CSV history. The paid option bypasses the cache to compare a team review with a single analyst on the same evidence."],
+  single:[5,1,"Single Analyst","review_tools.py · evaluate_reviews.py","The evaluation-only analyst reads both bars and the replay decision through inspect_replay. Its response is compared with the three-role workflow."],
+  summary:[5,2,"Setup summary","signal_list.js · watchlist_dashboard.py","The browser sends a decision digest. The server checks that it still matches a current watchlist member and constructs a bounded set of setup facts."],
+  cache:[5,3,"Summary cache","selector_summary.py","The separate in-memory cache deduplicates summaries by model and facts. The dashboard displays a local summary while a request is pending or when model output fails validation."],
+  brief:[5,4,"OpenAI summary","selector_summary.py","This request uses the Responses API without tools. Only recognized formation, timeframe, decision and reason fields can be supplied. The result has no execution authority."],
+  langfuse:[5,5,"Langfuse","langfuse_trace.py · review_config.py","Optional OTLP export covers scans, selection, replay, account capacity and reviews. The local snapshot is written before selector trace delivery. Trace failures cannot cause a resubmission."],
+  history:[6,0,"Historical data","learning_data.py · evaluate_signals.py","Preparation accepts Yahoo data, cached histories, CSV files or a daily_candles database. Market-wide runs require at least 80% usable histories. Warm-up bars supply setup context only."],
+  prepared:[6,1,"Prepared data","learning_data.py · strategy_review.py","Cache downloaded bars by date range and version the compiled DR1 instructions. The sparse replay retains the full session calendar so days in cash still affect performance."],
+  trainer:[6,2,"Offline trainer","learning.py · learning_algorithms.py · learning_experiment.py","Train on the first 60% and validate on the next 10%, then train on 70% and validate on the next 10%. Reinforcement learning and Bayesian optimization alternate after the fixed comparisons."],
+  archive:[6,3,"experiments.sqlite3","learning.py · learning_data.py","The .learning archive stores inputs, run settings, policy snapshots and cycle-level trials. A separate worker database prevents concurrent trainers. Local training can continue if replication goes offline."],
+  test:[6,4,"Final evaluation","learning.py","After a validation improvement and at least one cycle, compare the frozen candidate on the final 20% against DR1 and any incumbent. Promotion requires stronger net Sharpe, positive ROI and the configured trade and drawdown limits."],
+  backtest:[6,5,"Backtesting","backtest_dashboard.py · strategy_review.py · learning_replay.py","Pin one compatible tested policy per request or use the original rules. Replay each stock independently and reconstruct a shared $100,000 portfolio from the same dated instructions. The paper selector ignores learned winners."],
+  study:[7,0,"Daily policy study","evaluate_signals.py · signal_policy.py","A separate experiment estimates rewards by breakout or pullback and confirmation day. It uses an independent 60/40 split. Only a policy passing the held-out checks can be exported."],
+  policy:[7,1,"dr1_policy.json","signal_selection.py","The optional take-or-skip policy applies only to compatible daily replays. Setting DR1_SIGNAL_MODE to rl pauses new entries in the two-timeframe selector. A Backtesting winner never replaces this file."],
+  startup:[7,2,"Windows startup","learning_startup.py","An optional sign-in job uses per-user encrypted settings, reconciles the local archive and resumes only a previously running compatible experiment. It launches the dashboard and synchronization independently of the monitor."],
+  sync:[7,3,"Sync and restore","learning_sync.py · learning_restore.py","Upload scores and verified checkpoints under a mirror ID. Input backups are optional outside the Windows launcher. Recovery verifies local and remote records, stops on conflict and restores consistent checkpoints."],
+  supabase:[7,4,"Supabase","learning_sync.py · docs/supabase.sql","Supabase receives records through its REST interface. PostgreSQL triggers derive tables and views for runs, trials, folds, checkpoints and final results. Input backups include checksummed replay data."],
+  audit:[7,5,"Read-only audit","learning_audit.py","Compare local trial metrics and per-window scores against the Supabase reporting tables. The audit reads both stores without updating either one."],
+  ci:[8,0,"Software delivery",".github/workflows/test.yml","GitHub Actions tests an extracted ZIP, builds a dashboard image and verifies the fictional demo across pod replacement. Passing pushes to main publish the ZIP and SHA-256 digest. CI runs no broker worker."]
+};
+const paths = [
+  ["Paper orders","nasdaq yahoo screen collector daily weekly plans selector risk alpaca","The red arrow is the only order write path. A fresh price more than 2% above entry retires a plan. The older offline gap check in entry_policy.py does not govern broker submissions."],
+  ["Shared watchlists","screen plans snapshot alpaca signals summary","The monitor can publish ticker membership in either mode. A shared ticker still needs local confirmation. The original DR1 watchlist is a separate read-only input."],
+  ["Account reports","alpaca journal risk ibkr dashboard","Alpaca account reads and fill reconstruction stay separate from the optional IBKR snapshot. Local simulation balances never replace an unavailable broker account."],
+  ["Local replay","feeds market paper planner ollama analysis views dashboard","SQLite observations or fictional bars feed a simulator. The analyst reads the ledger and the planner chooses a report. The optional model cannot change the ledger."],
+  ["OpenAI reviews","compare reviews team responses cases single otrace","Reviews explain existing replay decisions. A no-argument tool restricts each role to its assigned evidence. Only the evaluation workflow compares single and team reviews."],
+  ["Watchlist summary","signals summary cache brief dashboard","A dashboard selection can start a tool-free request with allowed setup facts. A cache and local fallback keep the decision visible independently of model availability."],
+  ["Telemetry","collector selector paper journal team single otrace langfuse","Langfuse receives workflow metadata. The OpenAI trace exporter separately records review roles and tool names. Neither exporter has a path back into order execution."],
+  ["Backtest promotion","history prepared trainer archive test backtest dashboard","Optimizer checkpoints stay in the experiment archive. Only a successful final comparison changes the Backtesting default. The scanner continues using its original DR1 rules."],
+  ["Backup and restore","archive sync supabase audit startup trainer dashboard","Local experiments are mirrored to Supabase, optionally with replay inputs. A verified restore can resume the trainer and start the dashboard. It never starts the trading monitor."],
+  ["Daily policy","history study policy paper","This research filter is independent of the backtesting archive. The two-timeframe scanner requires rules mode and pauses new orders in daily policy mode."],
+  ["Yahoo Finance","yahoo collector selector signals feeds views compare study history backtest","Yahoo supplies candles, price snapshots and benchmark data. The monitor can also fall back to batched Yahoo fundamentals. The browser's saved price is never used to place an order."]
+];
+const byId = id => document.getElementById(id);
+const stage = document.querySelector("main"), map = byId("map");
+const picker = byId("component"), trace = byId("trace");
+const topic = byId("topic");
+// Bounds in architecture.svg, followed by the source components in the full map.
+const overview = {
+  feeds:[[40,167,322,252],"Market data","nasdaq yahoo","The default screen requires a market cap of at least $2 billion and a share price of at least $10. Yahoo supplies fallback fundamentals, daily history for both analysts and a separate quote for the order check."],
+  analysts:[[423,167,322,252],"DR1 analysts","daily weekly","Both analysts look for a break below support followed by a bullish recovery. They can produce separate plans for the same ticker. The target must be twice the entry-to-stop distance above entry (2R) and cannot exceed the prior peak."],
+  selection:[[812,167,366,252],"Trade Selector","selector","After the initial scan, the selector checks session dates, quote freshness and existing orders. It ranks daily and weekly plans together, rechecks the price and account in paper mode, and waits for reconciliation if an order's status is uncertain."],
+  risk:[[844,530,334,192],"Risk Agent","risk","Positions, open orders and acknowledged buys each count toward the five-symbol limit, with each ticker counted once. The agent divides $1,000 by the entry-to-stop distance and rounds down to whole shares. It blocks the order if funds are insufficient."],
+  broker:[[1322,167,318,252],"Alpaca paper","alpaca","A pullback uses a limit buy and a breakout uses a stop-limit buy. Both include a protective stop and a take-profit order. Only the paper selector may submit or cancel eligible entries. Shadow mode reserves hypothetical orders for the current pass."],
+  snapshot:[[446,530,319,192],"Local snapshot","snapshot plans","The monitor saves plans, evidence, sizing and decisions in selector.json in both modes. A restart requires fresh confirmation. The monitor may also publish tickers to Alpaca before ranking finishes. A ticker on a list is never an order."],
+  activity:[[1322,530,318,192],"Broker activity","signals journal","The dashboard reads shared Daily and Weekly lists and Alpaca activity independently of selector.json. The journal weights partial fills by quantity and shows completed trades it can reconstruct. A submitted plan alone cannot establish a fill."],
+  research:[[40,530,344,485],"Replay and learning","market archive test","The legacy simulator reads market.sqlite3. The trainer accepts Yahoo, CSV or SQLite history and stores experiments separately. It reserves the last 20% of sessions for a final comparison. A winning policy affects Backtesting only."],
+  dashboard:[[518,820,660,195],"Local dashboard","dashboard","The dashboard runs separately from the monitor. The browser can inspect evidence, read accounts, run backtests and control training. The monitor fetches its own quote before submission, independently of the browser's price cache."],
+  models:[[1322,820,318,195],"Optional AI","responses cache planner","OpenAI can summarize a setup or review a replay using daily, weekly and strategy reviewers. review.sqlite3 caches strategy reviews. Ollama can choose a performance or exposure report. Neither model can change orders."],
+  supabase:[[40,1058,478,68],"Supabase","sync supabase","The optional sync worker copies scores and verified checkpoints to Supabase. Input backups are optional. A restore checks the inputs and trial history before applying a checkpoint. Local training can continue if sync is offline."],
+  ibkr:[[578,1058,500,68],"IBKR paper","ibkr","The dashboard reads a separate paper account through TWS or IB Gateway. It reads balances, positions and open orders and then disconnects. The selector uses Alpaca for its capacity checks."],
+  langfuse:[[1140,1058,500,68],"Langfuse","langfuse","Optional exports include workflow timings, opaque plan references, decisions and reasons. The monitor saves its local snapshot before it exports selector traces. A tracing failure cannot trigger an order retry."]
+};
+const buttons = new Map(), bounds = new Map();
+const groups = sections.map(label=>{
+  const group = document.createElement("optgroup");
+  group.label=label; picker.append(group); return group;
+});
+const overviewSize=[1680,1188], fullSize=[3000,2121];
+let [W,H]=overviewSize;
+let zoom=1, fitMode="overview";
+function hotspot(name,[x,y,w,h],[width,height],view,action){
+  const btn=document.createElement("button");
+  btn.className="node "+view;
+  btn.setAttribute("aria-label",name);
+  btn.title=name;
+  Object.assign(btn.style,{left:x/width*100+"%",top:y/height*100+"%",width:w/width*100+"%",height:h/height*100+"%"});
+  btn.addEventListener("click",action);
+  map.append(btn);
+  return btn;
+}
+const topics=new Map();
+for(const [key,[rect,name]] of Object.entries(overview)){
+  topic.add(new Option(name,key));
+  topics.set(key,hotspot(name,rect,overviewSize,"overview-only",()=>inspectOverview(key)));
+}
+for(const [key,[row,col,name]] of Object.entries(nodes)){
+  let [y,h]=rows[row]||[1990,131];
+  const x=64+col*492;
+  const w=key==="team"?904:key==="ci"?2872:412;
+  if(key==="alpaca")h=343;
+  if(key==="dashboard")h=338;
+  bounds.set(key,[x,y,w,h]);
+  buttons.set(key,hotspot(name,bounds.get(key),fullSize,"full-only",()=>inspect(key)));
+  groups[Math.floor(row/2)].append(new Option(name,key));
+}
+paths.forEach(([name],i)=>trace.add(new Option(name,i)));
+function describe(name,text,source=""){
+  document.querySelector("#detail strong").textContent=name;
+  document.querySelector("#detail span").textContent=text;
+  byId("origin").textContent=source;
+}
+function resize(next,center){
+  const prev=map.getBoundingClientRect(),view=stage.getBoundingClientRect();
+  const [cx,cy]=center||[(view.left+stage.clientWidth/2-prev.left)/zoom,(view.top+stage.clientHeight/2-prev.top)/zoom];
+  zoom=Math.min(2.5,Math.max(Math.min(stage.clientWidth/W, stage.clientHeight/H)*.92,next));
+  map.style.width=W*zoom+"px";map.style.height=H*zoom+"px";
+  byId("scale").textContent=Math.round(zoom*100)+"%";
+  stage.scrollTo(Math.round(cx*zoom-stage.clientWidth/2),Math.round(cy*zoom-stage.clientHeight/2));
+}
+function fit(mode="overview"){
+  fitMode=mode;
+  const z=Math.min((stage.clientWidth-18)/W, mode==="width"?Infinity:(stage.clientHeight-18)/H);
+  resize(z,[W/2,0]);
+}
+function clearSelection(){
+  for(const b of map.querySelectorAll(".active,.linked"))b.classList.remove("active","linked");
+  trace.value="";picker.value="";topic.value="";
+}
+function reset(){
+  clearSelection();
+  if(document.body.classList.contains("simple")){
+    describe("Explore the system","Select a component to see its inputs, decisions and source files.");
+  }else{
+    describe("Explore the system","Select any component to zoom in and see its role. Choose a connection to highlight the full path. Drag to pan, or use the zoom controls.");
+  }
+  fit();
+}
+function inspectOverview(key){
+  if(!overview[key])return reset();
+  clearSelection();topic.value=key;
+  const [[x,y,w,h],name,refs,note]=overview[key];
+  topics.get(key).classList.add("active");
+  const files=refs.split(" ").flatMap(id=>nodes[id][3].split(" · "));
+  describe(name,note,[...new Set(files)].join(" · "));
+  fitMode="";
+  const target=Math.min(1,(stage.clientWidth-40)/w,(stage.clientHeight-40)/h);
+  resize(Math.max(target,Math.min(zoom,1.3)),[x+w/2,y+h/2]);
+}
+function inspect(key){
+  if(!nodes[key])return reset();
+  clearSelection();picker.value=key;
+  const [, ,name,source,note]=nodes[key];
+  const [x,y,w,h]=bounds.get(key);
+  buttons.get(key).classList.add("active");
+  describe(name,note,source);
+  fitMode="";
+  const factor = key==="ci"?1:Math.min(1,(stage.clientWidth-36)/Math.min(520,w));
+  resize(Math.max(factor,Math.min(zoom,1.4)),[x+w/2,y+h/2]);
+}
+function highlight(index){
+  if(index==="")return reset();
+  const [title,keys,description]=paths[Number(index)];
+  clearSelection();trace.value=index;
+  keys.split(" ").forEach(key=>buttons.get(key).classList.add("linked"));
+  describe(title,description);
+  fit();
+}
+topic.addEventListener("change",()=>inspectOverview(topic.value));
+picker.addEventListener("change",()=>inspect(picker.value));
+trace.addEventListener("change",()=>highlight(trace.value));
+byId("fit").onclick=reset;
+byId("width").onclick=()=>fit("width");
+function adjust(factor){fitMode="";resize(zoom*factor)}
+byId("minus").onclick=()=>adjust(1/1.3);
+byId("plus").onclick=()=>adjust(1.3);
+window.addEventListener("keydown",e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey||e.target.tagName==="SELECT")return;
+  if(e.key==="Escape")reset();
+  if(e.key==="+"||e.key==="=")adjust(1.3);
+  if(e.key==="-")adjust(1/1.3);
+});
+let drag=null;
+stage.addEventListener("pointerdown",e=>{
+  if(e.pointerType!=="mouse"||e.button!==0)return;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:stage.scrollLeft,top:stage.scrollTop,moved:false};
+});
+stage.addEventListener("pointermove",e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=drag.x-e.clientX,dy=drag.y-e.clientY;
+  if(!drag.moved&&Math.hypot(dx,dy)>4){
+    drag.moved=true;stage.setPointerCapture(e.pointerId);stage.classList.add("moving");
+  }
+  if(drag.moved)stage.scrollTo(drag.left+dx,drag.top+dy);
+});
+function stopDrag(){drag=null;stage.classList.remove("moving")}
+window.addEventListener("pointerup",stopDrag);
+window.addEventListener("pointercancel",stopDrag);
+stage.addEventListener("pointerleave",()=>{if(!drag?.moved)stopDrag()});
+function showMap(){
+  const detailed=location.hash==="#detailed";
+  document.body.classList.toggle("simple",!detailed);
+  byId("switch").textContent=detailed?"Overview":"Detailed map";
+  const suffix=detailed?"-detailed":"";
+  [W,H]=detailed?fullSize:overviewSize;
+  const svg="architecture"+suffix+".svg";
+  map.querySelector("img").src=svg;
+  document.querySelector("footer a").href=svg;
+  document.querySelector("footer a:last-child").href="../output/pdf/dr1-architecture"+suffix+".pdf";
+  reset();
+}
+byId("switch").onclick=()=>{location.hash=location.hash==="#detailed"?"overview":"detailed"};
+window.addEventListener("hashchange",showMap);
+new ResizeObserver(()=>{if(fitMode)fit(fitMode)}).observe(stage);
+showMap();
+</script>
+</body>
+</html>

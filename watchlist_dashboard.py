@@ -15,7 +15,7 @@ from monitor import chart_url, stock_bars
 from signal_chart import candlesticks, signal_detail, session_date
 from signal_selection import market_selection
 from review_panel import render, script
-from selector_panel import decision_key, member_setup, selector_page, snapshot_note, watchlist_views
+from selector_panel import decision_key, selector_page, snapshot_note, watchlist_views
 from selector_store import read_snapshot
 from strategy_review import compare
 from weekly import completed_weeks, price_rows
@@ -92,7 +92,7 @@ _membership_lock = Lock()
 _last_memberships = None
 
 
-def _selector_memberships(snapshot, *, refresh):
+def _selector_memberships(snapshot, *, refresh, include_verified=True):
     """Page loads refresh Alpaca. Summary polls reuse that read for up to a minute."""
     global _last_memberships
     with _membership_lock:
@@ -104,22 +104,25 @@ def _selector_memberships(snapshot, *, refresh):
             _last_memberships = time.monotonic() + 60, memberships, warning
         _, memberships, warning = _last_memberships
     if warning and snapshot:
-        memberships = {name: [p["symbol"] for p in snapshot["plans"] if p["frame"] == name]
+        local = snapshot["plans"] + (snapshot.get("verified", []) if include_verified else [])
+        memberships = {name: [p["symbol"] for p in local if isinstance(p, dict)
+                              and p.get("frame") == name and isinstance(p.get("symbol"), str)]
                        for name in SELECTOR_WATCHLISTS}
     return memberships, warning
 
 
 def watchlist_symbols(scope):
-    """Read one fixed set of tickers using the same memberships as Market signals."""
+    """Backtests use raw watchlist membership independently of active confirmations."""
     if scope == "dr1":
         return sorted(set(load_watchlist()["symbols"])), ""
     snapshot = _local_snapshot()
-    memberships, warning = _selector_memberships(snapshot, refresh=True)
+    memberships, warning = _selector_memberships(snapshot, refresh=True, include_verified=False)
     if warning:
         if not snapshot:
             raise alpaca.AlpacaError(warning)
         warning = f"Alpaca was unavailable. Using the local watchlists from {session_date(snapshot['updated'])}."
-    return list(watchlist_views(None, memberships)[scope]), warning
+    names = SELECTOR_WATCHLISTS if scope == "all" else (scope,)
+    return sorted({symbol for name in names for symbol in memberships.get(name, ())}), warning
 
 
 def request_selector_summary(key):
@@ -129,9 +132,8 @@ def request_selector_summary(key):
     snapshot = _local_snapshot()
     memberships, _ = _selector_memberships(snapshot, refresh=False)
     lists = watchlist_views(snapshot, memberships)
-    for frame, members in lists.items():
-        for symbol in members:
-            setup = member_setup(lists, frame, symbol)
+    for frame in SELECTOR_WATCHLISTS:
+        for setup in lists[frame].values():
             if decision_key(setup) == key:
                 text, pending = summary_status(setup)
                 return dict(text=text, pending=pending)
@@ -148,7 +150,7 @@ def scanner_page(selected=None, frame="all"):
     else:
         memberships, warning = _selector_memberships(snapshot, refresh=True)
         if frame == "cloud" or (warning and not any(memberships.values())):
-            return layout("Market signals", _cloud_page(memberships, warning))
+            return layout("Market signals", _cloud_page(memberships, warning, snapshot))
         if frame not in ("daily", "weekly"):
             frame = "all"
         body = selector_page(snapshot, selected, frame, memberships, warning)
@@ -156,11 +158,12 @@ def scanner_page(selected=None, frame="all"):
                   f'''{quote_script()}{script()}<script>{Path(__file__).with_name("signal_list.js").read_text(encoding="utf-8")}</script>''')
 
 
-def _cloud_page(lists, warning=""):
+def _cloud_page(lists, warning="", snapshot=None):
     links = ['<a href="/">Market signals</a>', '<a href="/?frame=legacy">Read-only Alpaca DR1 list</a>']
     if warning:
         content = f'<p role="status">{html.escape(warning)}</p>'
     else:
+        active = watchlist_views(snapshot, lists)
         cards = []
         for frame, name in SELECTOR_WATCHLISTS.items():
             if frame not in lists:
@@ -170,6 +173,9 @@ def _cloud_page(lists, warning=""):
             else:
                 rows = []
                 for symbol in sorted(lists[frame]):
+                    if symbol not in active[frame]:
+                        rows.append(f'<li>{html.escape(symbol)} · No verified local setup</li>')
+                        continue
                     query = html.escape(urlencode(dict(frame=frame, signal=symbol)))
                     rows.append(f'<li><a href="/?{query}">{html.escape(symbol)}</a></li>')
                 members = '<ul>' + ''.join(rows) + '</ul>'
