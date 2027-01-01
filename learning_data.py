@@ -1,16 +1,20 @@
 """Frozen public daily-bar inputs for offline strategy research."""
+import csv
 import hashlib
 import json
 import sqlite3
 import zlib
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 from contextlib import closing
 from datetime import date, timedelta
 from http.client import HTTPException
+from itertools import chain, islice
+from math import isfinite
 from pathlib import Path
-from itertools import islice
 
-from evaluate_signals import download_daily_bars, read_history, session_date
+from evaluate_signals import download_daily_bars, session_date
+from learning_features import annotate, Market
 from learning_replay import sparse_sessions
 from market_scan import SCAN_WORKERS, universe
 from monitor import valid_symbol
@@ -71,19 +75,48 @@ def public_history(start, end, symbols=None, count=None, root=ROOT, offline=Fals
             yield symbol, json.loads(zlib.decompress(row[0])) if row else []
 
 
+def _local_rows(path):
+    """Read point-in-time volume and optional sector along with the daily prices."""
+    if path.is_file() and path.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            columns = {c[1].lower() for c in db.execute("PRAGMA table_info(daily_candles)")}
+            extras = [k if k in columns else "NULL" for k in ("volume", "sector")]
+            yield from db.execute("SELECT symbol,time,low,high,open,close," + ",".join(extras) +
+                                  " FROM daily_candles ORDER BY symbol,time")
+        return
+    files = sorted(path.glob("*.csv")) if path.is_dir() else [path]
+    if not files:
+        raise ValueError("No CSV files found")
+    for source in files:
+        with source.open(newline="", encoding="utf-8-sig") as stream:
+            reader = csv.DictReader(stream)
+            reader.fieldnames = [field.strip().lower() for field in reader.fieldnames or []]
+            when = "time" if "time" in reader.fieldnames else "date"
+            if not {when, "open", "high", "low", "close"}.issubset(reader.fieldnames):
+                raise ValueError(f"{source} needs time or date, open, high, low and close")
+            for row in reader:
+                yield ((row.get("symbol") or source.stem).strip().upper(), row[when],
+                       row["low"], row["high"], row["open"], row["close"], row.get("volume"), row.get("sector"))
+
+
 def local_history(path, start, end):
-    """Accept the same CSV and read-only SQLite formats as evaluate_signals."""
+    """Accept CSV or daily_candles, preserving optional volume and dated sectors."""
     epoch = date(1970, 1, 1)
-    for symbol, rows in sorted(read_history(path).items()):
+    history = defaultdict(list)
+    for symbol, stamp, low, high, opening, close, volume, sector in _local_rows(Path(path)):
         if not valid_symbol(symbol):
             raise ValueError(f"Invalid symbol {symbol!r} in daily history.")
-        bars = []
-        for row in rows:
-            day = session_date(row["time"])
-            if start - timedelta(days=400) <= day <= end:
-                bars.append(((day - epoch).days * 86400, *(float(row[k]) for k in
-                                                         ("low", "high", "open", "close")), 0))
-        yield symbol, sorted(bars)
+        bars = history[symbol]
+        day = session_date(stamp)
+        if start - timedelta(days=400) <= day <= end:
+            volume = float(volume or 0)
+            if not isfinite(volume) or volume < 0:
+                raise ValueError(f"Invalid daily volume for {symbol} on {day}.")
+            bar = ((day - epoch).days * 86400, float(low), float(high), float(opening), float(close), volume)
+            sector = str(sector or "").strip().casefold()
+            bars.append((*bar, sector) if sector else bar)
+    for symbol, bars in sorted(history.items()):
+        yield symbol, sorted(bars, key=lambda b: b[0])
 
 
 def _scan(job):
@@ -93,7 +126,8 @@ def _scan(job):
         rows, events = backtest_window(bars, start, end, base, selection=RULES)
         modes = ENTRY_RULES if mode == "search" else [mode]
         sparse = {m: list(sparse_sessions(instructions(rows, events, m)[0])) for m in modes}
-        return [row["time"] for row in rows], sparse
+        profile = annotate(chain.from_iterable(sparse.values()), bars, start=start, end=end)
+        return profile, sparse
     except (ArithmeticError, ValueError, TypeError, IndexError) as exc:
         return str(exc)
 
@@ -101,14 +135,16 @@ def _scan(job):
 def revision():
     """Invalidate cached instructions when scan or replay semantics change."""
     digest = hashlib.sha256()
-    for name in ("dr1", "weekly", "strategy_review", "paper", "risk_agent", "learning_replay", "learning_data"):
-        digest.update(Path(__file__).with_name(name + ".py").read_bytes())
+    for name in ("dr1", "weekly", "strategy_review", "paper", "risk_agent", "learning_replay",
+                 "learning_features", "learning_data"):
+        digest.update(Path(__file__).with_name(name + ".py").read_text(encoding="utf-8").encode())
     return digest.hexdigest()
 
 
 def compile_days(history, start, end, mode, root=ROOT, workers=4):
     """Compile immutable signal instructions once, retaining even no-trade sessions."""
     days, accepted, excluded = {}, [], {}
+    market = Market()
     root.mkdir(parents=True, exist_ok=True)
     version = revision()
     history = iter(history)
@@ -135,9 +171,10 @@ def compile_days(history, start, end, mode, root=ROOT, workers=4):
                 if isinstance(data, str):
                     excluded[symbol] = data
                     continue
-                dates, rows = data
+                profile, rows = data
                 accepted.append(symbol)
-                for day in dates:
+                market.add(profile)
+                for day, _ in profile:
                     days.setdefault(day, {})
                 for rule, entries in rows.items():
                     for item in entries:
@@ -145,4 +182,9 @@ def compile_days(history, start, end, mode, root=ROOT, workers=4):
             with db:
                 db.executemany("INSERT OR IGNORE INTO scans VALUES (?,?)", completed)
             print(f"DR1 histories: {len(accepted)} accepted, {len(excluded)} excluded", flush=True)
+    # Compute cross-sectional features after loading all symbols. Cached scans
+    # stay independent of the universe selected for this experiment.
+    market.apply({day: chain.from_iterable(rules.values()) for day, rules in days.items()})
+    for day, regime in market.regimes().items():
+        days[day]["_regime"] = regime
     return days, accepted, excluded

@@ -4,10 +4,12 @@ from math import e, sqrt
 from statistics import NormalDist, fmean
 
 import learning_algorithms as algorithms
-from learning_replay import Replay, STARTING_CASH
+from learning_objective import eligibility, regime_performance, shaped_reward
+from learning_replay import Replay, STARTING_CASH, execution_settings
 from strategy_review import BACKTEST_RISK, ENTRY_RULES
 
 CASH = float(STARTING_CASH)
+METHODS = ("RL", "PPO", "Bayesian", "Ensemble")
 
 
 def returns(curve):
@@ -75,30 +77,41 @@ def deflated_sharpe(summary, best, trial):
     return normal.cdf((sr - threshold) * sqrt((len(values) - 1) / variance)) if variance > 0 else None
 
 
-def split(days):
+def split(days, folds=2):
     dates = sorted(days)
     if len(dates) < 100:
         raise ValueError("Use at least 100 completed sessions. Five years is preferable.")
-    a, b, c = (len(dates) * i // 10 for i in (6, 7, 8))
+    if not 2 <= folds <= 6:
+        raise ValueError("Use between two and six walk-forward windows.")
+    first = max(4, 8 - folds)
+    cuts = [len(dates) * (first * folds + i * (8 - first)) // (10 * folds)
+            for i in range(folds + 1)]
+    c = cuts[-1]
     development = {d: days[d] for d in dates[:c]}
     test = {d: days[d] for d in dates[c:]}
-    return development, test, [a, b, c]
+    return development, test, cuts
 
 
 def window(days, mode):
-    return Replay({date: rules.get(mode, []) for date, rules in days.items()})
+    return Replay({date: rules.get(mode, []) for date, rules in days.items()},
+                  {date: rules.get("_regime", "unknown") for date, rules in days.items()})
 
 
 def action_for(model):
-    if model["method"] == "Fixed":
-        return lambda _: (model["risk"], model["target_r"])
-    return algorithms.policy(model)
+    action = algorithms.policy(model)
+    action.execution = model.get("execution", {})
+    return action
+
+
+def action_label(action):
+    risk, target = action
+    return f"${float(BACKTEST_RISK) * risk:,.0f} · {target:g}R" if risk else "Skip"
 
 
 def arrangement(rule, model, counts):
     label = ENTRY_RULES[rule]
     budget = float(BACKTEST_RISK)
-    if model["method"] == "RL":
+    if model["method"] in ("RL", "PPO", "Ensemble"):
         choices = [f"{n} × ${budget * risk:,.0f} risk at {target:g}R" if risk else f"{n} skipped"
                    for (risk, target), n in counts.most_common()]
         return f"{label} · validation decisions · " + (", ".join(choices) or "no signals")
@@ -113,19 +126,22 @@ def arrangement(rule, model, counts):
 class Experiment:
     def __init__(self, development, settings):
         self.settings = settings
+        self.enhanced = settings.get("enhanced", False)
+        self.execution = execution_settings(settings)
         self.cost = settings["cost_bps"]
         dates = sorted(development)
-        a, b, c = settings["cuts"]
+        cuts = settings["cuts"]
+        a, c = cuts[0], cuts[-1]
         if c != len(dates) or dates[-1] != settings["validation_end"]:
             raise ValueError("Unexpected development window.")
         self.base = "combined" if settings["mode"] == "search" else settings["mode"]
         self.rules = list(ENTRY_RULES) if settings["mode"] == "search" else [self.base]
 
-        def period(i, j):
-            return {d: development[d] for d in dates[i:j]}
-
-        self.folds = {rule: [(window(period(0, i), rule), window(period(i, j), rule))
-                             for i, j in ((a, b), (b, c))] for rule in self.rules}
+        self.folds = {}
+        for rule in self.rules:
+            replay = window(development, rule)
+            self.folds[rule] = [(replay.period(0, i), replay.period(i, j))
+                                for i, j in zip(cuts, cuts[1:])]
         # The first training window must have enough setups even if every order fills.
         # Never use validation or test outcomes to schedule optimizer updates.
         self.trainable = [rule for rule in self.rules if sum(
@@ -133,9 +149,19 @@ class Experiment:
             for _, row in development[d].get(rule, [])
         ) >= settings["min_trades"]]
 
+    def optimizers(self):
+        if not self.enhanced:
+            return {rule: [algorithms.initialize(self.settings["seed"] + i)
+                           for i in range(len(self.folds[rule]))] for rule in self.trainable}
+        # Named streams keep each rule, fold, method and seed independent.
+        return {rule: {str(seed): [
+                    {method: algorithms.initialize(f"{seed}/{rule}/{i}/{method}", enhanced=True)
+                     for method in METHODS[:-1]} for i in range(len(self.folds[rule]))]
+                    for seed in self.settings["seeds"]} for rule in self.trainable}
+
     def grid(self):
         for rule in self.rules:
-            for risk in (1., .5):
+            for risk in ((1., .5, .25) if self.enhanced else (1., .5)):
                 for target in (2., 1., 1.5, 2.5, 3.):
                     model = dict(method="Fixed", risk=risk, target_r=target)
                     result, models = self.evaluate(rule, fixed=model)
@@ -145,48 +171,77 @@ class Experiment:
                     yield result, models
 
     def cycle(self, optimizers, cycle):
+        if self.enhanced:
+            group, index = divmod(cycle - 1, len(METHODS))
+            rotation, slot = divmod(group, len(self.trainable))
+            rule = self.trainable[slot]
+            seeds = self.settings["seeds"]
+            seed = seeds[rotation % len(seeds)]
+            return self.evaluate(rule, cycle, optimizers[rule][str(seed)], method=METHODS[index], seed=seed)
         # A pair of cycles updates both methods for one rule. Each rule and
         # expanding window has independent optimizer state and random streams.
         rule = self.trainable[((cycle - 1) // 2) % len(self.trainable)]
         return self.evaluate(rule, cycle, optimizers[rule])
 
-    def evaluate(self, rule, cycle=0, optimizers=None, fixed=None):
-        train_results, runs, models = [], [], []
+    def evaluate(self, rule, cycle=0, optimizers=None, fixed=None, method=None, seed=None):
+        train_results, runs, models, examples, diagnostics = [], [], [], [], []
         counts = Counter()
         for i, (train, valid) in enumerate(self.folds[rule]):
             def evaluate_train(action):
                 # step always evaluates the deterministic candidate last.
                 nonlocal result
-                result = metrics([train.run(action, self.cost)], "training")
+                run = train.run(action, self.cost, execution=self.execution)
+                result = metrics([run], "training")
+                if self.enhanced:
+                    result.update(risk_skips=run["risk_skips"], max_held=run["max_held"])
+                    return shaped_reward(result, run, self.settings, list(returns(run["curve"])))
                 return reward(result, self.settings)
 
             result = None
-            if fixed:
-                model = fixed
+            if fixed or method == "Ensemble":
+                model = (dict(fixed) if fixed else
+                         algorithms.ensemble([optimizers[i][m]["latest"] for m in METHODS[:-1]]))
                 score = evaluate_train(action_for(model))
+                if self.enhanced:
+                    score = score[0]
+            elif self.enhanced:
+                state = optimizers[i][method]
+                model, score = algorithms.step(state, evaluate_train, method=method)
+                state["latest"] = model
+                diagnostics.append(state["diagnostics"])
             else:
                 model, score = algorithms.step(optimizers[i], evaluate_train)
+            if self.enhanced:
+                model = dict(model, execution=self.execution)
             train_results.append(dict(result, reward=score))
             models.append(model)
             policy = action_for(model)
 
-            def counted(features):
-                action = policy(features)
+            def counted(stamp, symbol, features, action, blocked, regime):
                 counts[action] += 1
-                return action
+                if self.enhanced and len(examples) < (i + 1) * 2:
+                    why = algorithms.explain(model, features)
+                    if blocked:
+                        why += f" Blocked by {blocked.lower()}."
+                    examples.append(dict(date=stamp, symbol=symbol, action=action_label(action),
+                                         reason=why, regime=regime))
 
-            runs.append(valid.run(counted, self.cost))
+            runs.append(valid.run(policy, self.cost, execution=self.execution, observe=counted))
 
         current = metrics(runs, models[-1]["method"], cycle, train_results[-1]["sharpe"])
         current.update(entry_rule=rule, arrangement=arrangement(rule, models[-1], counts))
-        current["folds"] = [dict(training=t["sharpe"], reward=t["reward"],
-                                 validation=metrics([v], "validation")["sharpe"], closed=v["closed"])
-                            for t, v in zip(train_results, runs)]
-        current["eligible"] = (
-            all(t["closed"] >= self.settings["min_trades"] and t["roi"] > 0
-                and t["drawdown"] <= self.settings["max_drawdown"] for t in train_results)
-            and all(v["closed"] > 0 for v in runs)
-            and current["closed"] >= self.settings["min_trades"]
-            and current["drawdown"] <= self.settings["max_drawdown"]
-            and current["sharpe"] is not None and current["roi"] > 0)
+        validation = [metrics([run], "validation") for run in runs]
+        current["folds"] = [
+            dict(training=t["sharpe"], reward=t["reward"], train_roi=t["roi"],
+                 train_drawdown=t["drawdown"], train_closed=t["closed"],
+                 validation=v["sharpe"], closed=v["closed"], validation_roi=v["roi"],
+                 validation_drawdown=v["drawdown"], max_held=t.get("max_held"),
+                 train_risk_skips=t.get("risk_skips"), diagnostics=diagnostics[i] if diagnostics else {})
+            for i, (t, v) in enumerate(zip(train_results, validation))]
+        eligibility(train_results, validation, current, self.settings)
+        if self.enhanced:
+            current.update(seed=seed, examples=examples, regimes=regime_performance(runs, returns),
+                           actions={action_label(k): n for k, n in counts.most_common()},
+                           risk_skips=sum(r["risk_skips"] for r in runs),
+                           diagnostics=diagnostics[-1] if diagnostics else {})
         return current, models

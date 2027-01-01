@@ -145,18 +145,27 @@ def _open_positions(ledger):
 
 def _details(ledger, model):
     risk = "the selected risk budget" if model else f"${BACKTEST_RISK:,.0f}"
+    execution = model["model"].get("execution") if model else None
+    gaps = "Gaps settle at the stop or target price."
+    friction = "Slippage and dividends are excluded."
+    if execution:
+        gaps = "Stops gapped through settle at the open. Targets settle at their limit."
+        friction = (f'Costs include {execution["slippage_bps"]:g} bps of slippage per side. '
+                    f'Open and pending orders use at most {execution["max_positions"]} slots and '
+                    f'{execution["max_open_risk"]:.1%} of equity in planned risk at order placement. '
+                    'Dividends are excluded.')
     costs = ("P&amp;L and returns include simulated fees. Realised R measures the price move before fees."
              if model else "Returns exclude commissions.")
     assumptions = f'''<p>Shares = {risk} ÷ (fill price − stop price).
         The simulation allows fractional shares and skips entries
-        when cash cannot cover the full position. Gaps settle at the stop or target price.</p>
+        when cash cannot cover the full position. {gaps}</p>
         <p>Pre-period candles supply context only. Each session uses completed daily
         candles and weeks available by then. Breakout and pullback orders become trades only when
         filled on a later session. Stops and targets apply from the fill through the last session.
         When both exits are touched and their order is unknown, the simulator takes the stop.</p>
         <p>ROI includes open shares at the final close. Sharpe divides the mean daily return by its
         sample standard deviation and scales it by √252. Cash days count and the risk-free rate is 0%.
-        {costs} Slippage and dividends are excluded. The broker applies separate screening
+        {costs} {friction} The broker applies separate screening
         and intraday quote checks when submitting orders.</p>'''
     if "positions" not in ledger:
         return "<h2>Replay assumptions</h2>" + assumptions
@@ -172,16 +181,18 @@ def _terms(model, ledger):
         return (f'<strong>1R = ${BACKTEST_RISK:,.0f}</strong> ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital)'
                 f' · Stop −${BACKTEST_RISK:,.0f} (−1R) · Target +${BACKTEST_RISK * REWARD_R:,.0f} (+{REWARD_R}R)')
     policy = model["model"]
-    if policy["method"] == "RL":
-        terms = (f'Skip or risk ${BACKTEST_RISK / 2:,.0f} or ${BACKTEST_RISK:,.0f}'
-                 ' · Targets from 1R to 3R')
+    if policy["method"] in ("RL", "PPO", "Ensemble"):
+        sizes = "$250, $500 or $1,000" if policy.get("execution") else "$500 or $1,000"
+        terms = f'Skip or risk {sizes} · Targets from 1R to 3R'
     else:
         risk = policy["risk"] if policy["method"] == "Fixed" else policy["size"]
         target = policy["target_r"] if policy["method"] == "Fixed" else policy["target"]
         terms = f'Risk ${float(BACKTEST_RISK) * risk:,.0f} · Target {target:g}R'
     cycle = f' · Cycle {model["cycle"]}' if model["cycle"] else ""
+    total_bps = model["cost_bps"] + policy.get("execution", {}).get("slippage_bps", 0)
+    cost_label = "Costs" if policy.get("execution") else "Fees"
     return (f'<strong>{escape(model["method"])} · Run {model["run_id"]}{cycle}</strong>'
-            f' · {terms} · {model["cost_bps"]:g} bps per side · Fees ${ledger["fees"]:,.2f}')
+            f' · {terms} · {total_bps:g} bps per side · {cost_label} ${ledger["fees"]:,.2f}')
 
 
 def _results(title, mode, ledger, stock_table="", *, model=None):
@@ -203,6 +214,8 @@ def _results(title, mode, ledger, stock_table="", *, model=None):
     targets, stops = _exit_counts(ledger)
     realised = format(ledger["realised_r"], "+,.2f" if model else "+,.0f")
     skips = f' · Skipped for insufficient cash {ledger["cash_skips"]:,}' if ledger["cash_skips"] else ""
+    if ledger.get("risk_skips"):
+        skips += f' · Blocked by portfolio limits {ledger["risk_skips"]:,}'
     return f'''<div class="backtest-heading"><h2>{escape(title)}</h2>
         <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p>
         <p>{_terms(model, ledger)}</p>

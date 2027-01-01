@@ -8,6 +8,7 @@ import dr1
 import paper
 import weekly
 from langfuse_trace import call_tool, observe
+from learning_features import Market, annotate
 from learning_replay import Replay, sparse_sessions
 from portfolio import replay_days
 from risk_agent import FIXED_RISK as BACKTEST_RISK
@@ -92,17 +93,23 @@ def instructions(rows, events, mode):
 
 
 def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False,
-            symbol=None, policy=None, cost_bps=0):
+            symbol=None, policy=None, cost_bps=0, context_bars=None):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
     annotated, decisions, scheduled = instructions(rows, events, mode)
     if policy is None:
         ledger = paper.replay(annotated, record_equity=backtesting,
                               fixed_risk=BACKTEST_RISK if backtesting else None)
     else:
+        # An independent replay knows the stock's own history. Cross-sectional
+        # inputs remain neutral until the portfolio has collected all symbols.
+        if context_bars is not None:
+            profile = annotate(annotated, context_bars)
         days = {row["time"]: [(symbol, row)] for row in annotated}
         ledger = Replay(days).run(policy, cost_bps, ledger=True)
         ledger["position"] = ledger.pop("positions").get(symbol)
         ledger["pending"] = ledger["pending"].get(symbol)
+        if include_sessions and context_bars is not None:
+            ledger["market_profile"] = profile
     if include_sessions:
         # Replay the original instructions against shared cash, including unfilled orders.
         ledger["sessions"] = annotated
@@ -201,7 +208,9 @@ def backtest_window(daily, start: date, end: date, mode, *, selection):
     until = ((end - epoch).days + 1) * DAY
     # A daily setup on day one can use the last already-completed week.
     first_release = _saturday(((start - epoch).days + 1) * DAY)
-    rows, events, _, _ = _signal_history(daily, until, selection, mode=mode, first_release=first_release)
+    # Keep optional dated sector metadata out of DR1's OHLCV scanner.
+    prices = (bar[:6] for bar in daily)
+    rows, events, _, _ = _signal_history(prices, until, selection, mode=mode, first_release=first_release)
     first = start.isoformat()
     window = [row for row in rows if row["time"] >= first]
     if not window:
@@ -212,9 +221,13 @@ def backtest_window(daily, start: date, end: date, mode, *, selection):
 def backtest(daily, start: date, end: date, mode="combined", *, selection=None, include_sessions=False,
              symbol=None, policy=None, cost_bps=0):
     """Replay original DR1 or an explicitly supplied frozen policy over the inclusive window."""
+    context_bars = None
+    if getattr(policy, "execution", None):
+        # Prices may be an iterator. Both scan and indicators need the warmup.
+        context_bars = daily = list(daily)
     window, events = backtest_window(daily, start, end, mode, selection=selection)
     ledger = _ledger(window, events, mode, backtesting=True, include_sessions=include_sessions,
-                     symbol=symbol, policy=policy, cost_bps=cost_bps)
+                     symbol=symbol, policy=policy, cost_bps=cost_bps, context_bars=context_bars)
     return _performance(ledger)
 
 
@@ -225,13 +238,18 @@ class PortfolioBacktest:
         self.days = {}
         self.policy = policy
         self.cost_bps = cost_bps
+        self.market = Market() if getattr(policy, "execution", None) else None
 
     def add(self, symbol, ledger):
         if self.policy is not None:
             # Reconsider every setup using shared cash and drawdown, including stock-level skips.
+            if self.market is not None:
+                self.market.add(ledger.get("market_profile", ()))
             for row in ledger["sessions"]:
                 self.days.setdefault(row["time"], [])
             for row in sparse_sessions(ledger["sessions"]):
+                if self.market is not None and row.get("confirmed_entry"):
+                    row = row.copy()  # Keep the independent stock ledger unchanged.
                 self.days[row["time"]].append((symbol, row))
             return
         # Before the first order only the calendar matters. After it we need
@@ -248,7 +266,11 @@ class PortfolioBacktest:
         if not self.days:
             raise ValueError("No stocks have usable price history for this period.")
         if self.policy is not None:
-            return _performance(Replay(self.days).run(self.policy, self.cost_bps, ledger=True))
+            regimes = None
+            if self.market is not None:
+                self.market.apply(self.days)
+                regimes = self.market.regimes()
+            return _performance(Replay(self.days, regimes=regimes).run(self.policy, self.cost_bps, ledger=True))
         days = ((date.fromisoformat(day), sorted(rows)) for day, rows in sorted(self.days.items()))
         return _performance(replay_days(days, record_equity=True, fixed_risk=BACKTEST_RISK))
 

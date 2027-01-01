@@ -30,10 +30,11 @@
 .learning button:disabled {opacity:.65; cursor:wait}
 #learning-state {padding:6px 12px; background:#dce6ed; color:#304e63; border-radius:18px}
 #learning-state[data-state=running], #learning-state[data-state=completed] {background:#d1ede5; color:#075c47}
-#learning-state[data-state=paused] {background:#fce9b5; color:#7a500c}
+#learning-state[data-state=paused], #learning-state[data-state=archived] {background:#fce9b5; color:#7a500c}
 #learning-state[data-state=error], #learning-error:not(:empty) {background:#fae7e8; color:#8c2530}
 #learning-error:not(:empty), .learning-note {padding:10px 14px; border-radius:6px}
 .learning-note {background:#e2ecf3; color:#29465d}
+.learning-archived {background:#fff2cf; color:#694512}
 .learning section {padding:16px}
 .learning-run {justify-content:space-between}
 .learning-run p {margin-top:3px}
@@ -46,25 +47,50 @@
 .learning-summary .learning-selected {padding:12px 14px; margin-top:12px; color:#1c4156;
   background:#ecf4fa; border-left:3px solid #175d85; font-size:15px}
 .learning-caution {color:#855000; font-weight:600}
+.learning-rejection {min-width:12rem; max-width:21rem; white-space:normal; line-height:1.45; color:#72501c}
+.learning-seeds {display:block; margin-top:7px; font-size:12px; color:#526574; line-height:1.45;
+  min-width:7rem; max-width:12rem; white-space:normal}
 .learning .learning-rule {min-width:12rem; max-width:25rem; text-align:left; white-space:normal; line-height:1.45}
 .learning-charts {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:14px}
 .learning-charts section {margin:0}
+.learning-charts section:only-child {grid-column:1/-1}
 .learning-legend {margin:10px 0; font-size:13px; color:#455e70}
-.learning-legend span::before {display:inline-block; content:""; width:22px; vertical-align:middle;
-  border-top:3px solid var(--line); margin-right:7px}
+.learning-legend label {cursor:pointer; display:flex; align-items:center; gap:6px; padding:4px 0}
+.learning-legend input {accent-color:var(--line); margin:0; width:16px; height:16px}
+.learning-plot:has([data-line="0"]:not(:checked)) svg .line-0,
+.learning-plot:has([data-line="1"]:not(:checked)) svg .line-1,
+.learning-plot:has([data-line="2"]:not(:checked)) svg .line-2,
+.learning-plot:has([data-line="3"]:not(:checked)) svg .line-3 {display:none}
 .learning .line-0 {--line:#3566a3}
 .learning .line-1 {--line:#007364}
 .learning .line-2 {--line:#a35708}
-.learning-legend span.line-0::before {border-top-style:dashed}
+.learning .line-3 {--line:#7c4092}
 .learning-chart {display:block; width:100%; max-height:290px}
 .learning-chart line {stroke:#d9e4eb}
 .learning-chart text {font:12px "Segoe UI",sans-serif; fill:#475f70}
 .learning-chart path {stroke:var(--line); stroke-width:2.5; stroke-linejoin:round; fill:none}
 .learning-chart circle {fill:var(--line)}
+.learning-chart circle:hover {stroke:#1d3040; stroke-width:2px}
 .learning-chart .line-0 path {stroke-dasharray:6 4}
+.learning-chart .line-3 path {stroke-dasharray:3 3}
 .learning .account-table {padding:0; margin:14px 0}
+.learning .learning-charts .account-table {margin:0}
 .learning .account-table h2 {padding:16px}
 .learning .account-scroll {max-height:27rem}
+.learning-bar {display:block; height:6px; margin-top:5px; border-radius:6px; background:#dfe9ef; overflow:hidden}
+.learning-bar i {display:block; height:100%; background:#087d72}
+.learning-bar.over-limit i {background:#ad5706}
+.learning-decisions {margin:14px 0; padding:16px; background:white; border:1px solid var(--panel-border);
+  border-radius:var(--panel-radius)}
+.learning-decisions summary {font-size:16px; color:#1d3040}
+.learning-decisions[open] summary {margin-bottom:14px}
+.learning-decisions .learning-charts:empty {display:none}
+.learning-decisions .learning-charts:last-child, .learning-decisions>.account-table:last-child {margin-bottom:0}
+.learning-actions {padding:0; margin:14px 0 0; list-style:none; display:grid; gap:8px}
+.learning-actions li {display:grid; grid-template-columns:minmax(8rem,1fr) 2fr 4rem; align-items:center;
+  gap:10px; font-size:13px}
+.learning-actions .learning-bar {height:9px; margin:0}
+.learning-actions strong {text-align:right}
 @media(max-width:1160px) {
   .learning-command-grid {grid-template-columns:1fr}
   .learning-command-grid .learning-command {grid-template-columns:10rem minmax(0,1fr) auto}
@@ -83,4 +109,6 @@
   .learning-run div+div {text-align:left}
   .learning-chart text {font-size:14px}
   .learning section {padding:12px}
+  .learning-decisions {padding:10px}
+  .learning-actions li {grid-template-columns:minmax(6rem,1fr) 1fr 3rem}
 }

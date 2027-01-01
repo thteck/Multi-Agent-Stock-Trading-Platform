@@ -125,6 +125,62 @@ class LearningDashboardTests(unittest.TestCase):
         self.assertIn("Waiting for measurable results.", body)
         self.assertNotRegex(body.lower(), r'(?:cx|cy|d)="[^"]*(?:nan|inf)')
 
+    def test_archived_run_offers_exact_cached_market_dates_but_no_resume(self):
+        self.worker.status.return_value = dict(state="running", compatible=False, message="Training locally.",
+                                               source="US listings", start="2021-12-15", end="2026-12-14")
+        status, page = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn('data-actions="" data-state="archived"', page)
+        self.assertIn("saved run is read-only", page)
+        self.assertNotIn("Training locally.", page)
+        self.assertIn('<div id="learning-workflow" hidden>', page)
+        self.assertRegex(page, r'id="learning-offline" value="prepare --market --start 2021-12-15 '
+                               r'--end 2026-12-14 .*--offline"\s+checked>')
+        self.assertIn("--limit 240 --folds 4 --seeds 42 43 44", page)
+        self.assertIn("--max-positions 5 --max-open-risk 0.03 --slippage-bps 2", page)
+        self.worker.control.assert_not_called()
+
+    def test_enhanced_diagnostics_show_whole_run_and_recent_samples_separately(self):
+        base = dict(method="DR1", cycle=0, entry_rule="combined", sharpe=.3, train_sharpe=.1,
+                    roi=.03, drawdown=.10, fills=30, closed=26, eligible=True, curve=[100000, 103000])
+        fold = dict(training=.66, validation=.75, train_roi=.11, validation_roi=.06,
+                    train_drawdown=.12, validation_drawdown=.06, train_closed=184, closed=17, reward=.46,
+                    max_held=5, train_risk_skips=21)
+        first = dict(base, method="PPO", cycle=1, seed=42, sharpe=.81, folds=[fold] * 4,
+                     diagnostics=dict(entropy=.62, learning_rate=.0015, decisions=128, stale_steps=12, stagnant=True))
+        second = dict(first, method="Ensemble", cycle=2, seed=43, diagnostics={}, sharpe=None)
+        latest = dict(first, cycle=3, seed=43, eligible=False, sharpe=.5,
+                      folds=[fold, fold, fold, dict(fold, train_drawdown=.1825, rejections=["Training drawdown"])],
+                      rejections=["Training drawdown", "Bad <reason>"], diagnostics=dict(entropy=None),
+                      actions={"$500 · 2R": 13, "Skip": 3}, risk_skips=7,
+                      regimes={"bull": dict(days=25, roi=.09, sharpe=1.1),
+                               "unknown": dict(days=1, roi=0, sharpe=None)},
+                      examples=[dict(symbol="<A>", date="2025-03-05", regime="bull", action="Skip",
+                                     reason="low <script> & high")])
+        run = dict(state="running", mode="search", compatible=True, enhanced=True, baseline=base, current=latest,
+                   best=first, history=[first, second, latest], seeds=[42, 43], folds_count=4, cost_bps=5,
+                   max_drawdown=.15, max_positions=5, max_open_risk=.03, slippage_bps=2,
+                   method_stats={"PPO": dict(trials=27, eligible=4, rejections={"Training drawdown": 19},
+                                             seeds={"42": dict(trials=14, eligible=3),
+                                                    "43": dict(trials=13, eligible=1)}),
+                                 "Ensemble": dict(trials=14, eligible=0, rejections={})})
+        self.worker.status.return_value = run
+        status, page = self.request("/learning/status")
+        self.assertEqual(status, 200)
+        for text in ("4 consecutive walk-forward windows", "Slippage 2 bps", "Open risk limit 3.00%",
+                     "Validation Sharpe by method", "Eligibility by method", "4 / 27", "Training drawdown (19)",
+                     "Training by seed", "Seeds 42, 43", "Stagnation detected in 1 of 3 groups", "62.00%",
+                     "0.0015", "Walk-forward stability", "18.25%", "learning-bar over-limit",
+                     "Validation actions", "16 decisions", "Market regimes · Cycle 3", "Bull", "9.00%",
+                     "Seed 42 3/14", "Portfolio limits blocked 7 orders", "Peak positions in training",
+                     "Decision examples · Cycle 3", "&lt;A&gt;", "low &lt;script&gt; &amp; high",
+                     "Bad &lt;reason&gt;", 'data-preserve="Validation Sharpe by method-1"'):
+            self.assertIn(text, page)
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("None", page)
+        self.assertEqual(page.count('role="img"'), 3)
+        self.worker.control.assert_not_called()
+
     def test_controls_require_origin_host_token_and_known_action(self):
         for path in ("/learning", "/learning/status"):
             self.assertEqual(self.request(path, host="elsewhere:8765")[0], 403)

@@ -4,9 +4,17 @@
   const state = document.getElementById('learning-state');
   const warning = document.getElementById('learning-error');
   let panel = document.getElementById('learning-status');
-  let timer, pending;
+  let timer, pending, lastFragment;
 
-  const windows = document.querySelector('.learning-commands input');
+  const windows = document.getElementById('learning-venv');
+  const pyenv = document.getElementById('learning-pyenv');
+  const offline = document.getElementById('learning-offline');
+  if (pyenv) {
+    pyenv.parentElement.hidden = false;
+    pyenv.addEventListener('change', () => { if (pyenv.checked) windows.checked = false; });
+    windows.addEventListener('change', () => { if (windows.checked) pyenv.checked = false; });
+  }
+  if (offline) offline.parentElement.hidden = false;
   windows.parentElement.hidden = false;
   for (const row of document.querySelectorAll('.learning-command')) {
     const code = row.querySelector('code');
@@ -14,10 +22,15 @@
     const args = code.textContent.slice('python'.length);
     let reset;
     function updateCommand() {
-      code.textContent = (windows.checked ? windows.value : 'python') + args;
+      const useCache = offline?.checked && args.startsWith(' learning.py prepare ');
+      const command = useCache ? ' learning.py ' + offline.value : args;
+      const python = windows.checked ? windows.value : pyenv?.checked ? pyenv.value : 'python';
+      code.textContent = python + command;
       copy.textContent = 'Copy';
     }
     windows.addEventListener('change', updateCommand);
+    pyenv?.addEventListener('change', updateCommand);
+    offline?.addEventListener('change', updateCommand);
     updateCommand();
     copy.hidden = false;
     copy.addEventListener('click', async () => {
@@ -36,12 +49,35 @@
   function controls() {
     const name = panel.dataset.state;
     const label = name === 'empty' ? 'No data' : name[0].toUpperCase() + name.slice(1);
+    document.getElementById('learning-workflow').hidden = name === 'archived';
     if (state.textContent !== label) state.textContent = label;
     state.dataset.state = name;
     const actions = panel.dataset.actions.split(' ');
     for (const button of buttons) {
       button.hidden = !actions.includes(button.value);
       button.disabled = false;
+    }
+  }
+
+  function updatePanel(next) {
+    // Keep the same filters, disclosures, table scroll offsets and keyboard focus after a poll.
+    const previous = new Map();
+    const elements = '[data-preserve], .account-scroll';
+    const key = node => node.dataset.preserve || node.getAttribute('aria-label');
+    const focusTarget = node => node.tagName === 'DETAILS' ? node.querySelector('summary') : node;
+    for (const node of panel.querySelectorAll(elements)) {
+      previous.set(key(node), {checked: node.checked, open: node.open,
+        left: node.scrollLeft, top: node.scrollTop, focused: document.activeElement === focusTarget(node)});
+    }
+    panel.replaceWith(next);
+    panel = next;
+    for (const node of panel.querySelectorAll(elements)) {
+      const old = previous.get(key(node));
+      if (!old) continue;
+      if (node.tagName === 'INPUT') node.checked = old.checked;
+      else if (node.tagName === 'DETAILS') node.open = old.open;
+      else node.scrollTo(old.left, old.top);
+      if (old.focused) focusTarget(node).focus({preventScroll: true});
     }
   }
 
@@ -52,22 +88,14 @@
     try {
       const response = await fetch('/learning/status', {cache: 'no-store', signal: controller.signal});
       if (!response.ok) throw Error();
-      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-      const next = doc.getElementById('learning-status');
-      if (!next) throw Error();
+      const fragment = await response.text();
       if (pending !== controller) return;
-      if (!panel.isEqualNode(next)) {
-        const offsets = new Map();
-        for (const table of panel.querySelectorAll('.account-scroll')) {
-          offsets.set(table.ariaLabel, [table.scrollLeft, table.scrollTop, document.activeElement === table]);
-        }
-        panel.replaceWith(next);
-        panel = next;
-        for (const table of panel.querySelectorAll('.account-scroll')) {
-          const [left, top, focused] = offsets.get(table.ariaLabel) || [0, 0, false];
-          table.scrollTo(left, top);
-          if (focused) table.focus({preventScroll: true});
-        }
+      if (fragment !== lastFragment) {
+        const doc = new DOMParser().parseFromString(fragment, 'text/html');
+        const next = doc.getElementById('learning-status');
+        if (!next) throw Error();
+        updatePanel(next);
+        lastFragment = fragment;
       }
       controls();
       if (warning.dataset.stale) {

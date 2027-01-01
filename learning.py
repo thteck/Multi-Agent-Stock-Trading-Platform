@@ -11,9 +11,10 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-import learning_algorithms as algorithms
 from learning_data import ROOT, compile_days, public_history, local_history, revision
 from learning_experiment import Experiment, action_for, deflated_sharpe, metrics, split, window
+from learning_replay import execution_settings
+from risk_agent import MAX_POSITIONS
 from strategy_review import ENTRY_RULES
 
 
@@ -23,8 +24,8 @@ def encode(data):
 
 def version():
     digest = hashlib.sha256(revision().encode())
-    for name in ("learning", "learning_experiment", "learning_algorithms"):
-        digest.update(Path(__file__).with_name(name + ".py").read_bytes())
+    for name in ("learning", "learning_experiment", "learning_objective", "learning_algorithms", "learning_ppo"):
+        digest.update(Path(__file__).with_name(name + ".py").read_text(encoding="utf-8").encode())
     return digest.hexdigest()
 
 
@@ -65,9 +66,9 @@ def latest(db):
 def register(days, accepted, excluded, source, options):
     if not accepted:
         raise ValueError("No usable history. Check the dates and data source.")
-    development, test, cuts = split(days)
+    development, test, cuts = split(days, options.get("folds_count", 2))
     dates = sorted(days)
-    a, _, c = cuts
+    a, c = cuts[0], cuts[-1]
     settings = dict(state="ready", cycles=0, elapsed=0., message="Ready for offline training.",
                     start=dates[0], end=dates[-1], validation_start=dates[a], validation_end=dates[c-1],
                     test_start=dates[c], cuts=cuts, source=source, symbols=len(accepted),
@@ -75,9 +76,8 @@ def register(days, accepted, excluded, source, options):
     experiment = Experiment(development, settings)
     if not experiment.trainable:
         raise ValueError("Too few DR1 setups in the first training window. Supply more history or more stocks.")
-    settings.update(trainable=experiment.trainable, leaders={})
-    checkpoint = dict(optimizers={rule: [algorithms.initialize(settings["seed"] + i) for i in range(2)]
-                                  for rule in experiment.trainable}, moments={}, best_models=None)
+    settings.update(trainable=experiment.trainable, leaders={}, method_stats={})
+    checkpoint = dict(optimizers=experiment.optimizers(), moments={}, best_models=None)
     comparisons = []
     for result, models in experiment.grid():
         if result["method"] == "DR1":
@@ -91,7 +91,8 @@ def register(days, accepted, excluded, source, options):
     settings["comparisons"] = []
     for result, models in comparisons:
         consider(settings, checkpoint, result, models)
-        settings["comparisons"].append({k: v for k, v in result.items() if k not in ("curve", "folds")})
+        settings["comparisons"].append({k: v for k, v in result.items()
+                                        if k not in ("curve", "folds", "examples", "actions", "regimes")})
     if settings["benchmark"]:
         gross = metrics([window(days, experiment.base).run(None, 0)], "DR1")
         settings.update(full_gross_sharpe=gross["sharpe"], full_gross_fills=gross["fills"])
@@ -155,6 +156,11 @@ def status():
         items = db.execute("SELECT result FROM trials WHERE run=? ORDER BY cycle DESC LIMIT 100",
                            (data["id"],)).fetchall()
         data["history"] = [json.loads(r) for r, in reversed(items)]
+    data["compatible"] = data.get("version") == version()
+    if not data["compatible"]:
+        data.update(state="archived", message="This experiment uses a different training version. "
+                    "Prepare a new experiment to use the current trainer. Saved records are unchanged.")
+        return data
     if data["state"] == "running":
         try:
             worker_lock().close()
@@ -189,6 +195,16 @@ def consider(data, checkpoint, current, models):
 
 def save_cycle(db, checkpoint, current, models, elapsed):
     with edit(db) as data:
+        stats = data.setdefault("method_stats", {}).setdefault(
+            current["method"], dict(trials=0, eligible=0, rejections={}, seeds={}))
+        stats["trials"] += 1
+        stats["eligible"] += int(current["eligible"])
+        for reason in current["rejections"]:
+            stats["rejections"][reason] = stats["rejections"].get(reason, 0) + 1
+        if current.get("seed") is not None:
+            seed = stats["seeds"].setdefault(str(current["seed"]), dict(trials=0, eligible=0))
+            seed["trials"] += 1
+            seed["eligible"] += int(current["eligible"])
         consider(data, checkpoint, current, models)
         data["current"] = current
         data["cycles"] = current["cycle"]
@@ -231,6 +247,8 @@ def control(action, *, background=True, limit=None):
         raise ValueError("Prepare data first.")
     if action in ("pause", "stop"):
         with closing(database()) as db, edit(db) as data:
+            if data["version"] != version():
+                raise ValueError("Archived run. Prepare a new experiment to use the current trainer.")
             if data["state"] != "running" and not (action == "stop" and data["state"] == "paused"):
                 raise ValueError("No active training to pause or stop.")
             state = "paused" if action == "pause" else "stopped"
@@ -253,7 +271,7 @@ def control(action, *, background=True, limit=None):
                 raise ValueError("Extend with train --limit above the saved cycle count, or 0 for continuous.")
             if data["limit"] < 0 or (not data["limit"] and data["delay"] < 1):
                 raise ValueError("Continuous training requires a delay of at least one second. Use a nonnegative limit.")
-            data.update(state="running", message="Training locally. Each cycle saves both optimizers.")
+            data.update(state="running", message="Training locally. Each cycle saves optimizer state.")
         if background:
             threading.Thread(target=train, args=(lock,), daemon=True, name="DR1 training").start()
         else:
@@ -271,7 +289,8 @@ def _promotion_decision(data, days, incumbent):
         rule = incumbent["entry_rule"]
         if data["mode"] not in ("search", rule):
             return False, "This run lacks the current model's entry rule. Use search mode to compare both."
-        result = window(days, rule).run(action_for(incumbent["model"]), data["cost_bps"])
+        result = window(days, rule).run(action_for(incumbent["model"]), data["cost_bps"],
+                                        execution=execution_settings(data))
         data["test_incumbent"] = metrics([result], incumbent["method"], incumbent["cycle"])
         data["test_incumbent"]["run_id"] = incumbent["run_id"]
         comparisons.append(data["test_incumbent"])
@@ -298,10 +317,11 @@ def final_test():
             raise ValueError("No eligible candidate beat DR1. Holdout remains closed.")
         days, checkpoint = load(db, data, test=True)
         models = checkpoint["best_models"]
-        base = window(days, data["baseline"]["entry_rule"]).run(None, data["cost_bps"])
+        execution = execution_settings(data)
+        base = window(days, data["baseline"]["entry_rule"]).run(None, data["cost_bps"], execution=execution)
         data["test_baseline"] = metrics([base], "DR1")
         action = action_for(models[-1])
-        result = window(days, data["best"]["entry_rule"]).run(action, data["cost_bps"])
+        result = window(days, data["best"]["entry_rule"]).run(action, data["cost_bps"], execution=execution)
         data["test"] = metrics([result], models[-1]["method"],
                                data["best"]["cycle"], data["best"]["train_sharpe"])
         promoted, reason = _promotion_decision(data, days, _promoted_model(db))
@@ -317,6 +337,27 @@ def prepare(args):
         raise ValueError("Invalid costs, drawdown, trade count, target, cycle limit or delay.")
     if args.limit == 0 and args.delay < 1:
         raise ValueError("Use a delay of at least one second for continuous training.")
+    if args.classic and any(v is not None for v in (args.folds, args.seeds, args.max_positions,
+                                                    args.max_open_risk, args.slippage_bps)):
+        raise ValueError("Enhanced execution, seeds and window options cannot be used with --classic.")
+    enhanced = {}
+    if not args.classic:
+        if args.benchmark:
+            raise ValueError("The full-period gross benchmark opens reserved dates. Use it only with --classic.")
+        first = 42 if args.seed is None else args.seed
+        seeds = args.seeds or [first, first + 1, first + 2]
+        slots = MAX_POSITIONS if args.max_positions is None else args.max_positions
+        budget = .03 if args.max_open_risk is None else args.max_open_risk
+        slippage = 2. if args.slippage_bps is None else args.slippage_bps
+        if len(set(seeds)) != len(seeds):
+            raise ValueError("Supply distinct seeds.")
+        if slots < 1 or not 0 < budget <= 1 or not 0 <= slippage < 10000 - args.cost_bps:
+            raise ValueError("Invalid position limit, risk budget or combined execution costs.")
+        enhanced = dict(enhanced=True, seeds=seeds, folds_count=args.folds or 4,
+                        max_positions=slots, max_open_risk=budget, slippage_bps=slippage)
+        args.seed = seeds[0]
+    elif args.seed is None:
+        args.seed = 42
     market = args.symbols is None and args.history is None
     if args.sample is not None and (not market or args.sample < 1):
         raise ValueError("Use --sample with --market and a positive sample size.")
@@ -335,7 +376,7 @@ def prepare(args):
         raise ValueError("Less than 80% market coverage. Retry preparation to fill missing histories.")
     options = {k: vars(args)[k] for k in ("mode", "limit", "cost_bps", "max_drawdown", "target",
                                         "seed", "min_trades", "delay", "benchmark")}
-    register(days, accepted, excluded, source, options)
+    register(days, accepted, excluded, source, {**options, **enhanced})
 
 
 def main():
@@ -352,9 +393,16 @@ def main():
     setup.add_argument("--start", type=date.fromisoformat, required=True)
     setup.add_argument("--end", type=date.fromisoformat, required=True)
     setup.add_argument("--mode", choices=[*ENTRY_RULES, "search"], default="search")
-    setup.add_argument("--limit", type=int, default=0, help="Total cycles, 0 for continuous")
+    setup.add_argument("--limit", type=int, default=240, help="Total cycles, 0 for continuous")
     setup.add_argument("--delay", type=float, default=15., help="Seconds between cycles")
-    setup.add_argument("--seed", type=int, default=42)
+    setup.add_argument("--classic", action="store_true", help="Use the original two-window RL/Bayesian search")
+    streams = setup.add_mutually_exclusive_group()
+    streams.add_argument("--seed", type=int, help="First of three consecutive seeds, or single classic seed")
+    streams.add_argument("--seeds", type=int, nargs="+", help="Independent training seeds (default 42 43 44)")
+    setup.add_argument("--folds", type=int, choices=range(2, 7), help="Walk-forward windows (default 4)")
+    setup.add_argument("--max-positions", type=int, help="Open and pending symbols (default 5)")
+    setup.add_argument("--max-open-risk", type=float, help="Total planned risk as a fraction of equity (default .03)")
+    setup.add_argument("--slippage-bps", type=float, help="Additional friction per filled side (default 2)")
     setup.add_argument("--min-trades", type=int, default=10)
     setup.add_argument("--cost-bps", type=float, default=5.)
     setup.add_argument("--max-drawdown", type=float, default=.15)

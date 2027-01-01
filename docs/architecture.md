@@ -194,12 +194,12 @@ flowchart TD
 |---|---|---|
 | Paper selector | $1,000 planned risk at entry, whole shares, five-symbol capacity | The broker reports the actual fills. The selector checks quotes, eligibility, liquidity, reservations and buying power. |
 | Original DR1 backtest | $1,000 risk at the actual simulated fill, fractional shares | Full funding required. Gaps through an exit settle at the bracket price. No simulated fees. |
-| Tested policy backtest | Saved policy can skip, size or change the target. Fractional shares at fill. | [`Replay.run`](../learning_replay.py) recomputes decisions with portfolio cash and drawdown. It charges the saved per-side costs and uses bracket prices on exit gaps. |
+| Tested policy backtest | Saved policy can skip, size or change the target. Fractional shares at fill. | [`Replay.run`](../learning_replay.py) recomputes decisions with portfolio cash and drawdown. Enhanced runs reserve slots and planned risk, charge saved costs including slippage and settle gap stops at the open. |
 | Local account and strategy comparison | 1% of current equity at fill, whole shares capped by cash | [`portfolio.replay_days`](../portfolio.py) or `paper.replay` uses the opening price for gaps beyond an exit. No simulated fees. |
 
 The standard selector does not write `market.sqlite3`. [`monitor.collect`](../monitor.py) maintains the optional single-symbol feed. [`market_scan.run_market`](../market_scan.py) is a legacy Python function for weekly scanning and local account observations. It has no standalone command-line entry point. [`execute_pending`](../execution.py) explicitly rejects SQLite order submission.
 
-Backtests omit slippage and dividends. Current directories can omit delisted stocks, and later downloads can revise prices. A historical replay does not reproduce the selector's intraday checks. See [backtest assumptions](../README.md#how-the-replay-works).
+Original DR1 and classic backtests omit slippage. All backtests omit dividends. Current directories can omit delisted stocks, and later downloads can revise prices. A historical replay does not reproduce the selector's intraday checks. See [backtest assumptions](../README.md#how-the-replay-works).
 
 ## Offline learning
 
@@ -210,8 +210,8 @@ flowchart TD
     Source["Yahoo, CSV or SQLite"] --> Prep["Prepare DR1 instructions"]
     Prep --> Dev["First 80% of sessions"]
     Prep --> Hold["Reserved last 20%"]
-    Dev --> Search["Grid, RL and Bayesian search"]
-    Search --> Score["Two validation windows"]
+    Dev --> Search["Grid, REINFORCE, PPO, Bayesian and ensemble search"]
+    Search --> Score["Four validation windows by default"]
     Score -->|Save each cycle| Save[("Experiment archive")]
     Save -->|Resume optimizer| Search
     Save -->|Selected policy| Test["One final comparison"]
@@ -223,10 +223,10 @@ flowchart TD
 ### Data, training and promotion
 
 - **Prepare.** [`learning_data.py`](../learning_data.py) caches listing snapshots and histories by date range. It also accepts local CSV or SQLite input. Up to four processes compile replay instructions and retain the full calendar, including days without trades. Market preparation requires at least 80% coverage. The run records accepted and excluded tickers.
-- **Split.** [`learning_experiment.split`](../learning_experiment.py) requires at least 100 distinct sessions. Each evaluation starts flat. The first window trains on the first 60% and validates on the next 10%. The second trains on the first 70% and validates on the next 10%. Their validation returns are chained. The last 20% is reserved for final testing. The optional `--benchmark` flag exposes an aggregate gross DR1 result over the full span.
-- **Search.** Full search compares 40 fixed combinations of four entry rules, two risk budgets ($500 and $1,000) and five targets (1R to 3R in half-R steps). [`learning_algorithms.py`](../learning_algorithms.py) alternates REINFORCE with Adam updates and Gaussian-process Bayesian optimization. Each trainable rule and window has independent state. The policy sees setup features, available cash and drawdown. Its choices include skipping the setup.
-- **Select.** The training reward uses net Sharpe with a drawdown penalty. Fees default to five basis points per executed side. An eligible challenger must beat the retained validation Sharpe. The default **0.52** validation milestone only affects reporting. Training can continue past it.
-- **Freeze and compare.** After at least one cycle and an eligible improvement, [`learning.final_test`](../learning.py) evaluates the selected second-window policy once against DR1 and any compatible incumbent using the same dates, stocks and costs. Promotion requires a strictly higher defined net Sharpe than every comparison, a positive net return, at least 10 closed trades and at most 15% drawdown by default. A completed test freezes the run even when promotion fails.
+- **Split.** [`learning_experiment.split`](../learning_experiment.py) requires at least 100 distinct sessions. Each evaluation starts flat. Four expanding training windows start with 40%, 50%, 60% and 70% of sessions by default. Validation chains the next 10% from each. The last 20% is reserved for testing. Classic mode retains the original two windows and optional gross benchmark.
+- **Search.** Enhanced search compares 60 combinations of four rules, three risk sizes and five targets. [`learning_algorithms.py`](../learning_algorithms.py) rotates REINFORCE, [PPO](../learning_ppo.py), Bayesian optimization and ensemble voting. Each rule, seed and window has independent state. Policies see [technical indicators and market regimes](../learning_features.py), open exposure, pending risk and available cash. They can skip or choose a bracket.
+- **Select.** The [training objective](../learning_objective.py) penalizes peak drawdown, time underwater, exposure, turnover and uneven returns. The default execution cost is five basis points plus two basis points of slippage per side. An eligible challenger must beat the retained validation Sharpe. The default **0.52** validation milestone only affects reporting. Training can continue past it.
+- **Freeze and compare.** After at least one cycle and an eligible improvement, [`learning.final_test`](../learning.py) evaluates the selected latest-window policy once against DR1 and any compatible incumbent using the same dates, stocks and costs. Promotion requires a strictly higher defined net Sharpe than every comparison, a positive net return, at least 10 closed trades and at most 15% drawdown by default. A completed test freezes the run even when promotion fails.
 - **Serve.** `learning.backtest_model` reads the latest promoted, completed run with a matching implementation hash. Starting another experiment leaves the previous compatible winner available. Read errors leave the original rules available. [Training and recovery guide](learning.md).
 
 **Separate daily research policy.** [`evaluate_signals.py`](../evaluate_signals.py) uses a different 60/40 split and trains a [take-or-skip policy](../signal_policy.py) by entry type and confirmation bar. It can export a validated `dr1_policy.json` for compatible daily replay paths. [`configured_selection`](../signal_selection.py) reads this file or `DR1_RL_MODEL` when `DR1_SIGNAL_MODE=rl`. The two-timeframe monitor requires `rules`, the default. Selecting `rl` pauses new selector entries even with a validated file. The backtester explicitly builds its DR1 signals in rules mode.
