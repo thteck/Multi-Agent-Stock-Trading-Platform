@@ -18,6 +18,7 @@ from dr1 import REWARD_R
 from evaluate_signals import download_daily_bars
 from journal_view import chart, performance, share_count
 from learning_experiment import action_for
+from learning_replay import sparse_sessions
 from monitor import valid_symbol
 from paper import STARTING_CASH
 from review_cases import demo_bars
@@ -30,6 +31,16 @@ from watchlist_dashboard import watchlist_symbols
 SCOPES = {"market": "All supported US listings", "dr1": f"{WATCHLIST_NAME} watchlist",
           "all": "Market signals · All",
           **SELECTOR_WATCHLISTS, "single": "Single stock"}
+
+
+def _default_start(end):
+    """Count back ten calendar years from the day after the inclusive end."""
+    until = end + timedelta(days=1)
+    if until.year <= 10:
+        return date.min
+    if until.month == 2 and until.day == 29:
+        until = until.replace(day=28)
+    return until.replace(year=until.year - 10)
 
 
 def _options(choices, selected):
@@ -50,6 +61,7 @@ def _form(scope, symbol, choice, start, end, latest, choices, notice):
         {notice}
         <p id="market-note"{'' if scope == 'market' else ' hidden'}>A full scan can take a while.
         It uses today’s US listing directories, which can omit delisted stocks.
+        Newer listings may have less history than the selected range.
         Only historical candles determine setups and fills.</p></section>''' + '''
         <script>
         const form = document.querySelector('.backtest-controls form');
@@ -292,8 +304,15 @@ def backtest_page(query, *, progress=None):
     model = active if choice == default else None
     mode = model["entry_rule"] if model else choice
     settings = dict(policy=action_for(model["model"]), cost_bps=model["cost_bps"]) if model else {}
-    start_text = query.get("start", [(latest - timedelta(days=364)).isoformat()])[0]
+    start_text = query.get("start", [""])[0]
     end_text = query.get("end", [latest.isoformat()])[0]
+    try:
+        end = date.fromisoformat(end_text)
+        if "start" not in query:
+            start_text = _default_start(min(end, latest)).isoformat()
+        start = date.fromisoformat(start_text)
+    except ValueError:
+        start = None
     form = _form(scope, symbol, choice, start_text, end_text, latest, choices, notice)
     if not query:
         bars = demo_bars()
@@ -313,9 +332,7 @@ def backtest_page(query, *, progress=None):
         if choice.startswith("tested-"):
             return message(409, "The tested model has changed or is unavailable. Select a model and run again.")
         return message(400, "Choose a supported DR1 entry rule.")
-    try:
-        start, end = date.fromisoformat(start_text), date.fromisoformat(end_text)
-    except ValueError:
+    if start is None:
         return message(400, "Enter both dates in YYYY-MM-DD format.")
     if start > end or end > latest:
         return message(400, f"Choose dates in order, ending on or before {latest}.")
@@ -352,6 +369,12 @@ def backtest_page(query, *, progress=None):
     last_update = monotonic()
     for checked, (symbol, (status, result)) in enumerate(_scan_stocks(symbols, run), 1):
         if status == 200:
+            if scope == "market" and not model:
+                # Keep cash days for Sharpe, but only store candles that could affect a bracket.
+                # Tested models already do this in PortfolioBacktest.add.
+                for day, _ in result["equity_curve"]:
+                    portfolio.days.setdefault(day, [])
+                result["sessions"] = sparse_sessions(result["sessions"])
             portfolio.add(symbol, result)
             tested += 1
             stock_fills = len(result["history"]) + result["open_count"]

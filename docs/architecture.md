@@ -8,6 +8,8 @@ The Multi-Agent Stock Trading Platform scans US equities for a price pattern cal
 
 ## System diagram
 
+The [agent and service map](system-architecture.html) connects each workflow to a searchable [function index](system-architecture.html#functions). It covers named Python definitions, browser functions and the PostgreSQL functions in the Supabase migration. [Print the one-page map](../output/pdf/dr1-agents-and-services.pdf).
+
 [Open the diagram](architecture.svg) · [Print the A4 PDF](../output/pdf/dr1-architecture.pdf) · [Open the local explorer](architecture-map.html)
 
 ![Daily and weekly analysts send plans to the Trade Selector, which checks the account and asks the Risk Agent for a share count before sending a paper order to Alpaca. The dashboard combines local decisions, broker fills and backtest results.](architecture.svg)
@@ -133,6 +135,7 @@ sequenceDiagram
 |---|---|
 | Order already exists for this confirmation | Verify the identity and skip a duplicate. A 422 response also triggers a client-ID lookup before the worker classifies it as rejected. |
 | Response lost or account reconciliation incomplete | Pause further entries and look up uncertain submissions on subsequent passes. Pending records are in memory. Stable IDs and broker reads help recover after restart, but the broker write and local file update are separate operations. |
+| Primary snapshot cannot be saved | After [short file-access retries](../selector_store.py), the [continuous monitor](../selector_monitor.py) holds the pending snapshot, pauses scans and order changes, and retries only the save. A one-pass run reports failure. A later failure saving optional trace metadata leaves the primary snapshot intact. |
 | Fill precedes the position snapshot | Keep the exposure reserved. If the parent has fills but the account shows no exposure, inspect nested sell legs for evidence that the trade closed. |
 | Plan retired | On a subsequent eligible paper pass, verify the matching DR1 buy parent again. Only a `new` or `accepted`, completely unfilled, good-till-canceled opening buy for an unheld symbol qualifies for cancellation. Keep its reservation until reconciliation. Restricted scans limit cancellations to current members. |
 | Worker stops or switches to shadow | Existing orders remain at Alpaca. A fill can race a cancellation. The worker leaves partial fills, protective exits and manual orders alone. |
@@ -230,7 +233,7 @@ flowchart TD
 
 ## Model access and tracing
 
-The term *analyst* appears in two places. The scanner computes signals locally. The optional OpenAI review uses analyst roles to explain a separate replay after the application has made its decision. No model response is an input to `PaperExecutor`.
+The term *analyst* appears in two places. The scanner computes signals locally. The optional OpenAI review uses analyst roles to explain a separate replay after the application has made its decision. No model response is an input to `PaperExecutor`. The [role guide](system-architecture.html#review) maps each reviewer to its read-only evidence tool and explains the Single Analyst comparison.
 
 | Capability | What can leave the process | Validation and fallback |
 |---|---|---|

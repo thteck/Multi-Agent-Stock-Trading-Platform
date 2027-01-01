@@ -18,7 +18,7 @@ from learning_algorithms import ACTIONS, FEATURES, initialize
 from paper import STARTING_CASH
 from review_cases import _daily_bars, demo_bars
 from signal_selection import RULES
-from strategy_review import ENTRY_RULES, backtest, portfolio_backtest
+from strategy_review import ENTRY_RULES, PortfolioBacktest, backtest, portfolio_backtest
 
 
 # DR1 detects a $70 pullback with a $60 stop, filled on the last candle.
@@ -277,6 +277,48 @@ class BacktestPageTests(unittest.TestCase):
             self.assertIn("denied", error.getvalue())
             http.assert_not_called()
 
+    def test_default_replays_ten_calendar_years_through_yesterday(self):
+        with patch("backtest_dashboard.datetime") as clock:
+            clock.now.return_value.date.return_value = date(2027, 1, 1)
+            status, page = self.get("/backtest")
+            self.assertEqual(status, 200)
+            self.assertIn('name="start" value="2017-01-01"', page)
+            self.assertIn('name="end" value="2026-12-31"', page)
+            self.fetch.assert_not_called()
+
+            status, page = self.get("/backtest?symbol=MSFT")
+            self.assertEqual(status, 200)
+            self.fetch.assert_called_once_with("MSFT", date(2017, 1, 1) - timedelta(days=400), date(2027, 1, 1))
+            self.assertIn("2025-03-03 to", page)  # Only the available sessions are reported.
+
+    def test_default_start_follows_the_requested_end_across_leap_days(self):
+        clock = self.enterContext(patch("backtest_dashboard.datetime"))
+        clock.now.return_value.date.return_value = date(2030, 3, 1)
+        for end, start in [("2028-02-28", "2018-02-28"), ("2028-02-29", "2018-03-01"),
+                           ("2030-02-28", "2020-03-01")]:
+            with self.subTest(end=end):
+                status, page = self.get(f"/backtest?symbol=MSFT&end={end}")
+                self.assertEqual(status, 200)
+                self.assertIn(f'name="start" value="{start}"', page)
+                self.fetch.assert_called_with("MSFT", date.fromisoformat(start) - timedelta(days=400),
+                                              date.fromisoformat(end) + timedelta(days=1))
+
+    def test_ten_year_market_replay_keeps_cash_days_and_later_setups(self):
+        # A closed trade, years in cash, then a second setup near the end of the window.
+        bars = _daily_bars(PULLBACK + [(71, 101, 70, 100)] + [(100,) * 4] * 2592 + PULLBACK)
+        self.fetch.return_value = bars
+        portfolio = PortfolioBacktest()
+        with (patch("backtest_dashboard.datetime") as clock,
+              patch("market_scan.universe", return_value={"AAA"}),
+              patch("backtest_dashboard.PortfolioBacktest", return_value=portfolio)):
+            clock.now.return_value.date.return_value = date(2035, 3, 3)
+            status, page = self.get("/backtest?scope=market&mode=daily")
+        self.assertEqual(status, 200)
+        self.assertIn("Trades filled</dt><dd>2", page)
+        stock = backtest(bars, date(2025, 3, 3), date(2035, 3, 2), "daily", selection=RULES, include_sessions=True)
+        self.assertEqual(portfolio.replay(), portfolio_backtest({"AAA": stock}))
+        self.assertLess(sum(map(len, portfolio.days.values())), 10)
+
     def test_offline_example_and_market_submission(self):
         status, page = self.get("/backtest")
         self.fetch.assert_not_called()
@@ -480,6 +522,7 @@ class BacktestPageTests(unittest.TestCase):
 
     def test_invalid_inputs_and_unavailable_history_keep_the_form(self):
         for query in ("symbol=", "symbol=%3Cscript%3E", "scope=unknown", "mode=other", "start=bad",
+                      "start=", "end=", "end=bad",
                       "start=2025-06-01&end=2025-05-31", "end=9999-01-01"):
             with self.subTest(query=query):
                 status, page = self.get("/backtest?" + query)

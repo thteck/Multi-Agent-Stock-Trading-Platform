@@ -1,8 +1,8 @@
 # Multi-Agent Stock Trading Platform
 
-The [system architecture overview](docs/architecture.md) traces a DR1 signal from market data through risk checks and Alpaca paper execution. It also explains how the dashboard, historical simulations, learning experiments and optional AI reviews share data.
+Start with the [DR1 system map and function index](docs/system-architecture.html) or its [one-page PDF](output/pdf/dr1-agents-and-services.pdf). The map separates the trading agents from the AI reviewers and shows what Langfuse and Supabase receive. Open the HTML file locally to search for a function by name, file or purpose.
 
-View the [architecture diagram](docs/architecture.svg) or [print the A4 PDF](output/pdf/dr1-architecture.pdf). In the [local explorer](docs/architecture-map.html), select a component to inspect its role and source files, or choose **Detailed map** to trace a workflow.
+For a step-by-step account of a signal, see the [architecture guide](docs/architecture.md). The [local explorer](docs/architecture-map.html) lets you trace connections in **Detailed map**. The original overview is also available as an [SVG](docs/architecture.svg) or [A4 PDF](output/pdf/dr1-architecture.pdf).
 
 **`python monitor.py` can submit and cancel paper orders by default.** Shadow mode blocks order changes but can still publish watchlists. See [runtime and permissions](docs/architecture.md#runtime-and-authority) before starting a monitor.
 
@@ -17,6 +17,8 @@ After stopping training, run `python learning.py test` once to freeze the experi
 ## Backtesting
 
 Run `python dashboard.py` and open [Backtesting](http://127.0.0.1:8765/backtest). The page opens with a fictional example. Choose a **Backtesting model** and inclusive dates, then select **Run backtest**. The default model is the latest compatible final-test winner, or DR1 **Either signal** until one qualifies. All four original DR1 rules remain selectable. The default **All supported US listings** checks every ticker in the scanner’s US listing directories except ETFs, test issues and unsupported ticker formats. You can also select the DR1 watchlist, either or both Market signals lists, or one US stock.
+
+The dates default to **10 calendar years through yesterday (UTC)**. You can edit either date. Newer listings may have shorter histories. For a faster run, choose one ticker or a shorter period.
 
 The full scan uses today’s listing directories, so it may miss delisted stocks. It ignores current watchlist signals, quotes, share prices and market caps. Yahoo Finance supplies historical daily candles for each ticker. The progress bar tracks all stocks checked. The portfolio heading shows how many had usable history.
 

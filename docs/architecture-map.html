@@ -88,6 +88,7 @@ body.simple #origin:empty { display:none }
 <footer>
   <div id="detail" aria-live="polite"><strong></strong><span></span><code id="origin"></code></div>
   <a href="architecture.svg">Open SVG</a>
+  <a href="system-architecture.html#functions">Function index</a>
   <a href="../output/pdf/dr1-architecture.pdf">Print PDF</a>
 </footer>
 <script>
@@ -104,7 +105,7 @@ const nodes = {
   daily:[0,2,"Daily Analyst","dr1.py · market_scan.py","Look for a swing low, rebound, held retest, sweep and bullish reclaim. The setup defines a breakout or pullback entry, a protective stop and a 2R target."],
   weekly:[1,2,"Weekly Analyst","weekly.py · dr1.py","Aggregate daily bars by exchange week, date the candle at the last session and release it on Saturday UTC. The weekly and daily plans can coexist."],
   plans:[0,3,"Watchlist manager","selector_monitor.py · selector_store.py · alpaca_watchlist.py","Only the ticker is shared. Local evidence includes prices, the confirmation, chart history and liquidity. A cloud member must pass its own local scan before selection."],
-  snapshot:[1,3,"selector.json","selector_store.py","An atomic file replacement publishes decisions to the dashboard. Both modes share the same checkout-specific file. After restart, active plans wait for a fresh scan and removal IDs survive for 30 days."],
+  snapshot:[1,3,"selector.json","selector_store.py · selector_monitor.py","Both modes publish decisions through the same local file. If the primary save fails, the continuous monitor pauses scans and order changes and retries only the save. After restart, plans await a fresh scan and removal IDs survive for 30 days."],
   selector:[0,4,"Trade Selector","watchlist_execution.py · execution.py","Rank by absolute price gap divided by entry, then by availability, symbol and timeframe. Recheck quotes against the broker clock and calendar, verify exposure and look up the stable client ID. An ambiguous outcome pauses new entries pending reconciliation."],
   risk:[1,4,"Risk Agent","risk_agent.py · execution.py","The bracket requires 20 sessions averaging at least $10 million in daily dollar volume. Count distinct symbols in holdings, orders and unreported buys. Divide $1,000 by entry minus stop, round down to whole shares and require full funding."],
   alpaca:[0,5,"Alpaca paper API","alpaca.py · alpaca_execution.py · alpaca_watchlist.py","Only the paper worker submits orders. Pullbacks use limit buys and breakouts use stop-limit buys. Cancellation targets verified, fully unfilled retired parents. Orders remain at the broker when the worker stops."],

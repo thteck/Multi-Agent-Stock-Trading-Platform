@@ -1,0 +1,1294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DR1 system architecture • Agents, services and functions</title>
+<style>
+* { box-sizing:border-box }
+:root { --ink:#112e40; --muted:#465f70; --rule:#d6e1e5; --green:#006b5b; --blue:#175d99; --violet:#70449e; --amber:#92510f; --paper:#fff; --soft:#f4f8fa; --mono:Consolas,"Liberation Mono",monospace }
+body { margin:0; font:16px/1.5 "Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--paper) }
+main,nav { width:min(1280px,93%); margin:auto }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:clamp(31px,3vw,45px); line-height:1.1; letter-spacing:-.04em }
+h2 { font-size:clamp(26px,2.3vw,34px); line-height:1.24; letter-spacing:-.03em }
+h3 { line-height:1.3; font-size:21px; letter-spacing:-.02em }
+code,.mono { font: .92em/1.4 var(--mono); overflow-wrap:anywhere }
+a { color:var(--blue); text-underline-offset:.2em }
+:focus-visible { outline:3px solid var(--blue); outline-offset:4px }
+:target { scroll-margin-top:76px }
+nav { min-height:56px; display:flex; align-items:center; gap:24px }
+nav a { font-weight:600; font-size:14px; color:var(--ink); text-decoration:none }
+nav a:hover,a.step:hover strong,.rail a:hover { text-decoration:underline }
+nav a:first-child { display:flex; align-items:center; gap:9px; margin-right:auto; color:var(--green); text-transform:uppercase; letter-spacing:.08em; font-size:12px }
+body>header { position:sticky; z-index:2; top:0; background:var(--paper); border-bottom:1px solid var(--rule) }
+.intro { display:flex; gap:32px; justify-content:space-between; align-items:center; padding:30px 0 23px }
+.intro p { max-width:540px; color:var(--muted); text-wrap:pretty }
+.intro strong { color:var(--green) }
+.map { border-top:2px solid var(--ink); border-bottom:2px solid var(--ink) }
+.orders { --tone:var(--green) }
+.sim { --tone:var(--blue) }
+.ai { --tone:var(--violet) }
+.learn { --tone:var(--amber) }
+.lane { display:grid; grid-template-columns:15% 18% 23% 23% 21%; align-items:stretch; padding:16px 0; border-bottom:1px solid var(--rule) }
+.lane h3 { color:var(--tone); font-size:17px; align-self:center; padding:0 10px 0 0 }
+.lane h3 small,.step small,.rail small { font-size:14px; display:block; font-weight:400; line-height:1.4; color:var(--muted); letter-spacing:normal }
+.lane h3 svg { display:block; width:40px; height:29px; margin-bottom:4px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.6 }
+.lane h3 small { margin-top:3px; font:13px/1.4 var(--mono) }
+.step { display:flex; flex-direction:column; justify-content:center; text-decoration:none; color:inherit; padding:8px 12px; min-width:0; position:relative; line-height:1.3; border-radius:7px; overflow-wrap:anywhere }
+.step strong { color:var(--ink); font-weight:650; font-size:16px; letter-spacing:-.015em }
+.step small { margin-top:4px; text-wrap:pretty }
+.step.linked { background:color-mix(in srgb,var(--tone) 6%,var(--paper)); border-left:3px solid var(--tone); border-radius:0 6px 6px 0 }
+.step.linked strong { color:var(--tone) }
+.step:hover { background:color-mix(in srgb,var(--tone) 11%,var(--paper)) }
+.step:not(:last-child) { margin-right:28px }
+.step:not(:last-child)::after,.step:not(:last-child)::before { content:""; position:absolute; pointer-events:none; top:50%; color:var(--tone) }
+.step:not(:last-child)::after { width:20px; right:-24px; border-top:1.5px solid }
+.step:not(:last-child)::before { width:7px; height:7px; right:-24px; border-right:1.5px solid; border-top:1.5px solid; transform:translateY(-43%) rotate(45deg) }
+.step b { font-weight:650; color:var(--ink) }
+.rail { display:grid; grid-template-columns:15% 1fr; align-items:center; padding:13px 0; background:var(--soft); border-bottom:1px solid var(--rule) }
+.rail>a { padding-left:12px; font-size:16px; font-weight:650; text-decoration:none; color:var(--ink) }
+.rail p { font-size:14px; color:var(--muted); padding:0 12px }
+.rail b { color:var(--ink) }
+.services { display:grid; grid-template-columns:1fr 1fr; gap:32px; padding:18px 0 }
+.service { display:grid; grid-template-columns:46px 1fr; gap:10px; font-size:14px; color:var(--muted) }
+.service svg { width:44px; height:44px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round; color:var(--tone) }
+.service a { font-size:17px; font-weight:650; text-decoration:none; color:var(--tone) }
+.service a:hover { text-decoration:underline }
+.service p { margin-top:3px; text-wrap:pretty }
+.caption,footer { font-size:14px; color:var(--muted); display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; padding:13px 0 }
+.reading { max-width:1120px; margin:50px auto 0 }
+.reading>p,#functions>p { color:var(--muted); margin:7px 0 22px; max-width:78ch }
+.reading article { display:grid; grid-template-columns:27% minmax(0,1fr); gap:24px; padding:23px 14px; border-top:1px solid var(--rule); scroll-margin-top:65px }
+.reading article:target { background:var(--soft); box-shadow:inset 4px 0 var(--tone,var(--ink)) }
+.reading article p+p { margin-top:10px }
+.reading article strong { font-weight:650 }
+.reading h3 { color:var(--tone,var(--ink)) }
+.reading h3 small { font-size:13px; display:block; margin-top:7px; color:var(--muted); font-weight:500; letter-spacing:normal }
+.refs { display:flex; flex-wrap:wrap; gap:5px 15px; font:14px/1.55 var(--mono); margin-top:10px }
+.refs a { overflow-wrap:anywhere }
+#functions { margin:58px auto 0; border-top:2px solid var(--ink); padding-top:32px; min-height:85vh }
+.filter { display:grid; grid-template-columns:2fr 1fr auto; align-items:end; gap:15px; padding-bottom:14px }
+.filter label { font-size:14px; font-weight:600; min-width:0 }
+input,select,button { font:15px "Segoe UI",system-ui,sans-serif; width:100%; color:var(--ink); background:var(--paper); border:1px solid #94a9b4; border-radius:6px; padding:9px 10px; height:43px; margin-top:5px }
+button { cursor:pointer; padding:8px 20px; background:var(--ink); color:var(--paper); border:0 }
+button:hover { background:var(--blue) }
+#count { display:block; font-size:14px; font-weight:600; margin-bottom:12px; color:var(--green) }
+details { border-top:1px solid var(--rule); scroll-margin-top:70px }
+summary { display:grid; grid-template-columns:20px minmax(0,1fr) minmax(0,1.4fr) auto; gap:8px; align-items:center; padding:12px 8px; cursor:pointer; font-weight:600; list-style:none }
+summary::-webkit-details-marker { display:none }
+summary::before { content:"+"; font:18px var(--mono); color:var(--green) }
+details[open]>summary::before { content:"−" }
+summary:hover,details[open] summary { background:var(--soft) }
+summary small { color:var(--muted); font-weight:400 }
+summary span { color:var(--green); font-size:14px; font-variant-numeric:tabular-nums }
+.def { padding:12px 8px 12px 36px; border-top:1px solid var(--rule); display:grid; grid-template-columns:42% minmax(0,1fr) 70px; gap:14px; align-items:baseline; font-size:15px; scroll-margin-top:85px }
+.def[hidden] { display:none }
+.def code { color:var(--muted) }
+.def strong { color:var(--ink) }
+.def a { text-align:right; font:14px var(--mono) }
+.def:target { background:#fff5d5 }
+.def:target code::before { content:attr(data-file); display:block; color:var(--muted); font-size:13px; margin-bottom:4px }
+.def em { font:12px var(--mono); color:var(--violet); padding-left:6px }
+footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) }
+@media screen and (max-width:1040px) {
+  .intro { display:block }
+  .intro p { margin-top:12px; max-width:none }
+  .lane { grid-template-columns:20% 27% 28% 25% }
+  .lane h3 { grid-column:1/-1; display:flex; align-items:center; gap:8px; padding-bottom:8px }
+  .lane h3 svg { width:30px; margin:0 }
+  .lane h3 small { margin:0 0 0 auto }
+  .step { padding:8px }
+  .step strong { font-size:15px }
+  .step:not(:last-child) { margin-right:24px }
+  .step:not(:last-child)::after { width:15px; right:-19px }
+  .step:not(:last-child)::before { right:-19px }
+  .rail { grid-template-columns:20% 1fr }
+}
+@media screen and (max-width:780px) {
+  nav { gap:14px }
+  nav a:first-child span,nav a.print { display:none }
+  .services,.reading article,.filter { grid-template-columns:minmax(0,1fr); gap:16px }
+  .lane { grid-template-columns:minmax(0,1fr); gap:0; padding:16px 0 }
+  .lane h3 { font-size:19px; flex-wrap:wrap; padding-bottom:13px }
+  .step { padding:10px 12px; background:var(--soft) }
+  .step:not(:last-child) { margin:0 0 25px }
+  .step:not(:last-child)::after { width:0; height:15px; border:0; border-left:1.5px solid; left:24px; top:calc(100% + 5px) }
+  .step:not(:last-child)::before { left:24.5px; top:calc(100% + 20px); transform:translate(-50%,-100%) rotate(135deg) }
+  .rail { display:block }
+  .rail small { display:inline; margin-left:9px }
+  .rail p { margin-top:5px }
+  .reading article { padding:20px 10px; gap:11px }
+  .reading h3 small { margin-top:3px }
+  .reading,#functions { margin-top:34px }
+  .def { grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:12px 8px }
+  .def p { grid-row:2; grid-column:1/-1 }
+  summary { grid-template-columns:14px minmax(0,1fr) auto; padding:12px 2px }
+  summary small { grid-row:2; grid-column:2/-1 }
+  summary code { font-size:14px }
+  .caption { display:block }
+  .caption span { display:block; margin-bottom:8px }
+}
+@page { size:A4 landscape; margin:8mm 9mm }
+@media print {
+  * { print-color-adjust:exact; -webkit-print-color-adjust:exact }
+  main { width:100% }
+  body>header,.reading,#functions,.caption,footer { display:none }
+  .intro { padding:2px 0 16px }
+  .intro h1 { font-size:33px }
+  .intro p { max-width:515px; font-size:14px }
+  .lane { padding:9px 0 }
+  .lane h3 { font-size:16px }
+  .step { padding:7px 9px }
+  .step strong,.rail>a { font-size:15px }
+  .step small,.rail p,.service { font-size:13px }
+  .lane h3 small { font-size:12px }
+  .rail { padding:12px 0 }
+  .services { gap:23px; padding:15px 0 }
+  .service a { font-size:16px }
+}
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="Contents">
+    <a href="#map" aria-label="DR1 system map"><svg width="29" height="26" viewBox="0 0 29 26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9v16M14 1v19M24 4v14"/><path fill="currentColor" d="M2 13h4v8H2zM12 5h4v10h-4zM22 8h4v5h-4z"/></svg><span>DR1 / System map</span></a>
+    <a href="#roles">Agents &amp; services</a>
+    <a href="#functions">Functions</a>
+    <a class="print" href="../output/pdf/dr1-agents-and-services.pdf">Print map ↗</a>
+  </nav>
+</header>
+<main>
+<section id="map" aria-labelledby="title">
+  <div class="intro">
+    <h1 id="title">DR1 system architecture</h1>
+    <p><strong>Only the Trade Selector in paper mode can submit or cancel orders.</strong> The monitor runs the trading rules locally. The dashboard shows decisions and fills, explains replays and runs historical tests.</p>
+  </div>
+  <div class="map">
+    <section class="lane orders">
+      <h3><svg viewBox="0 0 40 29" aria-hidden="true"><path d="M6 9v18M19 2v21M32 1v16"/><path fill="white" d="M3 12h6v10H3zM16 7h6v12h-6z"/><path fill="currentColor" d="M29 4h6v8h-6z"/></svg>Paper orders<small>monitor.py</small></h3>
+      <a class="step" href="#data"><strong>Nasdaq &amp; Yahoo</strong><small>US listings, market cap, daily candles and fresh quotes</small></a>
+      <a class="step linked" href="#rules"><strong>Daily Analyst<br>Weekly Analyst</strong><small>Each produces its own entry, stop and target.</small></a>
+      <a class="step linked" href="#selector"><strong>Trade Selector</strong><small>Ranks plans. The <b>Risk Agent</b> checks funds and sets the whole-share quantity.</small></a>
+      <a class="step" href="#paper"><strong>Alpaca paper</strong><small>Hosts the buy, protective stop and profit target. Reports orders and fills.</small></a>
+    </section>
+    <aside class="rail">
+      <a href="#dashboard">Dashboard<small>127.0.0.1:8765</small></a>
+      <p><b>Market signals</b> combine <code>selector.json</code> with shared watchlists. <b>Orders and history</b> come from Alpaca. The optional <b>IBKR</b> connection reads a separate paper account. Shadow mode can still publish watchlists, but it cannot change orders.</p>
+    </aside>
+    <section class="lane sim">
+      <h3><svg viewBox="0 0 40 29" aria-hidden="true"><path d="M12 6a12 12 0 1 1-3 12M12 1v6H5"/><path d="M18 9l9 5-9 5z" fill="currentColor"/></svg>Local replay<small>agents.py</small></h3>
+      <a class="step" href="#simulator"><strong>Stored candles</strong><small>Local market.sqlite3 or fictional prices</small></a>
+      <a class="step linked" href="#simulator"><strong>Paper Simulator</strong><small>Replays entries and exits to build a simulated ledger.</small></a>
+      <a class="step linked" href="#reports"><strong>Analysis Agent</strong><small>Reads the ledger. The <b>Report Planner</b> can choose a report from a question.</small></a>
+      <a class="step" href="#reports"><strong>Replay report</strong><small>Trade performance or open exposure in the local dashboard</small></a>
+    </section>
+    <section class="lane ai">
+      <h3><svg viewBox="0 0 40 29" aria-hidden="true"><path d="M2 3h15v22H2zM22 3h15v22H22zM6 8h7M6 13h7M6 18h4M26 8h7M26 13h7M26 18h4"/></svg>AI review<small>OpenAI · optional</small></h3>
+      <a class="step" href="#review"><strong>Strategy replay</strong><small>Completed bars and an existing queue or skip decision</small></a>
+      <a class="step linked" href="#review"><strong>Daily Analyst<br>Weekly Analyst</strong><small>Each explains one timeframe using a read-only tool.</small></a>
+      <a class="step linked" href="#review"><strong>Strategy Reviewer</strong><small>Compares both findings with the recorded decision.</small></a>
+      <a class="step" href="#single"><strong>Checked explanation</strong><small>Local code validates the result. Evaluators can compare it with a <b>Single Analyst</b> review.</small></a>
+    </section>
+    <section class="lane learn">
+      <h3><svg viewBox="0 0 40 29" aria-hidden="true"><path d="M3 2v24h34M7 20l9-9 8 4 10-11M28 4h6v6"/><path d="M8 8h4M18 21h4M29 17h4" stroke-dasharray="1 2"/></svg>Learning<small>learning.py</small></h3>
+      <a class="step" href="#training"><strong>Price history</strong><small>Yahoo, CSV or SQLite with dated DR1 signals</small></a>
+      <a class="step linked" href="#training"><strong>Offline trainer</strong><small>Compares fixed rules, reinforcement learning and Bayesian optimization.</small></a>
+      <a class="step linked" href="#test"><strong>Local archive &amp; test</strong><small>SQLite stores trials. One final test compares policies on the last 20% of sessions.</small></a>
+      <a class="step" href="#test"><strong>Backtesting</strong><small>A qualifying winner becomes the simulation default. The monitor keeps its DR1 rules.</small></a>
+    </section>
+    <div class="services">
+      <div class="service sim">
+        <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 5h37v6H3zM13 18h19v6H13zM23 31h17v6H23zM7 11v10h6M17 24v10h6"/></svg>
+        <div><a href="#langfuse">Langfuse · optional tracing</a><p>Scan, selection, risk, replay and review workflows send timings, tool names and outcomes. Model calls can include token counts. A trace failure never repeats an order.</p></div>
+      </div>
+      <div class="service learn">
+        <svg viewBox="0 0 44 44" aria-hidden="true"><ellipse cx="22" cy="8" rx="16" ry="5"/><path d="M6 8v26a16 5 0 0 0 32 0V8M6 17a16 5 0 0 0 32 0M6 26a16 5 0 0 0 32 0"/></svg>
+        <div><a href="#supabase">Supabase · optional training mirror</a><p>A sync worker copies trials, checkpoints and optional inputs from SQLite to PostgreSQL. Recovery verifies the records before restoring a run. Broker orders and fills stay with Alpaca.</p></div>
+      </div>
+    </div>
+  </div>
+  <div class="caption"><span>Select a component to follow its data and find its functions.</span><a href="#functions">Search 577 functions and methods ↓</a></div>
+</section>
+<section class="reading" id="roles" aria-labelledby="roles-heading">
+  <h2 id="roles-heading">Agents and services</h2>
+  <p>Follow a signal from its first scan to the broker, or explore the separate replay, review and learning workflows. Function links open the matching definition in the index.</p>
+  <article id="data" class="orders">
+    <h3>Market data and monitor<small>Listings → completed candles</small></h3>
+    <div>
+      <p>The monitor and dashboard run as separate Python processes. <code>monitor.py</code> defaults to paper mode. A lock on local port 8766 keeps a second selector off the same machine. The monitor uses four scan workers and calls the agents as Python functions.</p>
+      <p>Nasdaq Trader supplies US listings. The default screen requires a market cap of at least $2 billion and a share price of at least $10. Yahoo supplies fallback fundamentals and two years of daily candles. The monitor aims to refresh the screen daily, recheck symbols every 15 minutes and run selection every minute.</p>
+      <div class="refs">
+        <a href="#fn-monitor.py-115" title="monitor.main">main()</a>
+        <a href="#fn-selector_monitor.py-325" title="selector_monitor.run_selector">run_selector()</a>
+        <a href="#fn-watchlist_monitor.py-48" title="watchlist_monitor.WatchlistMonitor.refresh_screen">WatchlistMonitor.refresh_screen()</a>
+        <a href="#fn-market_scan.py-106" title="market_scan.universe">universe()</a>
+        <a href="#fn-market_scan.py-396" title="market_scan.inspect_frames">inspect_frames()</a>
+      </div>
+    </div>
+  </article>
+  <article id="rules" class="orders">
+    <h3>Daily Analyst and Weekly Analyst<small>Local rules → two independent plans</small></h3>
+    <div>
+      <p>The <strong>Daily Analyst</strong> uses completed daily candles from the next UTC day. The <strong>Weekly Analyst</strong> groups those candles into weeks, uses up to 52 completed weeks and releases each on Saturday UTC. They can both flag the same ticker.</p>
+      <p>Both look for a prior low, a retest that holds, a move below support and a bullish recovery. A valid setup yields a breakout or pullback entry, a protective stop and a target twice the entry-to-stop distance above entry. A local replay filters out blocked setups. The analysts pass evidence and liquidity data to the selector through <a href="#plans">local watchlists</a>.</p>
+      <div class="refs">
+        <a href="#fn-market_scan.py-318" title="market_scan._daily_scan">_daily_scan()</a>
+        <a href="#fn-market_scan.py-327" title="market_scan._weekly_scan">_weekly_scan()</a>
+        <a href="#fn-weekly.py-15" title="weekly.released_weeks">released_weeks()</a>
+        <a href="#fn-dr1.py-214" title="dr1.scan">scan()</a>
+        <a href="#fn-dr1.py-173" title="dr1.long_plan">long_plan()</a>
+        <a href="#fn-market_scan.py-181" title="market_scan.latest_event">latest_event()</a>
+      </div>
+    </div>
+  </article>
+  <article id="plans" class="orders">
+    <h3>Watchlists and local state<small>Plans → selector.json and shared tickers</small></h3>
+    <div>
+      <p>The monitor keeps one active plan per ticker and timeframe. Alpaca’s <strong>DR1 Daily</strong> and <strong>DR1 Weekly</strong> lists carry ticker membership. A shared ticker still needs local confirmation. The separate DR1 list can restrict discovery.</p>
+      <p>The local snapshot holds plans, evidence, sizing, decisions and 30 days of removals. A restart defers active plans until a new scan. If the primary save fails, continuous mode pauses scanning and order changes and retries only the save. A one-pass run reports failure.</p>
+      <div class="refs">
+        <a href="#fn-selector_store.py-71" title="selector_store.Watchlists.observe">Watchlists.observe()</a>
+        <a href="#fn-selector_store.py-67" title="selector_store.Watchlists.retire">Watchlists.retire()</a>
+        <a href="#fn-selector_monitor.py-224" title="selector_monitor.SelectorMonitor._commit_snapshot">SelectorMonitor._commit_snapshot()</a>
+        <a href="#fn-selector_store.py-37" title="selector_store.write_snapshot">write_snapshot()</a>
+        <a href="#fn-alpaca_watchlist.py-131" title="alpaca_watchlist.publish_selector_watchlists">publish_selector_watchlists()</a>
+      </div>
+    </div>
+  </article>
+  <article id="selector" class="orders">
+    <h3>Trade Selector<small>Confirmed plans → ranked candidates</small></h3>
+    <div>
+      <p>The selector waits for a usable screen, DR1 rules mode and an initial check of every eligible ticker. It checks confirmation dates against Alpaca’s calendar and quotes against the open session or latest close. A fresh price strictly above 102% of entry retires the plan.</p>
+      <p>It ranks both lists by absolute percentage distance to entry. Ties go to the earliest release, then ticker and timeframe. It reconciles open orders, pending acknowledgments and holdings, checks tradability and asks the <a href="#risk">Risk Agent</a> for size. In paper mode it refreshes market and account data before submission.</p>
+      <div class="refs">
+        <a href="#fn-selector_monitor.py-251" title="selector_monitor.SelectorMonitor._select_and_save">SelectorMonitor._select_and_save()</a>
+        <a href="#fn-watchlist_execution.py-289" title="watchlist_execution.PaperExecutor.select">PaperExecutor.select()</a>
+        <a href="#fn-watchlist_execution.py-136" title="watchlist_execution._assess">_assess()</a>
+        <a href="#fn-watchlist_execution.py-128" title="watchlist_execution._rank">_rank()</a>
+        <a href="#fn-watchlist_execution.py-348" title="watchlist_execution.PaperExecutor._choose">PaperExecutor._choose()</a>
+      </div>
+    </div>
+  </article>
+  <article id="risk" class="orders">
+    <h3>Risk Agent<small>Account + plan → shares or a reason</small></h3>
+    <div>
+      <p>The bracket builder checks for at least 20 sessions averaging $10 million or more in daily dollar volume and validates the price levels. The Risk Agent allows up to five distinct tickers across holdings, working orders and acknowledged buys awaiting updates. It blocks duplicate exposure and requires enough cash and buying power after reservations.</p>
+      <p><strong>Example.</strong> An entry of $103.33 and stop of $100 put $3.33 per share at risk. Dividing the fixed $1,000 budget by $3.33 and rounding down gives 300 shares. At the planned prices that means $999 at risk and a $109.99 target. If the account cannot fund all 300 shares, the selector defers the order.</p>
+      <div class="refs">
+        <a href="#fn-execution.py-72" title="execution.order_plan">order_plan()</a>
+        <a href="#fn-risk_agent.py-104" title="risk_agent.RiskAgent.trade_capacity">RiskAgent.trade_capacity()</a>
+        <a href="#fn-risk_agent.py-114" title="risk_agent.RiskAgent.size_position">RiskAgent.size_position()</a>
+        <a href="#fn-risk_agent.py-67" title="risk_agent.fixed_risk_quantity">fixed_risk_quantity()</a>
+      </div>
+    </div>
+  </article>
+  <article id="paper" class="orders">
+    <h3>Paper execution<small>Trade Selector ↔ Alpaca paper API</small></h3>
+    <div>
+      <p>Only the selector in <strong>paper mode</strong> can send an order. Pullbacks use limit buys. Breakouts use stop-limit buys. Each bracket includes a stop and profit target. Alpaca manages the orders after acceptance. For retired plans the selector can request cancellation only after rechecking that the matching entry is eligible and completely unfilled.</p>
+      <p>An uncertain response pauses further entries while the selector reconciles by stable client order ID. <strong>Shadow mode</strong> reserves hypothetical buys for one pass. It can still publish ticker membership unless watchlist synchronization is disabled.</p>
+      <div class="refs">
+        <a href="#fn-execution.py-21" title="execution.identifier">identifier()</a>
+        <a href="#fn-watchlist_execution.py-471" title="watchlist_execution.PaperExecutor._submit">PaperExecutor._submit()</a>
+        <a href="#fn-alpaca_execution.py-67" title="alpaca_execution.submit">submit()</a>
+        <a href="#fn-watchlist_execution.py-213" title="watchlist_execution.PaperExecutor._reconcile">PaperExecutor._reconcile()</a>
+        <a href="#fn-watchlist_execution.py-262" title="watchlist_execution.PaperExecutor._cancel_retired">PaperExecutor._cancel_retired()</a>
+        <a href="#fn-alpaca_execution.py-61" title="alpaca_execution.cancel">cancel()</a>
+      </div>
+    </div>
+  </article>
+  <article id="dashboard" class="sim">
+    <h3>Local dashboard<small>Browser → 127.0.0.1:8765</small></h3>
+    <div>
+      <p>The dashboard combines the local snapshot with Alpaca membership on <code>/</code>. A plan marked submitted records the selector’s decision. To check what filled, the dashboard requests broker data independently for <code>/orders</code>, <code>/trades</code> and <code>/history</code>. The journal reconstructs complete trades from available fills. The optional <code>/ibkr</code> view reads a separate paper account through TWS or IB Gateway.</p>
+      <p>The three POST routes request a setup summary, request a strategy review or control a prepared learning run. The dashboard has no endpoint for placing or canceling orders.</p>
+      <div class="refs">
+        <a href="#fn-dashboard.py-424" title="dashboard.Handler.do_GET">Handler.do_GET()</a>
+        <a href="#fn-dashboard.py-395" title="dashboard.Handler.do_POST">Handler.do_POST()</a>
+        <a href="#fn-selector_panel.py-195" title="selector_panel.watchlist_views">watchlist_views()</a>
+        <a href="#fn-alpaca_dashboard.py-190" title="alpaca_dashboard.alpaca_overview">alpaca_overview()</a>
+        <a href="#fn-trade_journal.py-70" title="trade_journal.broker_journal">broker_journal()</a>
+        <a href="#fn-ibkr.py-262" title="ibkr.load_snapshot">load_snapshot()</a>
+      </div>
+    </div>
+  </article>
+  <article id="simulator" class="sim">
+    <h3>Paper Simulator<small>Candle rows → simulated ledger</small></h3>
+    <div>
+      <p>The simulator queues orders after confirmation and checks later candles for fills, cancellations and exits. When both exits are possible and the sequence is unknown, the simulator gives the stop priority. The local account uses whole shares, a risk budget of 1% of current equity and available cash.</p>
+      <p>The optional single-stock collector and legacy weekly scanner populate <code>market.sqlite3</code>. The <code>/simulation/</code> pages rebuild a multi-stock ledger from local observations. The primary selector keeps its own JSON snapshot. No simulated fill becomes a broker order.</p>
+      <div class="refs">
+        <a href="#fn-monitor.py-86" title="monitor.collect">collect()</a>
+        <a href="#fn-market_scan.py-237" title="market_scan.run_market">run_market()</a>
+        <a href="#fn-agents.py-30" title="agents.run">run()</a>
+        <a href="#fn-paper.py-136" title="paper.replay">replay()</a>
+        <a href="#fn-paper.py-50" title="paper.entry_on_bar">entry_on_bar()</a>
+        <a href="#fn-paper.py-75" title="paper.exit_on_bar">exit_on_bar()</a>
+        <a href="#fn-portfolio.py-220" title="portfolio.load_account">load_account()</a>
+        <a href="#fn-portfolio.py-158" title="portfolio.replay_days">replay_days()</a>
+      </div>
+    </div>
+  </article>
+  <article id="reports" class="sim">
+    <h3>Report Planner and Analysis Agent<small>Question + ledger → one report</small></h3>
+    <div>
+      <p>A direct request for performance or exposure bypasses the planner. For free text, the <strong>Report Planner</strong> can send up to 240 characters to local Ollama. It defaults to performance if the model is absent, times out after five seconds or returns an unsupported choice.</p>
+      <p>The <strong>Analysis Agent</strong> uses a read-only function to calculate either the number of closed trades and win rate or the open position count and unrealized profit or loss. The model cannot edit the ledger.</p>
+      <div class="refs">
+        <a href="#fn-planner.py-10" title="planner.choose_report">choose_report()</a>
+        <a href="#fn-agents.py-23" title="agents.analyse">analyse()</a>
+        <a href="#fn-agents.py-8" title="agents.performance_report">performance_report()</a>
+        <a href="#fn-agents.py-15" title="agents.exposure_report">exposure_report()</a>
+      </div>
+    </div>
+  </article>
+  <article id="review" class="ai">
+    <h3>OpenAI review team<small>Recorded decision → validated explanation</small></h3>
+    <div>
+      <p>The legacy watchlist and demo compare four strategies. The latest decision for the rule accepting either signal supplies the review. The application stores the evidence behind a 15-minute handle. The two OpenAI analysts share names with the local scanners but only explain saved evidence.</p>
+      <p>The <strong>Daily Analyst</strong> receives <code>read_daily_bar</code> and the <strong>Weekly Analyst</strong> receives <code>read_weekly_bar</code>. The <strong>Strategy Reviewer</strong> uses <code>inspect_strategy_decision</code> to compare both bars, the decision and the checked findings. Each tool takes no arguments. A new team review can make six model requests. Local code checks the answers and caches the explanation in <code>review.sqlite3</code>.</p>
+      <div class="refs">
+        <a href="#fn-strategy_review.py-171" title="strategy_review.compare">compare()</a>
+        <a href="#fn-review_panel.py-24" title="review_panel.request_review">request_review()</a>
+        <a href="#fn-review_tools.py-17" title="review_tools.tool_schema">tool_schema()</a>
+        <a href="#fn-review_tools.py-23" title="review_tools.call_tool">call_tool()</a>
+        <a href="#fn-openai_review.py-284" title="openai_review.explain">explain()</a>
+        <a href="#fn-openai_review.py-217" title="openai_review._generate">_generate()</a>
+      </div>
+    </div>
+  </article>
+  <article id="single" class="ai">
+    <h3>Single Analyst and setup summaries<small>Evaluation and dashboard explanations</small></h3>
+    <div>
+      <p>The <strong>Single Analyst</strong> is the comparison case for team evaluation. Its <code>inspect_replay</code> tool supplies both bars and the same replay decision. The evaluator can use fictional or historical evidence. Model calls require the paid evaluation option.</p>
+      <p>A separate watchlist feature verifies a decision digest against the current view. It can request a short, tool-free OpenAI summary of allowed setup facts. A local explanation remains available while the request is pending or if it fails validation. Neither feature can change an order.</p>
+      <div class="refs">
+        <a href="#fn-evaluate_reviews.py-25" title="evaluate_reviews.main">main()</a>
+        <a href="#fn-review_cases.py-37" title="review_cases.cases">cases()</a>
+        <a href="#fn-openai_review.py-190" title="openai_review.generate">generate()</a>
+        <a href="#fn-watchlist_dashboard.py-128" title="watchlist_dashboard.request_selector_summary">request_selector_summary()</a>
+        <a href="#fn-selector_summary.py-132" title="selector_summary.summary_status">summary_status()</a>
+      </div>
+    </div>
+  </article>
+  <article id="langfuse" class="sim">
+    <h3>Langfuse<small>Workflow metadata → trace viewer</small></h3>
+    <div>
+      <p>Five trace scopes cover the market screen and scans (<code>dr1.scan</code>), selection (<code>dr1.selector</code>), account capacity (<code>dr1.risk</code>), simulated replays (<code>dr1.replay</code>) and new AI reviews (<code>dr1.review</code>). The optional exporter sends OpenTelemetry spans over HTTPS with parent relationships, durations, tool names, outcomes, reasons, opaque plan references and available model and token counts. Raw prompts, answers and account records stay out of this export.</p>
+      <p>Scan delivery runs in the background. The selector attempts its primary save before trace delivery and can append a trace ID afterward. An export error never reruns a trade. A separate OpenAI exporter can record review timings and tools. Learning results follow the <a href="#supabase">Supabase path</a>.</p>
+      <div class="refs">
+        <a href="#fn-review_config.py-10" title="review_config.langfuse_settings">langfuse_settings()</a>
+        <a href="#fn-langfuse_trace.py-123" title="langfuse_trace.workflow">workflow()</a>
+        <a href="#fn-langfuse_trace.py-74" title="langfuse_trace.observe">observe()</a>
+        <a href="#fn-langfuse_trace.py-108" title="langfuse_trace.call_tool">call_tool()</a>
+        <a href="#fn-langfuse_trace.py-214" title="langfuse_trace._send">_send()</a>
+        <a href="#fn-review_trace.py-53" title="review_trace.ReviewTrace.finish">ReviewTrace.finish()</a>
+      </div>
+    </div>
+  </article>
+  <article id="training" class="learn">
+    <h3>Offline trainer<small>Historical sessions → stored trials</small></h3>
+    <div>
+      <p>Preparation converts Yahoo, CSV or SQLite histories into dated DR1 instructions. Training uses the first 60% of sessions and validates on the next 10%, then trains on the first 70% and validates on the next 10%. The final 20% stays reserved.</p>
+      <p>The full grid compares four entry rules, two risk budgets and five targets. The optimizer then alternates reinforcement learning and Bayesian search. Each successful cycle commits its trials and checkpoint together. The local <code>.learning/experiments.sqlite3</code> archive holds <code>runs</code>, <code>inputs</code> and <code>trials</code>. The dashboard can start, pause, resume or stop a prepared run.</p>
+      <div class="refs">
+        <a href="#fn-learning.py-312" title="learning.prepare">prepare()</a>
+        <a href="#fn-learning_data.py-109" title="learning_data.compile_days">compile_days()</a>
+        <a href="#fn-learning_experiment.py-78" title="learning_experiment.split">split()</a>
+        <a href="#fn-learning_experiment.py-136" title="learning_experiment.Experiment.grid">Experiment.grid()</a>
+        <a href="#fn-learning_algorithms.py-154" title="learning_algorithms.step">step()</a>
+        <a href="#fn-learning_replay.py-81" title="learning_replay.Replay.run">Replay.run()</a>
+        <a href="#fn-learning.py-190" title="learning.save_cycle">save_cycle()</a>
+      </div>
+    </div>
+  </article>
+  <article id="test" class="learn">
+    <h3>Final test and Backtesting<small>Eligible policy → simulation default</small></h3>
+    <div>
+      <p>One final comparison freezes the run. A candidate must beat DR1 and any compatible incumbent on net test Sharpe, earn a positive return and satisfy trade count and drawdown limits. Only a compatible winner can change the default at <code>/backtest</code>.</p>
+      <p>The backtester replays individual stocks and then recalculates orders across a shared portfolio. Original DR1 backtests allow fractional shares with $1,000 of risk at the actual simulated fill. A tested model supplies its saved decisions, risk, targets and fees. The paper monitor continues to use its own rules.</p>
+      <div class="refs">
+        <a href="#fn-learning.py-290" title="learning.final_test">final_test()</a>
+        <a href="#fn-learning.py-266" title="learning._promotion_decision">_promotion_decision()</a>
+        <a href="#fn-learning.py-137" title="learning.backtest_model">backtest_model()</a>
+        <a href="#fn-backtest_dashboard.py-267" title="backtest_dashboard.backtest_page">backtest_page()</a>
+        <a href="#fn-strategy_review.py-212" title="strategy_review.backtest">backtest()</a>
+        <a href="#fn-strategy_review.py-247" title="strategy_review.PortfolioBacktest.replay">PortfolioBacktest.replay()</a>
+      </div>
+    </div>
+  </article>
+  <article id="supabase" class="learn">
+    <h3>Supabase<small>Local archive → PostgreSQL → reports</small></h3>
+    <div>
+      <p>The optional sync worker uploads missing trials to <code>public.dr1_training</code> through PostgREST and verifies them before publishing the checkpoint. It normally checks for new scores every five seconds and checkpoints every five minutes or on key state changes. A local receipt supplies dashboard status while cloud access is unavailable.</p>
+      <p>The <code>dr1_capture_training</code> trigger calls <code>capture_training()</code> and then <code>record_training()</code>. These functions populate <code>dr1_runs</code>, <code>dr1_inputs</code>, <code>dr1_symbols</code>, <code>dr1_comparisons</code>, <code>dr1_trials</code>, <code>dr1_folds</code>, <code>dr1_checkpoints</code> and <code>dr1_final_results</code>. The views <code>dr1_trial_trace</code> and <code>dr1_score_coverage</code> expose trial history and coverage.</p>
+      <div class="refs">
+        <a href="#fn-learning_sync.py-189" title="learning_sync.watch">watch()</a>
+        <a href="#fn-learning_sync.py-126" title="learning_sync.mirror">mirror()</a>
+        <a href="#fn-learning_sync.py-62" title="learning_sync._verified_cycles">_verified_cycles()</a>
+        <a href="#fn-docs-supabase.sql-331" title="supabase.dr1_private.capture_training">dr1_private.capture_training()</a>
+        <a href="#fn-docs-supabase.sql-195" title="supabase.dr1_private.record_training">dr1_private.record_training()</a>
+        <a href="#fn-learning_dashboard.py-241" title="learning_dashboard._sync_summary">_sync_summary()</a>
+      </div>
+    </div>
+  </article>
+  <article id="restore" class="learn">
+    <h3>Recovery and audit<small>Verified backup → local archive</small></h3>
+    <div>
+      <p>Input backup can include the symbol manifest, compressed training data and reserved test data. Recovery validates the archive identity, checksums, code and trial history before applying a newer checkpoint. Conflicts stop recovery. A separate read-only audit compares local trial and validation scores with Supabase.</p>
+      <p>The optional Windows sign-in launcher can recover a compatible, previously running experiment, open the dashboard and start synchronization. It never starts the trading monitor.</p>
+      <div class="refs">
+        <a href="#fn-learning_restore.py-24" title="learning_restore.backup_inputs">backup_inputs()</a>
+        <a href="#fn-learning_restore.py-81" title="learning_restore.reconcile">reconcile()</a>
+        <a href="#fn-learning_audit.py-55" title="learning_audit.audit">audit()</a>
+        <a href="#fn-learning_startup.py-126" title="learning_startup.startup">startup()</a>
+      </div>
+    </div>
+  </article>
+  <article id="research" class="learn">
+    <h3>Separate daily policy study<small>Daily signals → take or skip</small></h3>
+    <div>
+      <p>The daily research path uses an independent 60/40 split. It estimates rewards by entry type and confirmation day and can export a validated <code>dr1_policy.json</code>. This policy applies to compatible daily replay paths. Selecting <code>DR1_SIGNAL_MODE=rl</code> pauses new orders in the two-timeframe selector, which requires rules mode.</p>
+      <div class="refs">
+        <a href="#fn-evaluate_signals.py-253" title="evaluate_signals.evaluate">evaluate()</a>
+        <a href="#fn-signal_policy.py-34" title="signal_policy.SignalPolicy.fit">SignalPolicy.fit()</a>
+        <a href="#fn-evaluate_signals.py-305" title="evaluate_signals.export">export()</a>
+        <a href="#fn-signal_selection.py-118" title="signal_selection.configured_selection">configured_selection()</a>
+        <a href="#fn-signal_selection.py-110" title="signal_selection.market_selection">market_selection()</a>
+      </div>
+    </div>
+  </article>
+</section>
+<section id="functions" aria-labelledby="function-heading">
+  <h2 id="function-heading">Function index</h2>
+  <p>Find any named application function by file, name or purpose. This snapshot covers 557 Python definitions, 18 JavaScript functions and 2 PostgreSQL functions. It includes methods, properties, nested helpers and scripts embedded in dashboard pages. Tests, documentation scripts and anonymous callbacks are outside the index.</p>
+  <div class="filter">
+    <label>Search functions
+      <input id="query" type="search" placeholder="Try size_position, Langfuse or trial" autocomplete="off">
+    </label>
+    <label>Workflow
+      <select id="group"><option value="">All workflows</option></select>
+    </label>
+    <button type="button" id="reset">Clear</button>
+  </div>
+  <output id="count" aria-live="polite"></output>
+  <div id="catalog"></div>
+  <noscript>The function index needs JavaScript. The map and walkthrough above work without it.</noscript>
+</section>
+<footer><span>Source snapshot · d9068e7 · Line links refer to files in this checkout.</span><a href="#map">Back to system map ↑</a></footer>
+<script type="application/json" id="catalog-data">
+{
+  "Market data and DR1 analysis": {
+    "monitor.py": [
+      [18,"valid_symbol","symbol","py","Check the ticker against supported US symbol formats."],
+      [22,"chart_url","symbol, **params","py","Build a Yahoo chart URL for a validated symbol."],
+      [28,"stock_chart","payload, symbol","py","Verify the response identifies the requested USD equity."],
+      [40,"parse_quote","payload, symbol","py","Extract a valid timestamped regular-session price when available."],
+      [55,"fetch_quote","symbol","py","Request a fresh regular-session quote and tolerate feed failures."],
+      [66,"record_quote","db, quote","py","Keep the newest available quote per symbol in SQLite."],
+      [78,"stock_bars","payload, symbol","py","Combine complete daily price and volume observations with their timestamps."],
+      [86,"collect","db, symbol, candles, now, quote=None","py","Validate and save completed daily candles for the optional replay feed."],
+      [115,"main","","py","Choose the paper selector, shadow selector or single-symbol collector from command-line arguments."]
+    ],
+    "market_scan.py": [
+      [31,"positive_amount","raw","py","Parse a positive finite dollar amount from formatted feed text."],
+      [40,"screen_limits","","py","Read and validate minimum market capitalization and share price."],
+      [52,"screen_params","now","py","Combine screen thresholds with the two-day freshness cutoff."],
+      [56,"stock_fundamentals","","py","Fetch Nasdaq capitalization and last sale data by normalized symbol."],
+      [69,"worker_status","db, **values","py","Save the legacy scanner’s heartbeat and progress in SQLite."],
+      [76,"migrate_screen","db","py","Upgrade legacy screen columns and initialize the replay account."],
+      [86,"refresh_screen","db, symbols, fundamentals, now","py","Update listings and fundamentals together while preserving symbols with account history."],
+      [101,"read_url","url","py","Download the requested market data with a timeout."],
+      [106,"universe","","py","Merge two Nasdaq Trader directories and filter out unsupported listings, ETFs and test issues."],
+      [122,"continuous_tail","bars","py","Keep the most recent continuous history after duplicate dates or long gaps."],
+      [133,"session_events","ledger, signals, latest","py","Collect fills, exits and newly confirmed setups from the latest completed session."],
+      [152,"primary_event","events","py","Prefer an execution over a new setup when both occur together."],
+      [157,"scan_sessions","bars, now, price_floor=None, *, symbol=None, selection=None","py","Validate completed daily bars, apply DR1 and retain signals meeting the price floor."],
+      [181,"latest_event","quiet_state, latest, annotated, matches, *, setup_only=False","py","Replay matched bars and attach chart evidence to the latest qualifying event."],
+      [204,"evaluate","bars, now, price_floor=None, *, symbol=None, selection=None","py","Combine the daily scan with event extraction."],
+      [209,"scanner_lock","db_path","py","Limit the legacy scanner to one worker per database."],
+      [237,"run_market","db_path, once=False, *, submit_paper=False","py","Lock and open the legacy SQLite database for a scan."],
+      [244,"scan_market","db, once, *, submit_paper=False","py","Start the legacy scanning pool with broker submission disabled."],
+      [251,"_scan_market","db, once, pool","py","Refresh listings and repeatedly scan eligible or previously tracked stocks."],
+      [277,"_scan_market.progress","completed, total","py","Record the fallback fundamentals download count and heartbeat."],
+      [318,"_daily_scan","daily, now, symbol, eligible, selection, floor, setup_only","py","Check the latest completed session for a daily DR1 setup."],
+      [327,"_weekly_scan","daily, now, symbol, eligible, selection, floor, setup_only","py","Evaluate completed weeks and map weekly instructions onto daily prices."],
+      [351,"_inspect","row, selection, frames, setup_only","py","Load one history, run the requested analysts and attach liquidity observations."],
+      [391,"inspect_symbol","row, selection, *, setup_only=False","py","Run the weekly path for legacy scanning and replay."],
+      [396,"inspect_frames","row, selection","py","Find independent daily and weekly plans from the same completed sessions."],
+      [401,"save_scan","db, row, result, selection","py","Store the quote, account observations and scan evidence in one SQLite transaction."]
+    ],
+    "market_fundamentals.py": [
+      [14,"YahooQuotes.__init__","self","py","Establish an anonymous Yahoo session and validate its public request token."],
+      [34,"YahooQuotes.quotes","self, symbols","py","Request a batch of Yahoo quotes and validate the response structure."],
+      [49,"yahoo_fundamentals","symbols, progress=None","py","Collect market capitalization and prices for requested USD equities in batches."]
+    ],
+    "dr1.py": [
+      [27,"Candle.from_row","cls, row, *, on_tick=False","py","Validate candle prices and optionally round them to the paper trading tick."],
+      [41,"Candle.span","self","py","Calculate the distance between the candle's high and low."],
+      [45,"Candle.timestamp","self","py","Convert an integer or ISO candle time to a datetime."],
+      [51,"bullish_bar","bar, normal_range","py","Classify a qualifying candle as Bullish Pin, Mark Up or Bullish Ice Cream."],
+      [67,"execution","bars, sweep_index=0","py","Detect a completed bullish formation, including a Force Strike spanning multiple candles."],
+      [103,"support_test","bars, pivot, sweep","py","Find a rebound from support and the lowest subsequent retest before the sweep."],
+      [136,"majority_sweep","bars, pivot","py","Verify a sideways base, held retest and decline originating above the midpoint."],
+      [169,"profit_target","entry, stop","py","Set the target two risk units above the entry."],
+      [173,"long_plan","formation, swing_low, peak","py","Choose a breakout or pullback entry whose target fits below or at resistance."],
+      [190,"confirm","bars, setup, low_bar, name, formation","py","Assemble signal evidence after rejecting plans whose targets were already reached."],
+      [214,"scan","rows","py","Track swing lows and sweeps chronologically, then annotate bars with qualifying DR1 confirmations."]
+    ],
+    "weekly.py": [
+      [10,"monday","stamp","py","Find the UTC day number for the Monday of the given week."],
+      [15,"released_weeks","daily, now","py","Aggregate validated daily sessions into weekly candles available from Saturday UTC."],
+      [30,"completed_weeks","daily, now","py","Return completed candles within the latest 52-week window."],
+      [37,"price_rows","bars","py","Convert market bar tuples into timestamped price dictionaries for scanning."]
+    ]
+  },
+  "Watchlists, selection and risk": {
+    "watchlist_monitor.py": [
+      [16,"report","status, **values","py","Print a structured JSON status update immediately."],
+      [21,"monitor_lock","port=8766","py","Reserve a local port to prevent concurrent selector workers."],
+      [36,"WatchlistMonitor.__init__","self, *, watchlist_only=False","py","Initialize watchlist membership, screening caches, schedules and failure tracking."],
+      [48,"WatchlistMonitor.refresh_screen","self, now","py","Refresh listings and fundamentals, applying market capitalization and share price thresholds."],
+      [57,"WatchlistMonitor.refresh_screen.progress","completed, total","py","Refresh watchlists and check execution with entries disabled during fallback screening."],
+      [76,"WatchlistMonitor.due","self, now, selection, *, once=False","py","Choose the next scan batch, prioritizing due watchlist members and rotating discoveries."]
+    ],
+    "selector_monitor.py": [
+      [20,"_current_result","frame, result, sessions","py","Treat outdated matches and clear signals as unavailable."],
+      [28,"review_memberships","members, selection, sessions, removed","py","Verify existing watchlist memberships against current candles and identify obsolete entries."],
+      [36,"review_memberships.inspect","symbol","py","Run both analyst scans for one existing watchlist ticker."],
+      [59,"SelectorMonitor.__init__","self, mode, watchlist_only, max_new_orders","py","Initialize the selector, restore local plans and prepare screening and synchronization state."],
+      [80,"SelectorMonitor._sessions","self, now","py","Cache broker confirmation dates and retry incomplete calendar reads."],
+      [92,"SelectorMonitor._review_memberships","self, lists, now","py","Rotate through unscreened cloud members and publish confirmed removals by timeframe."],
+      [119,"SelectorMonitor.refresh_watchlist","self, now","py","Refresh cloud priorities or restrict discovery to the legacy DR1 shortlist."],
+      [150,"SelectorMonitor.refresh_screen","self, now","py","Update market eligibility and schedule fresh checks for newly eligible tickers."],
+      [166,"SelectorMonitor.observe","self, symbol, frames, selection, now","py","Validate each analyst result, update local plans and identify new confirmations."],
+      [198,"SelectorMonitor.check_execution","self, now, *, force=False, allow_entries=True","py","Schedule selection, persist results and synchronize assessed symbols when ready."],
+      [224,"SelectorMonitor._commit_snapshot","self, snapshot","py","Save decisions atomically and pause new work if persistence fails."],
+      [237,"SelectorMonitor.publish_completed_scan","self, snapshot, scope","py","Publish scoped membership changes when enabled and retain failed updates for retry."],
+      [251,"SelectorMonitor._select_and_save","self, now, allow_entries","py","Gate entries on scan readiness, apply selector decisions and save plans and removals."],
+      [325,"run_selector","mode, *, once=False, watchlist_only=False, max_new_orders=None","py","Coordinate screening, parallel analyst scans and selector checks under one local lock."]
+    ],
+    "selector_store.py": [
+      [18,"_retry_file_access","operation","py","Retry transient file permission and sharing errors with increasing delays."],
+      [30,"read_snapshot","","py","Load the local selector snapshot when present."],
+      [37,"write_snapshot","snapshot","py","Stage validated JSON and atomically replace the previous selector snapshot."],
+      [53,"key","plan","py","Identify a plan by timeframe, symbol and confirmation bar."],
+      [60,"Watchlists.__init__","self, snapshot","py","Restore retired identifiers and mark active plans for fresh verification."],
+      [67,"Watchlists.retire","self, plan, reason, now","py","Move an active plan into removal history with its reason and timestamp."],
+      [71,"Watchlists.observe","self, symbol, frame, result, now","py","Update a timeframe’s current plan from analyst evidence and retire superseded confirmations."],
+      [94,"Watchlists.apply","self, decisions, now","py","Match decisions to plans, preserve submitted risk and process removals."],
+      [106,"Watchlists.snapshot","self, mode, status, now","py","Package active plans, mode and status with the last 30 days of removals."]
+    ],
+    "watchlist_execution.py": [
+      [19,"_read_quote","symbol","py","Fetch a regular-session quote and flag unavailable observations in the trace."],
+      [28,"_clock","keys","py","Validate the broker timestamp and market status against the local clock."],
+      [41,"_sessions","keys, now, is_open","py","Derive daily and weekly confirmation dates and the applicable quote session."],
+      [57,"confirmation_sessions","","py","Read the paper clock and exchange calendar to establish current confirmation dates."],
+      [64,"_active_account","account","py","Require an active USD account with trading and account blocks cleared."],
+      [69,"_identity","order, client_id, symbol","py","Verify that a broker order matches the expected DR1 identifier and symbol."],
+      [77,"_setup_id","account_id, frame, symbol, bar","py","Derive a timeframe-specific order identifier while preserving existing weekly identifiers."],
+      [82,"_confirmed","candidate, session, now, cap_floor, price_floor, *, strategy=STRATEGY","py","Check strategy, session, market screen, freshness and unblocked setup evidence."],
+      [94,"_selector_price","symbol, quote, now, is_open, session","py","Require a valid USD quote within two minutes of current trading or the latest close."],
+      [102,"_selector_price.when","field","py","Convert the session opening or closing time to a broker-local timestamp."],
+      [115,"_check_cutoff","row, price","py","Compute entry distance and retire plans priced more than 2% above entry."],
+      [128,"_rank","row, gap","py","Prioritize absolute percentage distance to entry, then release date, ticker and timeframe."],
+      [136,"_assess","row, candidate, price, sessions, now","py","Retire expired setups and check quote freshness, confirmation and entry conditions."],
+      [171,"_unreported_buys","acknowledged, snapshot","py","Estimate acknowledged shares still missing from working orders and positions."],
+      [187,"PaperExecutor.__init__","self, max_new_orders=None","py","Initialize the account worker’s submission quota, order records and reconciliation state."],
+      [196,"PaperExecutor.decisions","self","py","Return copies of recorded orders sorted by most recent update."],
+      [200,"PaperExecutor._record","self, client_id, symbol, state, detail, broker_id=None","py","Store an order’s state, explanation and broker reference by client identifier."],
+      [204,"PaperExecutor._record_order","self, order, client_id, symbol","py","Verify broker identity and flag terminal orders for fill reconciliation."],
+      [213,"PaperExecutor._reconcile","self, keys, snapshot","py","Match local records to open orders and look up missing broker outcomes."],
+      [234,"PaperExecutor._reserve","self, keys, order, snapshot, acknowledged","py","Reserve exposure until positions or completed bracket exits account for fills."],
+      [262,"PaperExecutor._cancel_retired","self, keys, snapshot, retired","py","Recheck and request cancellation of untouched DR1 entry orders for retired plans."],
+      [268,"PaperExecutor._cancel_retired.unfilled","order","py","Identify new or accepted good-til-canceled buy-to-open orders with zero fills."],
+      [289,"PaperExecutor.select","self, candidates, *, shadow=True, allow_entries=True, cancel_retired=()","py","Assess and rank both timeframes for shadow selection or paper execution."],
+      [343,"PaperExecutor._update_capacity","self, snapshot, acknowledged","py","Recalculate held and reserved slots including acknowledged buys pending broker updates."],
+      [348,"PaperExecutor._choose","self, keys, ranked, shadow, decisions, quotes, cancel_retired","py","Reconcile exposure, check assets and risk, then simulate or submit eligible entries."],
+      [471,"PaperExecutor._submit","self, keys, payload, client_id, symbol, gap, snapshot, acknowledged","py","Send the paper bracket, record its outcome and pause on unresolved submissions."]
+    ],
+    "execution.py": [
+      [21,"identifier","account_id, symbol, stamp","py","Derive a repeatable client order identifier from account, symbol and confirmation stamp."],
+      [26,"market_observation","symbol, now","py","Validate a recent Yahoo quote, opening bar and regular-session price range."],
+      [48,"_legacy_entry_check","entry_type, stop, entry, target, floor, observation","py","Check intraday triggers, price gaps and prior stop or target touches for offline sizing."],
+      [72,"order_plan","signal, symbol, client_id, account, positions, orders, observation=None, *, broker_entry=False, unreported=(), daily=False, orders_left=None","py","Validate strategy, liquidity and prices, request risk sizing and construct the proposed bracket."],
+      [108,"order_payload","signal, symbol, client_id, account, positions, orders, observation=None, *, broker_entry=False, unreported=(), daily=False","py","Return the proposed bracket and decision reason for callers that omit risk details."],
+      [116,"execute_pending","db, *, allow_entries=True","py","Reject legacy attempts to submit paper orders through SQLite."]
+    ],
+    "risk_agent.py": [
+      [15,"decimal","value","py","Convert a price or account value to a finite decimal."],
+      [25,"held_symbols","positions","py","Identify distinct tickers with nonzero long or short positions."],
+      [30,"order_symbols","orders","py","Collect normalized symbols from working orders."],
+      [34,"occupied_symbols","positions, orders","py","Return the distinct tickers held in positions or reserved by working orders."],
+      [39,"_symbol","value","py","Normalize ticker case, whitespace and share class separators."],
+      [45,"_reserved_buys","orders","py","Calculate outstanding buy commitments and flag orders with unknown maximum cost."],
+      [67,"fixed_risk_quantity","entry, stop, *, available=None, risk=FIXED_RISK","py","Divide the risk budget by stop distance and optionally enforce full funding."],
+      [79,"whole_share_quantity","equity, available, entry, stop","py","Cap local replay shares by current equity risk and available cash."],
+      [91,"RiskAgent.__init__","self, account, positions, orders, *, unreported=(), orders_left=None","py","Compute held and reserved symbols, free slots and the optional order quota."],
+      [104,"RiskAgent.trade_capacity","self","py","Limit new trades by free portfolio slots and any remaining submission quota."],
+      [110,"RiskAgent.slot_summary","self","py","Return counts of held, reserved and free slots with reserved tickers."],
+      [114,"RiskAgent.size_position","self, symbol, entry, stop","py","Record the risk decision code while returning the complete sizing assessment."],
+      [121,"RiskAgent._size_position","self, symbol, entry, stop","py","Check duplicates, capacity, stop distance and funding before approving whole shares."]
+    ],
+    "alpaca_watchlist.py": [
+      [22,"_RequestError.__init__","self, message, status=None","py","Preserve the HTTP status of a failed watchlist request."],
+      [27,"broker_symbol","symbol","py","Validate a ticker and convert share class separators to Alpaca notation."],
+      [37,"_request","method, path, keys, payload=None","py","Restrict paper watchlist operations to supported reads, creation and individual membership changes."],
+      [68,"_watchlist","value, name=WATCHLIST_NAME","py","Validate an Alpaca watchlist and extract distinct scanner-compatible symbols."],
+      [88,"_load","keys, name=WATCHLIST_NAME","py","Fetch a named watchlist and explicitly flag missing lists."],
+      [97,"load_watchlist","keys=None","py","Read the legacy DR1 shortlist from Alpaca."],
+      [102,"read_selector_watchlists","keys=None","py","Return symbols grouped by available daily and weekly watchlists."],
+      [113,"_set_member","keys, current, symbol, present","py","Add or remove one symbol and verify its resulting membership."],
+      [131,"publish_selector_watchlists","snapshot, keys=None, *, checked_symbols","py","Synchronize daily and weekly Alpaca memberships only for symbols checked in each timeframe."],
+      [158,"_create","keys, name","py","Create an empty named list and resolve uncertain results by reading it back."],
+      [174,"_ensure","keys","py","Retrieve the legacy DR1 watchlist or create it when absent."],
+      [179,"ensure_watchlist","keys=None","py","Serialize requests to ensure the legacy DR1 list exists."],
+      [186,"add_symbols","symbols, keys=None","py","Append missing shortlist symbols and verify ambiguous updates against Alpaca."]
+    ],
+    "alpaca_execution.py": [
+      [16,"PaperAPIError.__init__","self, message, status=None","py","Attach the HTTP status to a paper API error."],
+      [21,"_request","path, keys, *, method='GET', payload=None, missing_ok=False","py","Send an authenticated paper API request and translate response failures into broker errors."],
+      [39,"clock","keys","py","Read the broker timestamp and market opening status."],
+      [43,"calendar","keys, start, end","py","Fetch exchange sessions for a validated date range."],
+      [48,"asset","keys, symbol","py","Look up a stock’s trading eligibility by validated symbol."],
+      [54,"by_client_id","keys, client_id","py","Retrieve an existing DR1 order by its stable client identifier."],
+      [61,"cancel","keys, order_id","py","Request cancellation of a paper order by validated broker identifier."],
+      [67,"submit","keys, payload","py","Validate and submit a whole-share DR1 bracket buy with a 2R target."]
+    ]
+  },
+  "Broker accounts and journals": {
+    "alpaca.py": [
+      [23,"NoRedirect.redirect_request","self, req, fp, code, msg, headers, newurl","py","Block redirects to prevent forwarding broker credentials."],
+      [27,"credentials","","py","Load and validate the paper API key pair from environment variables or local configuration."],
+      [43,"cursor","value","py","Validate an optional pagination token for order or fill history."],
+      [51,"validate_request","path","py","Restrict account reads to supported paths, filters and page sizes."],
+      [79,"get","path, keys","py","Fetch JSON from a validated Alpaca paper account endpoint."],
+      [97,"rows","value, label, *, ids=False","py","Validate lists of broker records and require identifiers when requested."],
+      [104,"order_page","keys, status, limit, token=None, *, buy_symbols=()","py","Fetch one descending page of orders with optional buy filters."],
+      [113,"is_dr1_entry","order","py","Identify DR1 bracket buys by side, order class and client identifier."],
+      [119,"latest_dr1_entries","keys, symbols","py","Find the most recent DR1 buy for each requested symbol across order pages."],
+      [146,"open_orders","keys","py","Collect and deduplicate all working orders, rejecting incomplete retrievals."],
+      [166,"fetch_snapshot","keys","py","Read account details, positions and the complete set of open orders."],
+      [179,"fetch_orders","keys, status='all', order_token=None","py","Combine current balances and positions with one page of filtered orders."],
+      [196,"fetch_history","keys, fill_token=None, order_token=None","py","Retrieve separate pages of fill activity and closed orders with their continuation tokens."],
+      [221,"load_snapshot","","py","Serve a copy of the account snapshot with a 30-second cache."],
+      [233,"load_orders","status='all', order_token=None","py","Cache order pages by credentials, status and cursor for 30 seconds."],
+      [250,"load_history","fill_token=None, order_token=None","py","Cache fills and closed orders by credentials and both page tokens."]
+    ],
+    "alpaca_dashboard.py": [
+      [14,"text","value","py","Escape broker values for HTML and handle missing fields."],
+      [18,"amount","value","py","Format finite broker quantities without rounding away fractional shares."],
+      [31,"money","value","py","Format monetary values while preserving precision beyond cents."],
+      [43,"timestamp","value","py","Render broker times in UTC when timezone information is available."],
+      [56,"table","anchor, title, records, columns, empty, caption, *, action='', pagination=''","py","Render broker records using column formatters, pagination and an empty state."],
+      [71,"identity","snapshot, fetched_at","py","Show the account identifier, status and snapshot time."],
+      [77,"balances","account","py","Display equity, cash, buying power and market values."],
+      [99,"positions_table","positions, currency","py","Show each holding’s size, value, entry price and unrealized result."],
+      [120,"orders_body","snapshot, order_token=None, *, open_only=False","py","Display open or paginated broker orders with navigation links."],
+      [139,"history_body","history, snapshot, fill_token","py","Build the journal from the requested fill page and current account snapshot."],
+      [162,"slot_counts","held, reserved, symbols","py","Label occupied and reserved ticker counts with known reservations."],
+      [171,"risk_capacity","snapshot","py","Calculate remaining trade slots from holdings and all working orders."],
+      [190,"alpaca_overview","section='/alpaca', fill_token=None, order_token=None","py","Load and render the requested Alpaca account view."]
+    ],
+    "ibkr.py": [
+      [27,"Config.__post_init__","self","py","Validate local connection settings, paper account format, client identifier and timeout."],
+      [40,"load_config","path=None","py","Load optional IBKR connection settings or use local defaults."],
+      [50,"select_account","accounts, configured=''","py","Select the configured paper account or require one unambiguous DU account."],
+      [62,"number","value","py","Preserve valid decimal text and discard missing or extreme broker values."],
+      [73,"SnapshotCallbacks.__init__","self","py","Prepare callback locks, completion signals and account data containers."],
+      [90,"SnapshotCallbacks.nextValidId","self, orderId","py","Signal that the IBKR connection handshake has completed."],
+      [93,"SnapshotCallbacks.managedAccounts","self, accountsList","py","Parse available accounts and signal that the list is ready."],
+      [97,"SnapshotCallbacks.error","self, reqId, *args","py","Filter routine feed notices and record relevant errors across SDK versions."],
+      [107,"SnapshotCallbacks.fail","self, message","py","Retain the first connection failure before shutdown."],
+      [112,"SnapshotCallbacks.connectionClosed","self","py","Record an unexpected closure of the local trading session."],
+      [115,"SnapshotCallbacks.updateAccountValue","self, key, value, currency, accountName","py","Track account readiness and selected balances by currency."],
+      [125,"SnapshotCallbacks.updateAccountTime","self, timeStamp","py","Store the broker’s latest account update time."],
+      [128,"SnapshotCallbacks.updatePortfolio","self, contract, position, marketPrice, marketValue, averageCost, unrealizedPNL, realizedPNL, accountName","py","Update positions by contract and remove holdings with zero quantity."],
+      [142,"SnapshotCallbacks.accountDownloadEnd","self, accountName","py","Signal completion of the selected account download."],
+      [146,"SnapshotCallbacks.openOrder","self, orderId, contract, order, orderState","py","Record the selected account’s working orders, prices and status."],
+      [158,"SnapshotCallbacks.openOrderEnd","self","py","Signal completion of the open order download."],
+      [161,"SnapshotCallbacks.snapshot","self","py","Verify account readiness and net liquidation value before copying the collected data."],
+      [175,"make_client","","py","Load the optional IBKR SDK and connect its client to snapshot callbacks."],
+      [183,"make_client.Client.__init__","self","py","Initialize the SDK wrapper, client and local callback state."],
+      [191,"wait_for","client, event, deadline, stage","py","Wait for a callback signal until a failure or deadline occurs."],
+      [201,"fetch_snapshot","config, client_factory=make_client","py","Read balances, positions and open orders, then unsubscribe and disconnect."],
+      [210,"fetch_snapshot.run","","py","Connect to the local paper session and process callbacks on a worker thread."],
+      [262,"load_snapshot","","py","Serialize reads and cache successful snapshots for 30 seconds and errors for five."],
+      [281,"main","","py","Print a single paper account snapshot or report a connection error."]
+    ],
+    "ibkr_dashboard.py": [
+      [7,"text","value","py","Escape account fields for HTML and handle missing values."],
+      [11,"table","title, records, columns, empty, caption","py","Display IBKR records or a message for an empty result."],
+      [21,"setup_help","","py","Explain the read-only paper connection settings for TWS or IB Gateway."],
+      [35,"ibkr_overview","","py","Render the latest IBKR paper account snapshot or connection guidance."]
+    ],
+    "trade_journal.py": [
+      [8,"_number","value","py","Parse a finite decimal within the journal’s supported range."],
+      [16,"_timestamp","value","py","Convert a timezone-aware fill timestamp to UTC."],
+      [24,"_position_qty","position","py","Convert long and short position quantities into signed inventory."],
+      [31,"_stock","symbol, asset_classes","py","Identify US equities by asset class or conventional ticker format."],
+      [39,"_cycles","symbol, fills, balance","py","Split position reversals and calculate gross results for completed stock round trips."],
+      [70,"broker_journal","history, snapshot, fill_token=None","py","Reconcile a page of fills with inventory and list complete trades by exit time."],
+      [128,"broker_open_risk","snapshot","py","Estimate portfolio risk as a percentage of equity using verified protective stops."]
+    ],
+    "journal_view.py": [
+      [13,"trade_date","stamp","py","Normalize a timestamp or date string to a calendar date."],
+      [17,"number","value, suffix=''","py","Format a number to two decimal places with an optional suffix."],
+      [21,"share_count","qty","py","Show up to six decimal places for a share quantity."],
+      [25,"performance","value, suffix=''","py","Style a performance figure according to its sign."],
+      [32,"fill_price","value","py","Show a fill price with two to six decimal places."],
+      [40,"month_label","month","py","Format a year and month for a chart label."],
+      [44,"total_r","rows","py","Sum realized risk multiples when all values are available."],
+      [49,"month_totals","trades","py","Group outcomes by exit month and fill months without trades."],
+      [65,"panel_head","title, detail=''","py","Format the heading and optional context for a journal section."],
+      [70,"disclosure","panel_class, anchor, heading, content","py","Wrap a journal section in an expandable panel."],
+      [75,"ledger","trades, cumulative, currency, empty, replay, page_links","py","Render dated trade rows with entry, risk, exit and cumulative results."],
+      [107,"monthly_summary","months, trades, currency","py","Show trade count, profit and realized risk multiples by month."],
+      [125,"statistics","trades","py","Summarize closed trades and their winning and losing outcomes."],
+      [158,"chart","title, labels, values, currency, *, bars=False","py","Draw a line or bar chart for the journal series."],
+      [173,"chart.y","value","py","Map a journal value to its vertical chart position."],
+      [211,"journal","trades, currency, source_html, open_risk, caption, empty, *, replay=False, page_links=()","py","Assemble cumulative performance, monthly summaries, statistics and the trade ledger."],
+      [228,"replay_journal","ledger","py","Convert simulated closed positions into the journal’s trade format."]
+    ]
+  },
+  "Dashboard and market signals": {
+    "dashboard.py": [
+      [41,"_feed_quote","symbol, minute","py","Cache a quote fetch by symbol and minute."],
+      [52,"latest_quote","symbol","py","Return a current price or the newest saved display quote."],
+      [67,"quote_panel","symbols","py","Create price placeholders for the browser to refresh."],
+      [73,"pending_text","ledger","py","Describe a simulated pending order and both exits."],
+      [82,"order_table","orders","py","List unfilled simulated entries by ticker and price."],
+      [96,"portfolio_panel","ledger, symbol=None, include_history=True","py","Display replay equity, exposure, positions and optional trade history."],
+      [115,"trade_history","history, title='Trade history', *, show_symbol=False, show_setup=False","py","Render completed trades with optional symbol and pattern details."],
+      [135,"candles","source, symbol=None","py","Load fictional bars or saved daily candles for a supported symbol."],
+      [153,"account_start","","py","Read the optional replay start time from SQLite."],
+      [161,"page","source, question, symbol=None","py","Run a single-stock replay and display its ledger, evidence and report."],
+      [194,"quote_script","","py","Include the browser script for periodic price updates."],
+      [198,"refresh_script","report","py","Schedule replay updates using the previously chosen report."],
+      [205,"update","","js","Refresh market data, the report and evidence while retaining the last successful display."],
+      [222,"account_overview","section='/trades', question=None, *, fill_token=None, order_token=None","py","Delegate an account page and pagination tokens to the Alpaca view."],
+      [227,"simulation_overview","section='/trades', question=None","py","Reconstruct a local account and show positions, pending orders, history or a report."],
+      [279,"layout","title, body, *, simulation=False","py","Build shared navigation, styles and refresh rules for a dashboard page."],
+      [293,"layout.links","items, current, kind='page'","py","Mark the current destination in a navigation group."],
+      [324,"selection_notice","selection","py","Show any status message for an alternative signal policy."],
+      [328,"scanner_page","selected=None, frame='all'","py","Delegate the selected symbol and timeframe to the watchlist dashboard."],
+      [337,"DashboardServer.server_bind","self","py","Request exclusive local socket binding where supported."],
+      [346,"Handler.log_request","self, code='-', size='-'","py","Record the response status without logging the requested URL."],
+      [349,"Handler.local_page","self","py","Check the local host header and browser request origin context."],
+      [354,"Handler.send_html","self, status, content","py","Send uncached UTF-8 HTML with framing disabled."],
+      [362,"Handler.serve_backtest","self, query","py","Stream market scan progress and results on the original HTTP response."],
+      [369,"Handler.serve_backtest.progress","done, total","py","Write the initial progress panel or a subsequent progress update."],
+      [376,"reportScan","count, label","js","Update the browser’s backtest progress bar and status text."],
+      [395,"Handler.do_POST","self","py","Validate the origin and route review, summary or training requests."],
+      [424,"Handler.do_GET","self","py","Serve dashboard pages, learning status, quotes and browser resources."],
+      [502,"dashboard_running","port","py","Recognize an existing dashboard via its learning status response."],
+      [514,"main","argv=None","py","Start the local dashboard or detect an existing instance on the port."]
+    ],
+    "watchlist_dashboard.py": [
+      [25,"_watchlist","keys, minute","py","Cache a read of the original Alpaca DR1 list."],
+      [30,"_entry_orders","keys, symbols, minute","py","Cache the newest DR1 entry orders for the requested symbols."],
+      [36,"chart_data","symbol, interval, version","py","Use one Yahoo history for the weekly chart and strategy comparison."],
+      [64,"selected_chart","symbol, selection","py","Show a weekly setup or price history alongside the strategy comparison."],
+      [84,"_local_snapshot","","py","Read saved selector state if available and valid."],
+      [95,"_selector_memberships","snapshot, *, refresh, include_verified=True","py","Refresh or reuse shared membership and fall back to local plans on broker failure."],
+      [114,"watchlist_symbols","scope","py","Resolve the raw ticker universe for a watchlist backtest."],
+      [128,"request_selector_summary","key","py","Verify the requested digest against current plans before returning a summary."],
+      [143,"scanner_page","selected=None, frame='all'","py","Choose the verified, shared or original watchlist view."],
+      [161,"_cloud_page","lists, warning='', snapshot=None","py","List shared members and flag those lacking a verified local setup."],
+      [188,"_legacy_page","selected, selection, snapshot","py","Show the original DR1 list, entry orders and selected weekly chart."]
+    ],
+    "selector_panel.py": [
+      [25,"_url","frame, symbol=None","py","Build a link to a timeframe and optional symbol."],
+      [32,"_trace","snapshot","py","Format the stored Langfuse reference or a link to a recognized host."],
+      [44,"_capacity_text","capacity","py","Summarize held, reserved and free ticker slots."],
+      [53,"snapshot_note","snapshot","py","Display selector mode, update time, status and any freshness warning."],
+      [67,"_state","plan","py","Translate a saved plan state into a display label."],
+      [73,"_amount","value","py","Format a stored dollar amount or mark it unavailable."],
+      [77,"_priority","plan","py","Sort visible plans by verification, selection, price gap and identifying fields."],
+      [88,"decision_key","plan","py","Hash the displayed plan facts to identify a summary request."],
+      [95,"_detail","plan, plans","py","Assemble the selected plan’s chart, quote, explanation and risk details."],
+      [109,"_risk_panel","plan, *, show_capacity=True","py","Show model sizing alongside the current or submitted whole-share decision."],
+      [160,"_history","snapshot, frame","py","List retired plans by timeframe with removal reasons and trace references."],
+      [174,"_confirmed","plan, now, *, screened","py","Check strategy, evidence and freshness before displaying a plan."],
+      [195,"watchlist_views","snapshot, memberships","py","Match verified local plans to shared symbols on each timeframe."],
+      [217,"selector_page","snapshot, selected, frame, memberships, warning=''","py","Build the ordered signal list, timeframe tabs and selected plan view."]
+    ],
+    "signal_chart.py": [
+      [10,"session_date","stamp","py","Format the session timestamp as a UTC calendar date."],
+      [14,"price","value","py","Display additional decimal places for prices below one dollar."],
+      [18,"event_label","event","py","Identify the setup, entry fill or exit reason."],
+      [26,"entry_label","entry_type","py","Distinguish a pullback limit from a breakout trigger."],
+      [30,"signal_detail","symbol, stamp, evidence, *, plan=False","py","Present the setup’s candles, supporting evidence and planned price levels."],
+      [114,"candlesticks","bars, levels, pivot, confirmation=None, fills=(), interval='Daily', *, retest_time=None","py","Draw an annotated candlestick chart with price levels and event markers."],
+      [123,"candlesticks.y","value","py","Map a price to the chart’s vertical coordinate."]
+    ],
+    "signal_list.js": [
+      [10,"loadSummary","","js","Poll for the selected setup’s explanation while its panel remains visible."],
+      [33,"listPosition","","js","Capture the visible ticker and its scroll offset."],
+      [43,"remember","","js","Save the ticker list position in browser history."],
+      [48,"scheduleRefresh","","js","Schedule a page refresh after saving list position."],
+      [56,"restore","view","js","Return to the saved ticker or bring the selected row into view."],
+      [80,"select","url, push","js","Load another setup, preserving navigation and reloading if the snapshot changed."]
+    ],
+    "market_quotes.js": [
+      [2,"refresh","cell","js","Update one quote cell and indicate stale or unavailable data."],
+      [19,"update","","js","Refresh all visible regular-session quote cells."]
+    ]
+  },
+  "Simulation, reports and backtesting": {
+    "agents.py": [
+      [8,"performance_report","ledger","py","Report the number of closed trades and their win rate before costs."],
+      [15,"exposure_report","ledger","py","Summarize open positions and unrealized profit or loss from the simulated ledger."],
+      [23,"analyse","ledger, question","py","Route a supported question to the performance or exposure report."],
+      [30,"run","rows, question, start_at=None, *, symbol=None, selection=None","py","Scan candles, exclude warm-up trades, replay signals and explain the resulting ledger."]
+    ],
+    "planner.py": [
+      [10,"choose_report","question","py","Ask local Ollama to select a report and default to performance if classification fails."]
+    ],
+    "paper.py": [
+      [13,"minimum_sessions","","py","Read the minimum holding period for legacy orders that specify only a stop."],
+      [20,"order_from_row","row, bar","py","Validate confirmed price levels and construct a pending simulated order."],
+      [50,"entry_on_bar","order, bar","py","Determine whether a pending order fills, cancels or waits on this candle."],
+      [75,"exit_on_bar","position, bar","py","Resolve simulated stops, targets and gaps, prioritizing the stop on ambiguous touches."],
+      [94,"filled_position","order, bar, fill, equity, cash, *, fixed_risk=None","py","Size a funded position at the actual fill and adjust applicable profit targets."],
+      [118,"position_value","position, price","py","Calculate the marked position value and round fractional backtest values to cents."],
+      [126,"position_pnl","position, price","py","Calculate profit or loss from the change in position value since entry."],
+      [130,"closed_trade","position, bar, exit_price, reason","py","Record the exit price, reason, profit or loss and realized risk multiple."],
+      [136,"replay","rows, min_hold=None, *, record_equity=False, fixed_risk=None","py","Simulate a single stock through consecutive bars and return its trading ledger."],
+      [204,"replay_csv","source, *, symbol=None, selection=None","py","Read annotated orders or scan raw candles from a single-stock CSV before replay."]
+    ],
+    "portfolio.py": [
+      [23,"has_table","db, name","py","Check whether a named SQLite table exists."],
+      [27,"account_columns","db","py","List available columns in the stored simulation bars table."],
+      [31,"reset_time","db","py","Read the simulated account start time and convert it to Unix seconds."],
+      [42,"record_sessions","db, symbol, rows, since, allow_orders=True, orders_from=0","py","Save session prices and eligible plans while preserving previously recorded order terms."],
+      [72,"collected_sessions","db, symbol","py","Scan stored daily candles in separate segments around duplicate sessions and long gaps."],
+      [87,"cached_sessions","evidence","py","Recover published plans and subsequent candles from older scanner evidence."],
+      [112,"seed_account","source, dest","py","Populate the replay account from saved market signals and collected daily candles."],
+      [128,"initialise_account","db","py","Create and seed the account table or upgrade its reward column."],
+      [140,"replay_account","db, since","py","Read stored observations from the reset time in date and ticker order for replay."],
+      [151,"replay_sessions","observations, *, record_equity=False","py","Group ordered stock observations by session for a shared portfolio simulation."],
+      [158,"replay_days","days, *, record_equity=False, fixed_risk=None","py","Process pending buys, exits and new signals against shared cash and mark daily equity."],
+      [220,"load_account","db","py","Rebuild the simulated account from recorded sessions or reconstruct older data in memory."]
+    ],
+    "benchmark.py": [
+      [16,"session_points","payload, now","py","Extract valid completed S&P 500 observations for the latest session."],
+      [28,"benchmark_chart","","py","Fetch, cache and plot the intraday S&P 500 benchmark."]
+    ],
+    "strategy_review.py": [
+      [22,"_date","stamp","py","Convert Unix seconds to a UTC calendar date."],
+      [26,"_saturday","stamp","py","Find the most recent Saturday at midnight UTC."],
+      [31,"_rows","bars","py","Convert market bars into price records dated by UTC session."],
+      [35,"_snapshot","version, rows, available=None, signal=None","py","Summarize the last bar, signal status and date the result became available."],
+      [45,"instructions","rows, events, mode","py","Translate dated signals into queue or skip decisions and annotate eligible bars for replay."],
+      [94,"_ledger","rows, events, mode, *, backtesting=False, include_sessions=False, symbol=None, policy=None, cost_bps=0","py","Replay one entry rule and link orders, trades and blocked signals to their decisions."],
+      [120,"_weekly_history","daily, now, events, first_release=None","py","Reconstruct weekly signals from up to 52 weeks available at each Saturday release."],
+      [138,"_signal_history","daily, now, selection, *, mode=None, first_release=None","py","Validate completed sessions and build daily and optional weekly events by availability date."],
+      [171,"compare","symbol, daily, now, selection=None","py","Replay four independent strategies and extract the latest decision from the combined rule."],
+      [194,"backtest_window","daily, start: date, end: date, mode, *, selection","py","Prepare signals and sessions for an inclusive date range using earlier history for context."],
+      [212,"backtest","daily, start: date, end: date, mode='combined', *, selection=None, include_sessions=False, symbol=None, policy=None, cost_bps=0","py","Replay one stock under DR1 or a frozen policy and calculate performance."],
+      [224,"PortfolioBacktest.__init__","self, *, policy=None, cost_bps=0","py","Initialize shared portfolio sessions, an optional frozen policy and simulated costs."],
+      [229,"PortfolioBacktest.add","self, symbol, ledger","py","Collect one stock's dated instructions for replay against shared portfolio cash."],
+      [247,"PortfolioBacktest.replay","self","py","Run the combined portfolio through the selected simulator and calculate performance."],
+      [256,"portfolio_backtest","stocks","py","Combine stock ledgers into one account with a shared cash balance."],
+      [264,"_performance","ledger","py","Calculate annualized Sharpe, return on investment and realized risk multiples from the ledger."]
+    ],
+    "backtest_dashboard.py": [
+      [35,"_options","choices, selected","py","Build a list of options with the current choice selected."],
+      [40,"_form","scope, symbol, choice, start, end, latest, choices, notice","py","Render stock scope, model and date controls."],
+      [58,"updateForm","","js","Toggle the ticker input and market notice for the selected scope."],
+      [78,"_outcome","ledger","py","Summarize open positions and pending entries at the end of replay."],
+      [103,"_sharpe","ledger","py","Format the Sharpe ratio or indicate an undefined value."],
+      [107,"_pattern","order","py","Label the source timeframe and confirmation pattern."],
+      [111,"_exit_counts","ledger","py","Count target and stop exits, including gaps."],
+      [118,"_open_positions","ledger","py","List the holdings remaining at the end of a portfolio replay."],
+      [134,"_details","ledger, model","py","Explain the selected sizing, fill and cost assumptions."],
+      [158,"_terms","model, ledger","py","Describe the active risk budget and target policy."],
+      [175,"_results","title, mode, ledger, stock_table='', *, model=None","py","Display returns, the equity curve and trade details for a completed replay."],
+      [208,"_run_stock","symbol, *, start, end, mode, include_sessions=False, policy=None, cost_bps=0","py","Download warm-up history and replay one stock over the requested dates."],
+      [224,"_scan_stocks","symbols, run","py","Limit concurrent stock histories and yield completed backtests."],
+      [239,"_stock_row","symbol, result, fills, mode, start, end","py","Create a linked stock result with its fill count and outcome."],
+      [252,"_stock_table","rows, fills","py","Present individual stock results for tickers with fills."],
+      [267,"backtest_page","query, *, progress=None","py","Validate settings, select the model and run a historical replay or fictional example."],
+      [304,"backtest_page.message","status, detail","py","Return a backtest status and explanation with the original form."]
+    ]
+  },
+  "OpenAI explanations and evaluation": {
+    "openai_review.py": [
+      [40,"InvalidReview.__init__","self, code='format'","py","Store the reason code for rejecting a review."],
+      [45,"_json","data","py","Serialize data as compact, consistently ordered JSON and reject nonfinite numbers."],
+      [49,"_public","evidence","py","Select the replay decision and timeframe evidence allowed in a model request."],
+      [51,"_public.pick","source, fields","py","Extract approved fields and reject unexpected value types."],
+      [66,"_details","bar","py","Build locally worded evidence choices from the close, support sweep and entry plan."],
+      [79,"_specialist","frame, bar, answer","py","Verify the reported timeframe status and render the selected supporting fact."],
+      [94,"_reviewer","data, answer","py","Check agreement and bar dates before explaining the recorded paper decision."],
+      [113,"_post","key, body","py","Send a request to OpenAI Responses and require a completed response."],
+      [136,"_output_item","result, kind","py","Extract the single expected output item after filtering out reasoning items."],
+      [144,"_request","key, model, instructions, data, fields, role","py","Require one evidence lookup, then request and decode a structured answer."],
+      [155,"_request.model_turn","output_type, observation","py","Send one model request, validate token counts and extract the expected output."],
+      [190,"generate","evidence, key, model, mode='team'","py","Run an uncached team or single review and report optional trace delivery."],
+      [197,"generate.finish","","py","Finalize the optional OpenAI trace and report its delivery status."],
+      [217,"_generate","data, key, model, mode, step","py","Coordinate specialist findings and a final comparison, or assign both tasks to one analyst."],
+      [221,"_generate.ask","role, prompt, source, fields","py","Request one role's answer, check every allowed field and accumulate token usage."],
+      [270,"_run","cache, digest, stamp, data, key, model, mode","py","Generate a background review, update its matching cache entry and release the worker slot."],
+      [284,"explain","evidence, mode='team'","py","Return a cached review or schedule generation with limits on concurrency and retries."]
+    ],
+    "review_config.py": [
+      [10,"langfuse_settings","","py","Resolve and validate the optional Langfuse HTTPS destination and credentials."],
+      [29,"langfuse_settings.get","*names, default=''","py","Read a tracing setting with process values taking precedence over file values."],
+      [51,"tracing_enabled","","py","Check whether configuration allows the OpenAI review trace exporter."],
+      [69,"settings","","py","Resolve and validate the OpenAI key and model for explanations."]
+    ],
+    "review_tools.py": [
+      [17,"tool_schema","role","py","Describe the single argument-free evidence tool available to a review role."],
+      [23,"call_tool","role, call, source, *, caller_id=None","py","Validate the requested tool and return only the evidence assigned to that role."]
+    ],
+    "review_cases.py": [
+      [8,"stamp","day","py","Convert a calendar date to Unix seconds at midnight UTC."],
+      [12,"_daily_bars","candles","py","Build fictional trading sessions from price tuples while skipping weekends."],
+      [23,"demo_bars","","py","Assemble sample candles showing a completed trade and a fresh daily setup."],
+      [29,"_review","bars","py","Compare DR1 strategies immediately after the last fictional session."],
+      [33,"demo","","py","Generate the strategy comparison for the dashboard walkthrough."],
+      [37,"cases","","py","Yield reproducible examples covering short history, weekly close, midweek and quiet markets."]
+    ],
+    "review_panel.py": [
+      [15,"_register","evidence","py","Store replay evidence under a random handle that expires after 15 minutes."],
+      [24,"request_review","token","py","Resolve a valid dashboard handle and request an explanation of its stored evidence."],
+      [34,"script","","py","Embed the browser code for requesting and displaying reviews."],
+      [38,"_e","value","py","Escape displayed values and substitute a dash for missing data."],
+      [42,"_levels","signal","py","Format the confirmed pattern, support, sweep, entry, stop and target."],
+      [51,"_timeframe","key, evidence","py","Display the completed bar, availability date, signal status and evidence for one timeframe."],
+      [63,"_ledgers","ledgers","py","Render four simulated account summaries and their dated decision histories."],
+      [90,"render","comparison, *, demo=False, manual=False","py","Assemble the strategy comparison panel and determine whether to request an automatic explanation."]
+    ],
+    "review_panel.js": [
+      [6,"traceLink","status, href, label","js","Add a link that opens a trace in a separate browser tab."],
+      [15,"showTrace","status, result","js","Display available OpenAI and Langfuse trace links, identifiers or delivery status."],
+      [41,"mountReview","","js","Connect the explanation button and start automatic review when the panel requests it."],
+      [48,"load","","js","Request the stored review, poll pending results and display the explanation or status."]
+    ],
+    "evaluate_reviews.py": [
+      [15,"historical","path, dates","py","Reconstruct DR1 evidence from CSV candles available before each requested cutoff."],
+      [25,"main","","py","Preview dated evidence or compare paid team and single reviews with optional cost estimates."]
+    ],
+    "selector_summary.py": [
+      [70,"setup_description","plan","py","Describe the watchlist setup using recognized timeframes, formations and entry types."],
+      [89,"fallback","plan","py","Combine the local setup description with the selector decision and reason."],
+      [101,"_generate","key, model, facts_json","py","Request a short OpenAI summary and check its length, wording and supplied facts."],
+      [132,"summary_status","plan","py","Return a cached or local summary and schedule generation for eligible new facts."]
+    ]
+  },
+  "Langfuse and OpenAI tracing": {
+    "langfuse_trace.py": [
+      [26,"_attr","key, value","py","Encode an integer or text value as an OpenTelemetry attribute."],
+      [32,"_Trace.__init__","self, name, trace_id","py","Initialize the trace identity, clock offset, span list and tool call records."],
+      [40,"_Trace.start","self, name, kind, parent=None, caller_id=None","py","Start a timed span and link any tool call to its caller."],
+      [58,"_Trace.end","self, span, failed","py","Record the span end time and success or failure."],
+      [62,"_Trace.export_spans","self","py","Attach recorded tool names and identifiers to their calling spans for Langfuse."],
+      [74,"observe","name, kind='tool', *, model=None, plan_id=None, reason=None, caller_id=None","py","Track a nested operation, its outcome and any model usage within an active trace."],
+      [108,"call_tool","name, fn, /, *args, **kwargs","py","Run a Python function under a named tool span."],
+      [113,"with_context","fn","py","Capture the current tracing context for use in parallel workers."],
+      [117,"with_context.run","*args, **kwargs","py","Invoke the worker inside a fresh copy of the captured context."],
+      [123,"workflow","name, *, config=_configured, scope='dr1.workflow', trace_id=None, background=False, independent=False","py","Open a trace boundary and export completed spans even after a workflow failure."],
+      [163,"_deliver","config, scope, spans","py","Send spans in batches of up to 512 and stop on incomplete delivery."],
+      [174,"_BackgroundExport.__init__","self","py","Initialize the background export queue and its synchronization controls."],
+      [179,"_BackgroundExport.submit","self, config, scope, spans","py","Queue a completed trace and start the export worker when needed."],
+      [191,"_BackgroundExport._drain","self","py","Group pending spans by destination and scope, then deliver each batch."],
+      [214,"_send","config, scope, trace_id, spans","py","Post trace metadata to Langfuse over HTTPS and check for rejected spans."]
+    ],
+    "review_trace.py": [
+      [20,"_now","","py","Format the current UTC time for an OpenAI review span."],
+      [27,"ReviewTrace.__init__","self, mode","py","Create a per-review trace identifier and register the permitted analyst roles."],
+      [36,"ReviewTrace.step","self, name","py","Record role timing, its assigned tool and any generic failure."],
+      [53,"ReviewTrace.finish","self, key","py","Submit the completed review trace once and report its delivery status."]
+    ]
+  },
+  "Offline learning": {
+    "learning.py": [
+      [20,"encode","data","py","Serialize a training record as compact JSON and reject nonfinite numbers."],
+      [24,"version","","py","Fingerprint the training, replay and signal code to detect incompatible runs."],
+      [31,"database","","py","Open the local SQLite archive for experiments."],
+      [35,"worker_lock","","py","Reserve a separate SQLite lock so only one trainer can run."],
+      [50,"edit","db","py","Update the latest run snapshot inside a single transaction."],
+      [58,"latest","db","py","Read the most recently registered experiment."],
+      [65,"register","days, accepted, excluded, source, options","py","Split sessions, evaluate fixed strategies and save the prepared experiment with initial optimizer state."],
+      [114,"_promoted_model","db","py","Retrieve the latest compatible final-test winner and check its saved policy."],
+      [137,"backtest_model","","py","Open the archive read-only and pin a tested policy for one backtest."],
+      [146,"status","","py","Report the latest run, recent trials, active backtest model and interrupted workers."],
+      [168,"load","db, data, *, test=False","py","Check code compatibility and unpack the requested dataset with its optimizer checkpoint."],
+      [177,"consider","data, checkpoint, current, models","py","Retain eligible validation leaders and update the deflated Sharpe estimate."],
+      [190,"save_cycle","db, checkpoint, current, models, elapsed","py","Commit trial results, policies and optimizer state together and enforce the cycle limit."],
+      [206,"train","lock","py","Run and save successive optimization cycles until the worker stops or reaches its limit."],
+      [229,"control","action, *, background=True, limit=None","py","Validate a training command and start, resume, pause or stop the worker."],
+      [266,"_promotion_decision","data, days, incumbent","py","Compare test Sharpe against benchmarks and enforce return, trade count and drawdown requirements."],
+      [290,"final_test","","py","Evaluate the selected policy once on reserved dates, record promotion and freeze the run."],
+      [312,"prepare","args","py","Validate experiment settings, compile market or local history and enforce data coverage."],
+      [341,"main","","py","Dispatch command-line preparation, training, status and test requests and print a compact report."]
+    ],
+    "learning_algorithms.py": [
+      [23,"_matrix","","py","Allocate one zero-filled feature vector per available action."],
+      [27,"initialize","seed","py","Create seeded policy weights, Adam state and an empty Bayesian trial history."],
+      [32,"_dot","left, right","py","Calculate the dot product of two vectors."],
+      [36,"policy","model","py","Convert a saved reinforcement learning or Bayesian model into a deterministic decision function."],
+      [39,"policy.bracket","features","py","Apply learned stop-distance and closing-price criteria to choose a bracket or skip."],
+      [48,"policy.greedy","features","py","Select the action with the highest weighted feature score."],
+      [54,"_episode","weights, rng, evaluate","py","Replay one sampled policy and accumulate its reward and gradient."],
+      [58,"_episode.sample","features","py","Draw a softmax action and add its contribution to the policy gradient."],
+      [73,"_reinforce","state, rng, evaluate","py","Update policy weights using four simulated episodes, REINFORCE and Adam."],
+      [98,"_kernel","x, y","py","Measure similarity between normalized parameter sets for the Gaussian process."],
+      [103,"_solve","lower, values","py","Solve a lower triangular system by forward substitution."],
+      [111,"_acquisition","observations","py","Fit a Gaussian process to observed rewards and return a candidate scoring function."],
+      [123,"_acquisition.ucb","x","py","Score a candidate using its predicted reward and uncertainty."],
+      [131,"_propose","observations, rng","py","Choose the next untested parameter set from broad and local samples."],
+      [147,"_bayesian","point","py","Convert search coordinates into entry filters, risk size and profit target."],
+      [154,"step","state, evaluate","py","Alternate reinforcement learning and Bayesian updates and retain the resulting model and reward."],
+      [158,"step.score","action","py","Evaluate a training policy and reject nonfinite rewards."]
+    ],
+    "learning_data.py": [
+      [22,"sample","symbols, count=None","py","Select a reproducible subset by sorting symbols on their hashes."],
+      [27,"public_history","start, end, symbols=None, count=None, root=ROOT, offline=False","py","Cache public listings and daily prices by date range and yield each symbol's history."],
+      [50,"public_history.fetch","symbol","py","Download one symbol's daily candles with warm-up history and compress the result."],
+      [74,"local_history","path, start, end","py","Convert local CSV or SQLite prices into dated bars with warm-up history."],
+      [89,"_scan","job","py","Compile one stock's DR1 instructions into sparse sessions for the requested rules."],
+      [101,"revision","","py","Fingerprint signal and replay code to detect outdated cached instructions."],
+      [109,"compile_days","history, start, end, mode, root=ROOT, workers=4","py","Cache instructions across stocks and assemble the session calendar, accepted symbols and exclusions."]
+    ],
+    "learning_experiment.py": [
+      [13,"returns","curve","py","Convert successive equity values into daily returns from starting cash."],
+      [20,"metrics","runs, method, cycle=0, train_sharpe=None","py","Chain independent replay windows and calculate annualized Sharpe, return, drawdown and trade counts."],
+      [41,"reward","result, settings","py","Penalize excess drawdown and assign the minimum score for insufficient trades or undefined Sharpe."],
+      [48,"deflated_sharpe","summary, best, trial","py","Estimate how repeated strategy comparisons affect confidence in the selected Sharpe ratio."],
+      [78,"split","days","py","Reserve the final 20% of sessions and define two expanding training windows."],
+      [88,"window","days, mode","py","Build a replay for one entry rule over selected dates."],
+      [92,"action_for","model","py","Convert fixed or learned model settings into a replay decision function."],
+      [98,"arrangement","rule, model, counts","py","Describe a candidate's entry rule, risk, target or observed action counts."],
+      [114,"Experiment.__init__","self, development, settings","py","Build paired training and validation windows and identify rules with enough setups."],
+      [124,"Experiment.__init__.period","i, j","py","Extract a chronological slice of the development sessions."],
+      [136,"Experiment.grid","self","py","Evaluate each enabled entry rule across two risk budgets and five targets."],
+      [147,"Experiment.cycle","self, optimizers, cycle","py","Rotate eligible rules every two cycles and evaluate the current optimizer."],
+      [153,"Experiment.evaluate","self, rule, cycle=0, optimizers=None, fixed=None","py","Score training and validation windows, retain both policies and check selection criteria."],
+      [157,"Experiment.evaluate.evaluate_train","action","py","Replay a candidate on the current training window and compute its reward."],
+      [173,"Experiment.evaluate.counted","features","py","Record each validation action before passing it to the simulator."]
+    ],
+    "learning_replay.py": [
+      [18,"sparse_sessions","rows","py","Keep setup bars and subsequent candles that could affect a potential order."],
+      [41,"_setup","order, bar","py","Extract timeframe, entry type, candle pattern, stop distance and closing location."],
+      [50,"_decision","policy, features, order","py","Validate policy output and translate it into a skipped setup or risk-adjusted bracket."],
+      [66,"Replay.__init__","self, days","py","Compile each session's candles, candidate orders and setup features for repeated simulation."],
+      [81,"Replay.run","self, policy=None, cost_bps=5.0, *, ledger=False","py","Simulate cash-funded positions, orders, fees and equity with an optional detailed trade ledger."],
+      [91,"Replay.run.cost","value","py","Round the simulated fee for one transaction side to cents."]
+    ],
+    "learning_dashboard.py": [
+      [21,"request_control","token, action","py","Check the dashboard token and requested action before calling the local trainer."],
+      [35,"_text","value","py","Escape text for HTML and show a dash for missing values."],
+      [39,"_percent","value","py","Format a fraction as a percentage with two decimal places."],
+      [43,"_plot","title, series, first, last, *, dollars=False","py","Draw an SVG chart with gaps where measurements are unavailable."],
+      [87,"_eligibility","result, minimum","py","Label a candidate's eligibility and highlight insufficient closed trades."],
+      [98,"_table","title, columns, cells, note=''","py","Render a labeled, scrollable table of training results."],
+      [106,"_comparisons","results, minimum","py","Rank fixed rules by validation Sharpe and show risk, targets and eligibility."],
+      [128,"_results","title, rows, *, final=False, minimum=None","py","Tabulate candidate or final-test performance with relevant metrics for each stage."],
+      [146,"_selection","best, target, minimum, *, frozen=False","py","Show the retained strategy and progress toward the validation Sharpe milestone."],
+      [171,"_report","run","py","Assemble validation charts, model comparisons, recent cycles and final test results."],
+      [241,"_sync_summary","run","py","Read the local Supabase receipt and display verified scores, pending cycles and checkpoint status."],
+      [266,"learning_status","run=None","py","Render the current run, available actions, progress and synchronization status."],
+      [301,"_commands","expanded","py","Build the terminal guide with suggested dates and a Windows interpreter option."],
+      [308,"_commands.command","label, args","py","Render one labeled command with a copy button."],
+      [337,"learning_page","","py","Assemble the training controls, terminal guide, status panel and browser script."]
+    ],
+    "learning.js": [
+      [16,"updateCommand","","js","Switch the displayed terminal command between Python and the Windows virtual environment."],
+      [36,"controls","","js","Update the training state label and show actions available for that state."],
+      [48,"refresh","","js","Poll for progress, preserve table position and disable controls when updates fail."]
+    ]
+  },
+  "Supabase, recovery and audit": {
+    "learning_sync.py": [
+      [20,"NoRedirect.redirect_request","self, *args","py","Block HTTP redirects for requests carrying Supabase credentials."],
+      [27,"TrialsAhead.__init__","self, run","py","Identify a cloud run whose uploaded trials exceed local history."],
+      [32,"connect","url, key","py","Validate the Supabase project and secret key and build a restricted REST client."],
+      [39,"connect.request","query, rows=None, *, table='dr1_training'","py","Read permitted tables and restrict uploads to the recovery archive."],
+      [52,"_local_trials","db, run, ids","py","Read a requested batch of local trial results and policies in cycle order."],
+      [62,"_verified_cycles","request, db, scope, run, start, end","py","Compare paginated cloud trials with the local record and flag divergent history."],
+      [84,"_checkpoint","request, scope","py","Read the single recovery checkpoint for a run and validate its cycle number."],
+      [91,"_sync_trials","request, db, source, run, start, end","py","Upload missing trial batches and verify the stored results and policies."],
+      [106,"_sync_new_scores","request, db, source, scores","py","Publish newly completed trials between full optimizer checkpoint uploads."],
+      [121,"_sync_trigger","state","py","Extract run state, leading cycle and final-test status for early checkpoint updates."],
+      [126,"mirror","request, db, source, previous=None","py","Repair missing cloud trials before publishing and verifying the matching optimizer checkpoint."],
+      [174,"changes","db","py","Collect each run's state, leader and test status to detect changes."],
+      [179,"write_status","state, verified, checked, scores=None","py","Save a local dashboard receipt with verified score and checkpoint counts."],
+      [189,"watch","request, db, source, once=False, *, backup=False","py","Schedule uploads, optional input backups, daily verification and retries after connection failures."],
+      [246,"credentials","path","py","Read the project URL and secret from a prompt or explicitly supplied file."],
+      [259,"main","","py","Show sync status, request a stop or launch a single or continuous mirror."]
+    ],
+    "learning_restore.py": [
+      [10,"schema","db","py","Create missing SQLite tables for runs, prepared inputs and trials."],
+      [19,"fingerprint","inputs","py","Calculate checksums for the symbol manifest, development data and reserved test data."],
+      [24,"backup_inputs","request, db, source, run, version","py","Save immutable prepared inputs in Supabase under the negative run ID and verify them."],
+      [42,"read_inputs","request, source, run, version, expected=None","py","Decode the cloud backup and verify checksums, code version and dataset structure."],
+      [59,"trials","request, scope, start, end","py","Fetch contiguous cloud trials through the selected recovery checkpoint."],
+      [75,"compatible","local, remote","py","Compare local and cloud experiment settings for a shared run ID."],
+      [81,"reconcile","request, db, source","py","Check histories for conflicts and restore verified inputs, trials and checkpoints in one transaction."],
+      [163,"_same_trial","db, request, run, scope, cycle","py","Compare one local trial's results and policies with the cloud record."]
+    ],
+    "learning_startup.py": [
+      [30,"protect","data, decrypt=False","py","Encrypt or decrypt the synchronization profile using Windows account protection."],
+      [46,"profile","","py","Locate the current Windows user's encrypted Supabase profile."],
+      [50,"log","event","py","Append a timestamped recovery event to the local startup log."],
+      [55,"configure","path","py","Verify the Supabase archive identity and save an encrypted Windows profile."],
+      [82,"should_resume","state","py","Check for an unfinished, compatible training run below its cycle limit."],
+      [88,"launch","script, *args","py","Start a background Python process in the project directory."],
+      [95,"recover","request, source","py","Verify archive identity, reconcile checkpoints and restart training when eligible."],
+      [126,"startup","","py","Acquire the synchronization lock, retry recovery, launch the dashboard and mirror experiments with backups."]
+    ],
+    "learning_audit.py": [
+      [27,"_scores","request, scope, table, fields","py","Read ordered pages of trial or fold scores from Supabase."],
+      [40,"_compare","rows, fields, local, run, cycle, fold=None","py","Check one cloud score against SQLite while allowing documented numeric rounding."],
+      [55,"audit","request, db, source, *, checkpointed=False","py","Verify local trial continuity and compare cloud metrics and fold rewards for each run."],
+      [108,"_connect","source, path","py","Select the matching Windows profile or supplied credentials for the audit."],
+      [117,"main","","py","Run a read-only audit and report verified cycles, folds and pending work."]
+    ],
+    "docs/supabase.sql": [
+      [195,"dr1_private.record_training","item public.dr1_training","sql","Validate recovery records and populate normalized run, input, trial, fold, checkpoint and result tables."],
+      [331,"dr1_private.capture_training","","sql","Reject conflicting history changes and pass accepted archive writes to the reporting tables."]
+    ]
+  },
+  "Daily policy research and legacy checks": {
+    "evaluate_signals.py": [
+      [32,"screen_sample","path, sample_size","py","Choose a reproducible sample of eligible stocks from the latest saved market screen."],
+      [51,"download_daily_bars","symbol, start, end","py","Retrieve regular-session daily price and volume data with retries and validation."],
+      [80,"download_history","symbols, start, end","py","Assemble validated daily price histories for a specified set of symbols."],
+      [99,"session_date","value","py","Convert a timestamp or ISO date into a session date."],
+      [105,"read_history","path","py","Read daily prices by symbol from CSV files or a read-only SQLite archive."],
+      [132,"continuous_segments","history","py","Normalize completed sessions, reject conflicting duplicates and split histories at gaps over seven days."],
+      [156,"net_reward","position, exit_price, fee","py","Express the price change after transaction costs in units of initial risk."],
+      [162,"training_rewards","rows, signals, fee","py","Simulate each candidate independently to estimate its net reward if taken."],
+      [189,"selected_rows","rows, signals, policy=None","py","Remove order instructions for confirmations excluded by the screen or policy."],
+      [198,"score","holdout, days, policy, fee","py","Replay held-out sessions and tally realized rewards, marked positions and outstanding orders."],
+      [228,"bootstrap_bounds","observations","py","Resample session blocks to estimate lower confidence bounds for expectancy and improvement over DR1."],
+      [253,"evaluate","history, cost_bps=5","py","Fit a daily policy on earlier sessions and compare it with unfiltered DR1 on later sessions."],
+      [305,"export","report, destination","py","Save the policy report atomically after it passes held-out validation."],
+      [318,"main","","py","Load market or local history, run the daily policy study and optionally export passing results."]
+    ],
+    "signal_policy.py": [
+      [16,"_state","signal","py","Validate the entry type and confirmation day defining a policy state."],
+      [34,"SignalPolicy.fit","cls, episodes","py","Estimate the average net reward for taking each type of signal."],
+      [46,"SignalPolicy.estimate","self, signal","py","Look up the sample count and expected reward for one confirmation."],
+      [49,"SignalPolicy.accepts","self, signal","py","Accept a signal with at least twelve episodes and a positive average reward."],
+      [53,"SignalPolicy.to_dict","self","py","Serialize policy values, format version and minimum sample count."],
+      [59,"SignalPolicy.from_dict","cls, data","py","Validate a saved policy's structure, thresholds and numeric values before loading it."]
+    ],
+    "signal_selection.py": [
+      [22,"validation_reasons","validation","py","List failures in held-out coverage, trading activity, data quality and statistical confidence."],
+      [62,"retain_orders","annotated, selected","py","Clear replay order fields for excluded confirmations."],
+      [72,"session_date","stamp","py","Convert a Unix timestamp or ISO string to a trading date."],
+      [87,"SignalSelection.apply","self, annotated, candidates, symbol","py","Apply the active rules or filter eligible daily confirmations using the frozen policy."],
+      [103,"SignalSelection.scan","self, rows, symbol","py","Detect DR1 setups and apply the selected signal policy."],
+      [110,"market_selection","","py","Enable weekly market signals in rules mode and pause them in daily policy mode."],
+      [118,"configured_selection","","py","Load the configured rules or validated daily policy and pause signals on policy failure."]
+    ],
+    "entry_policy.py": [
+      [6,"max_entry_gap_pct","","py","Validate the configured entry gap limit, which defaults to one percent."],
+      [16,"entry_invalidation","entry, current_price","py","Reject a plan when its entry differs too far from the current market price."]
+    ]
+  }
+}
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const query = $("query"), group = $("group");
+const sources = JSON.parse($("catalog-data").textContent);
+const modules = [];
+const create = (tag, parent, content) => {
+  const node = document.createElement(tag);
+  if (content !== undefined) node.textContent = content;
+  parent.append(node);
+  return node;
+};
+function indexModule(area, file, rows) {
+  const box = create("details", $("catalog"));
+  const title = create("summary", box);
+  create("code", title, file);
+  create("small", title, area);
+  const counter = create("span", title, rows.length);
+  const defs = rows.map(([line,name,params,lang,description]) => {
+    const node = create("div", box);
+    node.className = "def";
+    node.id = "fn-" + file.replace("/", "-") + "-" + line;
+    const signature = create("code", node);
+    signature.dataset.file = file;
+    create("strong", signature, name);
+    if (["Candle.span", "Candle.timestamp", "PaperExecutor.decisions"].includes(name)) {
+      create("em", signature, "property");
+    } else {
+      signature.append("(" + params + ")");
+    }
+    if (lang === "js" && file.endsWith(".py")) create("em", signature, "JS");
+    create("p", node, description);
+    const origin = create("a", node, "L" + line);
+    origin.setAttribute("aria-label", "Open " + file + " at line " + line);
+    origin.href = "../" + file + "#L" + line;
+    origin.target = "_blank";
+    origin.rel = "noopener";
+    const language = {py:"python",js:"javascript",sql:"postgresql"}[lang];
+    const moduleName = file.split("/").pop().split(".")[0];
+    const search = [file, moduleName+"."+name, name, params, description, area, language].join(" ").toLowerCase();
+    return {node,search};
+  });
+  modules.push({box,area,counter,defs});
+}
+for (const [area, files] of Object.entries(sources)) {
+  group.add(new Option(area, area));
+  for (const [file, rows] of Object.entries(files)) indexModule(area, file, rows);
+}
+function filter() {
+  const terms = query.value.toLowerCase().replaceAll("()", "").trim().split(/\s+/).filter(Boolean);
+  let total = 0, files = 0;
+  for (const {box,area,counter,defs} of modules) {
+    let matches = 0;
+    for (const {node,search} of defs) {
+      const show = (!group.value || group.value === area) && terms.every(term => search.includes(term));
+      node.hidden = !show;
+      if (show) matches++;
+    }
+    box.hidden = matches === 0;
+    box.open = matches > 0 && terms.length > 0;
+    counter.textContent = matches;
+    total += matches;
+    if (matches) files++;
+  }
+  $("count").textContent = total
+    ? total + (total === 1 ? " definition in " : " definitions in ") + files + (files === 1 ? " file" : " files")
+    : "No matching definitions. Try a shorter name or clear the workflow.";
+}
+function clearFilter() {
+  query.value = "";
+  group.value = "";
+  filter();
+}
+function showTarget() {
+  const target = $(location.hash.slice(1));
+  if (!target || !target.classList.contains("def")) return;
+  clearFilter();
+  target.closest("details").open = true;
+  target.scrollIntoView({block:"center"});
+}
+function search() {
+  if (location.hash.startsWith("#fn-")) history.replaceState(null, "", "#functions");
+  filter();
+}
+query.addEventListener("input", search);
+group.addEventListener("change", search);
+$("reset").addEventListener("click", () => {
+  query.value = group.value = "";
+  search();
+  query.focus();
+});
+window.addEventListener("hashchange", showTarget);
+filter();
+showTarget();
+</script>
+</main>
+</body>
+</html>
