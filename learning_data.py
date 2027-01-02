@@ -14,6 +14,7 @@ from math import isfinite
 from pathlib import Path
 
 from evaluate_signals import download_daily_bars, session_date
+from learning_context import MarketContext, prepare_context
 from learning_features import annotate, Market
 from learning_replay import sparse_sessions
 from market_scan import SCAN_WORKERS, universe
@@ -28,7 +29,7 @@ def sample(symbols, count=None):
     return sorted(symbols, key=lambda s: hashlib.sha256(s.encode("ascii")).digest())[:count]
 
 
-def public_history(start, end, symbols=None, count=None, root=ROOT, offline=False):
+def public_history(start, end, symbols=None, count=None, root=ROOT, offline=False, *, progress=None):
     """Cache successful responses. Never reload or silently replace a cached series."""
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"prices-{start}-{end}.sqlite3"
@@ -61,6 +62,8 @@ def public_history(start, end, symbols=None, count=None, root=ROOT, offline=Fals
             return None
 
         if missing and not offline:
+            if progress:
+                progress(f"Downloading {len(missing):,} missing price histories.")
             print(f"Downloading {len(missing)} of {len(symbols)} histories …", flush=True)
             with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
                 # Keep both the network queue and write transactions bounded.
@@ -70,6 +73,8 @@ def public_history(start, end, symbols=None, count=None, root=ROOT, offline=Fals
                     with db:
                         db.executemany("INSERT OR IGNORE INTO bars VALUES (?,?)", received)
                     print(f"Checked {offset + len(group)}/{len(missing)}", flush=True)
+                    if progress:
+                        progress(f"Checked {offset + len(group):,} of {len(missing):,} missing histories.")
         for symbol in symbols:
             row = db.execute("SELECT payload FROM bars WHERE symbol=?", (symbol,)).fetchone()
             yield symbol, json.loads(zlib.decompress(row[0])) if row else []
@@ -136,15 +141,17 @@ def revision():
     """Invalidate cached instructions when scan or replay semantics change."""
     digest = hashlib.sha256()
     for name in ("dr1", "weekly", "strategy_review", "paper", "risk_agent", "learning_replay",
-                 "learning_features", "learning_data"):
+                 "learning_features", "learning_context", "learning_data"):
         digest.update(Path(__file__).with_name(name + ".py").read_text(encoding="utf-8").encode())
     return digest.hexdigest()
 
 
-def compile_days(history, start, end, mode, root=ROOT, workers=4):
+def compile_days(history, start, end, mode, root=ROOT, workers=4, *, context=None, progress=None):
     """Compile immutable signal instructions once, retaining even no-trade sessions."""
     days, accepted, excluded = {}, [], {}
-    market = Market()
+    if context is not None and not isinstance(context, MarketContext):
+        _, context = prepare_context(context, start, end, root, use_cache=False)
+    market = Market(context)
     root.mkdir(parents=True, exist_ok=True)
     version = revision()
     history = iter(history)
@@ -173,8 +180,8 @@ def compile_days(history, start, end, mode, root=ROOT, workers=4):
                     continue
                 profile, rows = data
                 accepted.append(symbol)
-                market.add(profile)
-                for day, _ in profile:
+                market.add(profile, symbol)
+                for day, *_ in profile:
                     days.setdefault(day, {})
                 for rule, entries in rows.items():
                     for item in entries:
@@ -182,9 +189,13 @@ def compile_days(history, start, end, mode, root=ROOT, workers=4):
             with db:
                 db.executemany("INSERT OR IGNORE INTO scans VALUES (?,?)", completed)
             print(f"DR1 histories: {len(accepted)} accepted, {len(excluded)} excluded", flush=True)
+            if progress:
+                progress(f"Scanning setups. Accepted {len(accepted):,} histories and excluded {len(excluded):,}.")
     # Compute cross-sectional features after loading all symbols. Cached scans
     # stay independent of the universe selected for this experiment.
     market.apply({day: chain.from_iterable(rules.values()) for day, rules in days.items()})
+    benchmark = market.benchmark_returns()
     for day, regime in market.regimes().items():
         days[day]["_regime"] = regime
+        days[day]["_benchmark_return"] = benchmark[day]
     return days, accepted, excluded

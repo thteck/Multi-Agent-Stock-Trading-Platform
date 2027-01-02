@@ -1,6 +1,6 @@
 # Training DR1 for higher Sharpe
 
-The learning page compares DR1 and fixed rules with REINFORCE, proximal policy optimisation (PPO), Bayesian optimisation and a voting ensemble. The default milestone is an annualised **validation Sharpe of at least 0.52 after simulated costs**. A new search stops at 240 cycles unless configured otherwise. Historical performance cannot guarantee a future return.
+The learning page compares DR1 and fixed rules with REINFORCE, proximal policy optimisation (PPO), Bayesian optimisation, hierarchical PPO and a voting ensemble. The default milestone is an annualised **validation Sharpe of at least 0.52 after simulated costs**. Training continues past that milestone. Historical performance cannot guarantee a future return.
 
 ## Run locally
 
@@ -11,13 +11,17 @@ python learning.py status
 python dashboard.py
 ```
 
-Open [Backtesting → Reinforcement learning](http://127.0.0.1:8765/learning). The page refreshes every five seconds. If a run is already prepared, use **Start training** or **Resume**. If it is running, the status, best arrangement and recent cycles are already visible. You can close the browser tab. Keep the dashboard process running if you started training from the page.
+Open [Backtesting → Reinforcement learning](http://127.0.0.1:8765/learning). The page refreshes every five seconds. You can close the browser tab. Keep the dashboard process running if you started training from the page.
 
-Open **Terminal commands** to copy the preparation, training and control commands. The guide detects a Windows `.venv` or the dashboard's pyenv interpreter. With both unchecked it uses `python` from the active environment. Run one command at a time from the project folder.
+1. **Start** trains a prepared run. On an empty, archived or completed page it prepares a new full-market experiment and trains it automatically. It reuses matching cached US prices for an untested full-market run. Otherwise it requests about ten years through yesterday. Check the source shown on the page before starting. Preparation progress appears above the results.
+2. **Pause** lets the current cycle finish. Once the checkpoint is saved the same button becomes **Resume**. Closing the dashboard process during an update leaves the last complete cycle available.
+3. **Test** is available on a paused, stopped or completed run with at least one training cycle and an eligible validation improvement. Review the selected result first. Confirming opens the reserved dates and permanently freezes that run. Cancelling leaves them closed. A winner can change the default for historical Backtesting only.
+
+The optional command-line examples below cover custom dates, data sources and budgets.
 
 ### Upgrade an archived experiment
 
-An **Archived** banner means the stored training version differs. The UI disables controls for this experiment. Keep the old checkpoint for comparison. The new feature vector, action space and optimiser state require a new experiment. For example, when the matching local price cache exists, use the following commands from PowerShell.
+An **Archived** banner means the stored training version differs. That experiment stays read-only. Use **Start** to create a new run, or use the following PowerShell commands with a matching local price cache.
 
 ```powershell
 $env:PYENV_VERSION = "3.12.10"
@@ -68,7 +72,18 @@ Use `--mode daily`, `weekly`, `combined` or `confirmed` to restrict the experime
 | `--max-open-risk 0.03` | 3% | Cap on planned stop risk relative to equity at admission |
 | `--slippage-bps 2` | 2 | Extra cost in basis points on each executed side |
 | `--cost-bps 5` | 5 | Base friction on each executed side |
-| `--limit 240` | 240 | Total cycles across all rules, methods and seeds |
+| `--updates 100` | 100 | Training updates per optimizer, trainable rule and seed, repeated independently in each fold |
+| `--validate-every 5` | 5 | Validate only the last policy in each batch of training updates |
+| `--limit` | Calculated | Override the total validation cycles across all rules, methods and seeds. Zero runs continuously |
+| `--min-price 5` | $5 | Minimum closing price |
+| `--min-dollar-volume 1000000` | $1 million | Minimum average daily dollar volume over the preceding 20 sessions |
+| `--max-spread-bps 100` | 100 | Maximum quoted or estimated spread, zero disables the filter |
+| `--event-buffer 1` | 1 day | Skip setups with known earnings or events today or within this many calendar days. Use −1 to disable |
+| `--context path` | Optional | Dated market, company and event information |
+
+The default budget takes 20 validation rounds. Each round scores five methods for each trainable rule and seed. With three trainable rules and three seeds, this gives 900 validation cycles and 3,600 optimizer updates repeated in each of the four training windows. The ensemble has no separate optimizer. A partial last batch stops exactly at the requested update count. A short explicit cycle limit can interrupt the rotation before every method has run.
+
+`--enhanced` uses the earlier four-method rotation, one update per cycle and a default limit of 240. It omits the new screens, extra inputs, hierarchical policy and additional reward terms.
 
 `--classic` runs the original two-window REINFORCE and Bayesian search with one seed, two risk sizes, the original reward, cash-only funding and bracket-price gap exits. Enhanced-only options cannot be combined with this flag. Only classic mode accepts `--benchmark`, which explicitly includes reserved dates in a gross full-period aggregate.
 
@@ -83,7 +98,25 @@ python learning.py train --limit 200
 python learning.py train --limit 0
 ```
 
-Train and resume run in the foreground. Send pause or stop from the dashboard or a second terminal. The limit is the total number of cycles including earlier cycles. Zero enables continuous training. The worker waits 15 seconds between cycles by default. Use `--delay` at preparation to change that interval. Continuous training requires at least a one-second wait. The dashboard shows cumulative compute time excluding those waits.
+Train and resume run in the foreground. Pause from the dashboard or use a second terminal to pause or stop. The limit is the total number of cycles including earlier cycles. Zero enables continuous training. The worker waits one second between cycles by default. Use `--delay` at preparation to change that interval. Continuous training requires at least a one-second wait. The dashboard shows cumulative compute time excluding those waits.
+
+### Historical context
+
+Online full-market preparation attempts to cache daily SPY, QQQ and VIX closes separately from tradable stocks. Offline preparations reuse matching cached observations. Local stock histories take market context only from the supplied file. The dashboard shows development-period coverage once per symbol and setup date. Missing observations remain unknown and do not trigger screens. Without a same-day quoted spread the trainer uses a Roll estimate from recent price changes where the covariance permits it. An estimate can be noisy.
+
+Use `--context prices.csv` or a SQLite database with a `market_context` table. For example, the following rows specify information available by each close.
+
+```csv
+date,symbol,close,sector,shares_outstanding,spread_bps,earnings_date,event_date
+2025-03-03,SPY,580,,,,,
+2025-03-03,QQQ,500,,,,,
+2025-03-03,^VIX,20,,,,,
+2025-03-03,ABC,,Technology,10000000,8,2025-03-06,
+2025-03-04,ABC,,,,,2025-03-07,
+2025-03-04,*,,,,,,2025-03-10
+```
+
+Use the date when a fact became known. Sector, shares outstanding and schedules carry forward until revised. Enter `cancelled` to clear an event or earnings schedule. The symbol `*` denotes a market-wide event. Benchmark closes and spreads are dated observations. Keep the frozen `.learning/context-<id>.zlib` file with the archive when moving PCs. The separate context file is outside the Supabase backup. Backtesting verifies its checksum before using the model.
 
 ## What changes during learning
 
@@ -97,7 +130,9 @@ The enhanced full search starts with 60 fixed comparisons. Each rule can skip a 
 | Starting cash | $100,000 per window |
 | Total simulated friction | 7 basis points per executed side by default |
 
-**Portfolio constraints.** Orders reserve a slot and their planned risk at the close. Signals sharing a close are prioritised by the close's location within its candle, then by ticker. The simulator checks the position count and planned risk again before a fill, using the previous close's equity. It skips entries it cannot fund in full. Fractional shares are allowed. Same-day sales cannot fund new entries. The target is recalculated at the fill. Open trades are marked to the last close without a future exit fee.
+**Setup ranking.** After the price, liquidity, spread and event screens, the trainer ranks same-day opportunities before reserving portfolio slots. It combines the historical setup score, close location, estimated round-trip costs relative to risk and, where available, the hierarchical policy's propensity to enter. Ticker order breaks ties. The setup score groups independent $250, 2R reference trades by frame, pattern and entry type. It shrinks mean net R toward zero with 20 neutral observations. Training sees only outcomes settled before the decision day. The table freezes at each training boundary for validation, testing and later backtests. The DR1 comparison also uses these screens and setup scores.
+
+**Portfolio constraints.** Orders reserve a slot and their planned risk at the close. The simulator checks the position count and planned risk again before a fill, using the previous close's equity. It skips entries it cannot fund in full. Fractional shares are allowed. Same-day sales cannot fund new entries. The target is recalculated at the fill. Open trades are marked to the last close without a future exit fee.
 
 A stop crossed overnight settles at the opening price. A target crossed overnight settles at its limit. Slippage is an additional proportional charge on the executed value. This approximation omits intraday liquidity, partial fills, dividends and market impact. A gap can lose more than the planned risk. The cap limits new commitments and does not force liquidation on a drawdown.
 
@@ -107,26 +142,33 @@ A stop crossed overnight settles at the opening price. A target crossed overnigh
 - The benchmark is an equal-weight proxy over accepted stocks with 20 prior sessions. Each 20-session return is clipped to ±100% for the average. Breadth measures the advancing share. A bull market needs at least +2% and 55% breadth. A bear market needs at most −2% and 45% breadth. Remaining markets are sideways. Fewer than two qualifying stocks give an unknown regime. Relative strength subtracts the benchmark from stock momentum.
 - Portfolio inputs measure positions, open and pending risk, available risk, consecutive losses, the share of holdings in the proposed sector and average correlation with open positions. Correlations use up to 20 trailing returns with at least five overlapping dates. Availability flags distinguish missing volume, sector and correlation. The public price feed lacks dated sectors. Single-stock replays have neutral market inputs.
 
-**Training methods.** Each trainable rule and seed gets four consecutive cycles. Each fold has independent random streams and optimizer state. Rules with fewer setups than the minimum trade count in the first training window remain in the fixed comparison only.
+- Research inputs include the full stop fraction even above 10%, ADX, MACD, 50- and 200-session moving averages, gap frequency, volatility percentile, support and resistance, breakout quality, liquidity, turnover, sector strength, SPY and QQQ trends, VIX and scheduled events. Availability indicators distinguish missing observations.
+
+**Training methods.** Each trainable rule and seed gets five consecutive validation cycles per round. Each fold has independent random streams and optimizer state. Rules with fewer screened setups than the minimum trade count in the first training window remain in the fixed comparison only.
 
 1. **REINFORCE** uses a linear softmax policy, four portfolio episodes, a leave-one-out baseline and Adam updates.
 2. **PPO** trains a linear actor and critic from four sampled episodes. Credit begins on the session after a setup. Returns are discounted by 0.995 per session. Three shuffled epochs use batches of up to 256 decisions and a clipped probability ratio with a 0.2 margin.
 3. **Bayesian optimisation** searches for stop-distance bounds, minimum close location, size and target. A Gaussian process proposes settings using an upper confidence bound.
-4. **Ensemble** votes on the latest three models from that exact rule, seed and training window. A strict majority must favour entry. The lower median of each positive size and target vote determines the bracket.
+4. **Hierarchical PPO** learns separate decisions for entering, sizing, choosing a target and managing an open position. It begins with a binary entry decision. Below 52% entry propensity only $250 is available. From 52% to below 65% it can risk up to $500. Above that it can choose all sizes. Propensity measures the policy's preference, not a forecast of profit. A regime receives separate coefficients after at least 12 decision dates in training. Sparse regimes use the pooled model. A training-only search adapts learning rate, discount and exploration across four presets. Closed trades supply individual after-cost feedback alongside portfolio returns.
+5. **Ensemble** votes on the latest four models from that exact rule, seed and training window. A strict majority must favour entry. The lower median of each positive size and target vote determines the bracket. The hierarchical member supplies the ranking and exit policy.
 
-RL and PPO decay their learning rates and encourage exploration with an entropy bonus. Four updates without training reward improvement flag stagnation. At the next update and every four stale updates thereafter, the actor is softened and perturbed, its Adam moments reset and exploration boosted. Only training scores drive adaptation. Validation always evaluates deterministic decisions.
+The hierarchical and ensemble policies can hold, sell at the next open, raise a stop to the entry price or trail one original risk distance behind the close. Stops can only rise and take effect from the next session. The original risk distance still determines share quantity and realised R. A break-even stop can lose money after costs or an overnight gap.
+
+RL and PPO decay their learning rates and encourage exploration with an entropy bonus. Four updates without training reward improvement flag stagnation. At the next update and every four stale updates thereafter, the actor is softened, its Adam moments reset and exploration boosted. Random perturbations apply only to actors without a positive training score. Only training scores drive adaptation. Validation always evaluates deterministic decisions.
 
 ### Training reward
 
-The starting score is annualised net Sharpe with sample standard deviation, 252 sessions per year and a zero risk-free rate. Cash days count. Undefined Sharpe or insufficient closed trades score −5. The enhanced reward subtracts the following penalties and has a floor of −5.
+The starting score is annualised net Sharpe with sample standard deviation, 252 sessions per year and a zero risk-free rate. Cash days count. Undefined Sharpe scores −5. Research training applies a progressive penalty for insufficient trades while selection still requires the full minimum. The score has a floor of −5.
 
 - Let `d` be peak drawdown divided by the configured limit. The peak penalty is `0.35 × min(d, 1)² + 2 × max(d − 1, 0)`.
 - Each day contributes to the average cost of staying below peak equity and using the risk budget. The charge is 0.5 times mean daily drawdown relative to the limit plus 0.15 times mean squared open risk utilisation. Recovery ends the underwater charge.
 - Total traded value divided by starting cash costs 0.0005 per unit. The consistency penalty is 0.15 times the sample standard deviation of four consecutive blocks' contributions to training Sharpe.
 
-These weights are research defaults. PPO distributes the score over the daily path and applies the remaining adjustment at the end. The reported validation Sharpe uses net equity returns without reward penalties.
+Research training also rewards net R per closed trade, Sortino, benchmark-relative returns and return on capital used. It penalises long losing streaks, time below peak equity and inconsistent performance across regimes. Excess return uses matched daily SPY returns where available, otherwise the equal-weight stock universe when at least two observations exist. PPO distributes the score over the daily path and applies the remaining adjustment at the end. The reported validation Sharpe uses net equity returns without reward penalties.
 
 ## How to read the results
+
+**DR1 before training** summarises the first training window. **Latest validation** uses only the frozen walk-forward decisions. Compare costs, winners, losers and breakdowns by pattern, frame, entry, sector, regime and exit. Missed opportunities use independent $250, 2R brackets within each window. These hypothetical trades ignore competition for shared capital. Feature sensitivity counts changes in sampled decisions when one input is replaced with a different observation from the same window. It measures policy dependence and does not establish causality.
 
 Each chronological window starts flat. Earlier candles supply context. Open trades and pending orders never cross into the next window. The default split uses the union of trading dates.
 
@@ -148,7 +190,7 @@ Repeated selection on the same data can overfit. The exploratory [Deflated Sharp
 
 ### Final evaluation
 
-After at least one cycle and an eligible validation improvement over DR1, stop the worker. Run `python learning.py test` once when you are ready to freeze the experiment. The test evaluates the selected policy from the latest training window against original DR1 and any previous Backtesting winner. All use the same reserved dates, stocks, starting balance and costs for this comparison.
+After at least one cycle and an eligible validation improvement over DR1, pause the worker or wait for completion. Select **Test** and confirm when you are ready to freeze the experiment. The equivalent CLI action is `python learning.py test`. The test evaluates the selected policy from the latest training window against the run's DR1 baseline and any compatible Backtesting winner. All use the same reserved dates, stocks, starting balance, observations and costs. A mismatch in execution modes prevents promotion.
 
 The selected model becomes the **Backtesting** default automatically when its net test Sharpe strictly beats every comparison, its net return is positive, its closed trade count reaches `--min-trades` and its drawdown is within `--max-drawdown`. A tie, undefined Sharpe or missing entry rule leaves the current default in place. Search mode includes all four rules. The validation milestone of 0.52 alone never changes Backtesting.
 

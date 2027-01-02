@@ -97,7 +97,7 @@ def _outcome(ledger):
         position = ledger["position"]
         return (f'{share_count(position["qty"])} shares open · {_pattern(position)} · '
                 f'Entry {position["entry_time"]} at ${position["entry"]:,.2f} · '
-                f'Stop ${position["stop"]:,.2f} · Target ${position["target"]:,.2f} · '
+                f'Stop ${position.get("active_stop", position["stop"]):,.2f} · Target ${position["target"]:,.2f} · '
                 f'Unrealised P&amp;L ${ledger["unrealised"]:+,.2f}.')
     if ledger["pending"]:
         return _pattern(ledger["pending"]) + " ·" + pending_text(ledger)
@@ -134,7 +134,7 @@ def _open_positions(ledger):
         return heading + "<p>The portfolio ended in cash.</p>"
     rows = "".join(f'<tr><td>{escape(symbol)}</td><td>{share_count(position["qty"])}</td>'
                    f'<td>{_pattern(position)}</td><td>{position["entry"]:,.2f}</td>'
-                   f'<td>{position["stop"]:,.2f}</td><td>{position["target"]:,.2f}</td>'
+                   f'<td>{position.get("active_stop", position["stop"]):,.2f}</td><td>{position["target"]:,.2f}</td>'
                    f'<td>{performance(position["unrealised"])}</td></tr>'
                    for symbol, position in sorted(positions.items()))
     return (heading + '<table><thead><tr><th>Ticker</th><th>Shares</th><th>Pattern</th>'
@@ -154,6 +154,10 @@ def _details(ledger, model):
                     f'Open and pending orders use at most {execution["max_positions"]} slots and '
                     f'{execution["max_open_risk"]:.1%} of equity in planned risk at order placement. '
                     'Dividends are excluded.')
+    if execution and execution.get("research"):
+        friction += (" Same-day signals are screened and ranked before orders reserve portfolio risk. "
+                     "Policy exits and raised stops take effect from the next session. "
+                     "Sizing and realised R use the original stop.")
     costs = ("P&amp;L and returns include simulated fees. Realised R measures the price move before fees."
              if model else "Returns exclude commissions.")
     assumptions = f'''<p>Shares = {risk} ÷ (fill price − stop price).
@@ -181,7 +185,7 @@ def _terms(model, ledger):
         return (f'<strong>1R = ${BACKTEST_RISK:,.0f}</strong> ({RISK_FRACTION:.0%} of ${STARTING_CASH:,.0f} starting capital)'
                 f' · Stop −${BACKTEST_RISK:,.0f} (−1R) · Target +${BACKTEST_RISK * REWARD_R:,.0f} (+{REWARD_R}R)')
     policy = model["model"]
-    if policy["method"] in ("RL", "PPO", "Ensemble"):
+    if policy["method"] in ("RL", "PPO", "Hierarchical", "Ensemble"):
         sizes = "$250, $500 or $1,000" if policy.get("execution") else "$500 or $1,000"
         terms = f'Skip or risk {sizes} · Targets from 1R to 3R'
     else:
@@ -216,6 +220,10 @@ def _results(title, mode, ledger, stock_table="", *, model=None):
     skips = f' · Skipped for insufficient cash {ledger["cash_skips"]:,}' if ledger["cash_skips"] else ""
     if ledger.get("risk_skips"):
         skips += f' · Blocked by portfolio limits {ledger["risk_skips"]:,}'
+    if ledger.get("screen_skips"):
+        skips += f' · Screened out {ledger["screen_skips"]:,}'
+    if ledger.get("exit_actions"):
+        skips += f' · Policy exits {sum(t["reason"] == "policy exit" for t in ledger["history"]):,}'
     return f'''<div class="backtest-heading"><h2>{escape(title)}</h2>
         <p>{ENTRY_RULES[mode]} · {dates[0]} to {dates[-1]} · {len(curve)} sessions</p>
         <p>{_terms(model, ledger)}</p>
@@ -317,6 +325,8 @@ def backtest_page(query, *, progress=None):
     model = active if choice == default else None
     mode = model["entry_rule"] if model else choice
     settings = dict(policy=action_for(model["model"]), cost_bps=model["cost_bps"]) if model else {}
+    if model:
+        settings["policy"].context_root = learning.ROOT
     start_text = query.get("start", [""])[0]
     end_text = query.get("end", [latest.isoformat()])[0]
     try:

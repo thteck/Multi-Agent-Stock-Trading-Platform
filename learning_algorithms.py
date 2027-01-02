@@ -58,11 +58,21 @@ def _vote(actions):
 
 def policy(model):
     """Compile a deterministic snapshot for selection or held-out replay."""
+    if model["method"] == "Hierarchical":
+        from learning_hierarchy import policy as hierarchical_policy
+        return hierarchical_policy(model)
     if model["method"] == "Fixed":
         return lambda _: (model["risk"], model["target_r"])
     if model["method"] == "Ensemble":
         members = [policy(member) for member in model["members"]]
-        return lambda features: _vote([member(features) for member in members])
+        def voted(features):
+            return _vote([member(features) for member in members])
+
+        # The hierarchy is the only member trained to rank signals and manage exits.
+        for member in members:
+            if hasattr(member, "exit"):
+                voted.rank, voted.exit = member.rank, member.exit
+        return voted
     if model["method"] == "Bayesian":
         def bracket(features):
             if (model["min_stop"] <= features[STOP] <= model["max_stop"]
@@ -87,6 +97,9 @@ def _describe(action):
 def explain(model, features):
     """Describe a decision from the same frozen inputs used to choose its bracket."""
     method = model["method"]
+    if method == "Hierarchical":
+        from learning_hierarchy import explain as hierarchical_explanation
+        return hierarchical_explanation(model, features)
     choice = _describe(policy(model)(features))
     if method == "Fixed":
         return f"Fixed rule chooses {choice}."

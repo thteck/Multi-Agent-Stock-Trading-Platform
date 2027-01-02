@@ -11,16 +11,19 @@ from dashboard import Handler
 class LearningDashboardTests(unittest.TestCase):
     def setUp(self):
         self.worker = Mock()
+        self.worker.ROOT = Mock()
+        self.worker.ROOT.__truediv__ = Mock(return_value=Mock())
         self.worker.status.return_value = {"state": "empty", "message": "Prepare <data> first."}
         self.enterContext(patch.dict("sys.modules", learning=self.worker))
         self.enterContext(patch.object(Handler, "log_message"))
         self.enterContext(patch("dashboard.account_overview", side_effect=AssertionError("Broker read")))
 
     def request(self, path="/learning", *, action=None, token="", host="localhost:8765",
-                origin="http://localhost:8765", site="same-origin"):
+                origin="http://localhost:8765", site="same-origin", run_id=0, cycle=0):
         method = "POST" if action is not None else "GET"
         request = (f"{method} {path} HTTP/1.0\r\nHost: {host}\r\nOrigin: {origin}\r\nSec-Fetch-Site: {site}\r\n"
-                   f"X-Learning-Token: {token}\r\nX-Learning-Action: {action}\r\n\r\n")
+                   f"X-Learning-Token: {token}\r\nX-Learning-Action: {action}\r\n"
+                   f"X-Learning-Run: {run_id}\r\nX-Learning-Cycle: {cycle}\r\n\r\n")
         connection = Mock()
         connection.makefile.return_value = BytesIO(request.encode("latin1"))
         response = bytearray()
@@ -32,34 +35,35 @@ class LearningDashboardTests(unittest.TestCase):
             self.assertIn("Cache-Control: no-store", headers)
         return status, body
 
-    def test_empty_status_has_offline_instructions_and_no_side_effects(self):
+    def test_controls_replace_commands_and_get_has_no_side_effects(self):
         status, page = self.request("/learning?action=start")
         self.assertEqual(status, 200)
         self.assertIn('href="/learning" aria-current="page"', page)
-        self.assertIn("python learning.py prepare --market", page)
-        self.assertNotIn("--symbols", page)
-        self.assertNotIn("--sample", page)
-        self.assertIn("--mode search --limit 0", page)
         self.assertIn("Prepare &lt;data&gt; first.", page)
-        self.assertIn('data-actions=""', page)
-        self.assertNotIn("http-equiv=\"refresh\"", page)
+        self.assertIn('data-actions="start"', page)
+        for value in ("Start", "Pause", "Test"):
+            self.assertIn(f">{value}</button>", page)
+        for value in ("Terminal commands", "python learning.py", "clipboard", ">Stop</button>", ">Copy</button>"):
+            self.assertNotIn(value, page)
+        self.assertIn("permanently freezes training", page)
         self.worker.control.assert_not_called()
+        self.worker.prepare_and_start.assert_not_called()
+        self.worker.final_test.assert_not_called()
 
-    def test_commands_available_across_states_and_outside_polling_fragment(self):
-        for state in ("empty", "ready", "running", "stopped", "completed"):
+    def test_action_availability_follows_the_checkpoint(self):
+        for state, actions in (("empty", "start"), ("ready", "start"), ("running", "pause"),
+                               ("paused", "resume test"), ("stopped", "resume test"),
+                               ("completed", "start test"), ("error", "resume")):
             with self.subTest(state=state):
-                self.worker.status.return_value = {"state": state}
+                run = dict(state=state, id=7, cycles=2, best=dict(method="PPO", eligible=True))
+                self.worker.status.return_value = run
                 _, page = self.request()
-                guide = page.split('<details class="learning-commands"', 1)[1].split("</details>", 1)[0]
-                self.assertEqual(guide.startswith(" open>"), state == "empty")
-                self.assertRegex(guide, r"prepare --market --start \d{4}-\d\d-\d\d --end \d{4}-\d\d-\d\d")
-                self.assertIn(r".\.venv\Scripts\python.exe", guide)
-                for action in ("train", "status", "pause", "resume", "stop", "test"):
-                    self.assertIn(f"<code>python learning.py {action}</code>", guide)
-                self.assertEqual(guide.count(">Copy</button>"), 7)
-                self.assertIn("final test freezes this run", guide)
-                self.assertIn("higher test Sharpe", guide)
-                self.assertNotIn("Terminal commands", self.request("/learning/status")[1])
+                self.assertIn(f'data-actions="{actions}"', page)
+                self.assertIn('data-run="7" data-cycle="2"', page)
+                if "resume" in actions:
+                    self.assertIn(">Resume</button>", page)
+                run["best"].update(method="DR1")
+                self.assertNotIn(' test"', self.request("/learning/status")[1])
         self.worker.control.assert_not_called()
 
     def test_rank_fixed_rules_and_continue_after_minimum(self):
@@ -73,7 +77,7 @@ class LearningDashboardTests(unittest.TestCase):
         self.worker.status.return_value = run
         status, page = self.request("/learning/status")
         self.assertEqual(status, 200)
-        self.assertIn('data-actions="pause stop"', page)
+        self.assertIn('data-actions="pause"', page)
         for value in ("Minimum reached", "Minimum Sharpe 0.52", "keeps searching", "Entry rule search",
                       "Weekly &lt;DR1&gt;", "Skip or enter &lt;script&gt;", "Selected arrangement"):
             self.assertIn(value, page)
@@ -98,7 +102,7 @@ class LearningDashboardTests(unittest.TestCase):
         self.worker.status.return_value = run
         status, fragment = self.request("/learning/status")
         self.assertEqual(status, 200)
-        self.assertIn('data-actions="pause stop"', fragment)
+        self.assertIn('data-actions="pause"', fragment)
         self.assertNotIn("data-token", fragment)
         self.assertNotIn("<script>", fragment)
         self.assertNotIn("<h2>Final test</h2>", fragment)
@@ -130,14 +134,76 @@ class LearningDashboardTests(unittest.TestCase):
                                                source="US listings", start="2021-12-15", end="2026-12-14")
         status, page = self.request()
         self.assertEqual(status, 200)
-        self.assertIn('data-actions="" data-state="archived"', page)
+        self.assertIn('data-actions="start" data-state="archived"', page)
         self.assertIn("saved run is read-only", page)
         self.assertNotIn("Training locally.", page)
-        self.assertIn('<div id="learning-workflow" hidden>', page)
-        self.assertRegex(page, r'id="learning-offline" value="prepare --market --start 2021-12-15 '
-                               r'--end 2026-12-14 .*--offline"\s+checked>')
-        self.assertIn("--limit 240 --folds 4 --seeds 42 43 44", page)
-        self.assertIn("--max-positions 5 --max-open-risk 0.03 --slippage-bps 2", page)
+        self.assertIn("cached US market prices from 2021-12-15 to 2026-12-14", page)
+        self.assertNotIn("Terminal commands", page)
+        self.worker.control.assert_not_called()
+
+    def test_automatic_preparation_progress_error_and_retry(self):
+        import learning_dashboard as ui
+        self.enterContext(patch.object(ui, "_failure", None))
+        token = re.search(r'data-token="([^"]+)"', self.request()[1])[1]
+        params = dict(action="start", token=token)
+        self.worker.prepare_and_start.side_effect = ValueError("Bad <prices>")
+        with patch("learning_dashboard.threading.Thread") as thread:
+            self.assertEqual(self.request(**params)[0], 200)
+            try:
+                kwargs = thread.call_args.kwargs["args"][-1]
+                kwargs["progress"]("Checking 500 histories")
+                _, current = self.request("/learning/status")
+                self.assertIn("Checking 500 histories", current)
+                self.assertIn('data-actions="" data-state="preparing"', current)
+                self.assertEqual(self.request(**params)[0], 409)
+            finally:
+                ui._background(*thread.call_args.kwargs["args"])
+            _, failed = self.request("/learning/status")
+            self.assertIn('data-actions="start"', failed)
+            self.assertIn("Bad &lt;prices&gt;", failed)
+            self.assertNotIn("Checking 500 histories", failed)
+            self.worker.prepare_and_start.assert_called_once_with(expected_run=0, cached_dates=None,
+                                                                 progress=ui._report_progress)
+
+    def test_research_diagnostics_report_training_and_validation_independently(self):
+        from learning_diagnostics import diagnose
+        from tests.test_learning_diagnostics import SCREENS, fixture
+
+        window = fixture()
+        preflight = diagnose([window], [None], 5, SCREENS)
+        validation = diagnose([window], [lambda x: (x[1], 2)], 5, SCREENS)
+        validation["groups"]["sector"] = {"<test>": validation["totals"]}
+        validation["screen_reasons"] = {"Screen <event>": 1}
+        validation["exit_actions"] = {"trail": 2}
+        base = dict(method="DR1", cycle=0, entry_rule="combined", sharpe=.3, train_sharpe=.1,
+                    roi=.03, drawdown=.10, fills=30, closed=26, eligible=True, curve=[100000, 103000])
+        first = dict(base, method="Hierarchical", cycle=1, seed=42, sharpe=.91, updates=5,
+                     sortino=1.46, excess_return=-.012, benchmark_days=15, net_r_per_trade=.05,
+                     utilization=.53, max_loss_streak=4, recovery_days=19, analysis=validation,
+                     diagnostics=dict(hyperparameters={"clip": .13, "<key>": "<value>"}))
+        latest = dict(first, cycle=2, updates=10, sharpe=.76)
+        run = dict(SCREENS, state="ready", mode="search", enhanced=True, baseline=base, preflight=preflight,
+                   coverage={"<sector>": dict(known=22, total=76)}, updates=100, validate_every=5)
+        self.worker.status.return_value = run
+        _, ready = self.request("/learning/status")
+        self.assertIn('data-preserve="diagnostics-DR1 before training" open', ready)
+        self.assertNotIn("Latest validation", ready)
+        run.update(state="running", current=latest, best=first, history=[first, latest],
+                   method_stats={"Hierarchical": dict(trials=2, eligible=2)})
+        status, fragment = self.request("/learning/status")
+        self.assertEqual(status, 200)
+        for value in ("100 planned updates", "Validate every 5 updates", "Input coverage",
+                      "&lt;sector&gt;", "22 / 76", "Validation risk and efficiency", "Sortino", "1.46",
+                      "-1.20%", "53.00%", 'data-preserve="Validation Sharpe by method-4"',
+                      "Strategy diagnostics · Latest validation", "Strategy diagnostics · Selected validation",
+                      "Strategy diagnostics · DR1 before training", 'data-preserve="group-Latest validation"',
+                      'data-group="pattern"', "Timeframe", "Bullish Pin", "pullback", "bull", "&lt;test&gt;",
+                      "Winners and losers", "Screen &lt;event&gt;", "Exit decisions", "trail 2",
+                      "Missed opportunities", "Policy skip", "Feature sensitivity", "2 / 2", "100.00%",
+                      "Repeats / scored", "1 / 2", "-0.15", "clip 0.13", "&lt;key&gt; &lt;value&gt;"):
+            self.assertIn(value, fragment)
+        for value in ("<test>", "<event>", "<value>", "None", "<script>"):
+            self.assertNotIn(value, fragment)
         self.worker.control.assert_not_called()
 
     def test_enhanced_diagnostics_show_whole_run_and_recent_samples_separately(self):
@@ -188,20 +254,43 @@ class LearningDashboardTests(unittest.TestCase):
         self.worker.status.assert_not_called()
         token = re.search(r'data-token="([^"]+)"', self.request()[1])[1]
         for change in (dict(host="elsewhere:8765"), dict(origin="http://localhost:9000"), dict(origin=""),
-                       dict(site="cross-site"), dict(token=""), dict(token="é"), dict(action="test")):
+                       dict(site="cross-site"), dict(token=""), dict(token="é"), dict(action="stop")):
             params = dict(action="start", token=token)
             params.update(change)
             self.assertEqual(self.request(**params)[0], 403)
         self.worker.control.assert_not_called()
-        for action in ("start", "pause", "resume", "stop"):
+        for state, action in (("ready", "start"), ("running", "pause"), ("paused", "resume")):
+            self.worker.status.return_value = dict(state=state)
             status, result = self.request(action=action, token=token)
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(result)["ok"])
-            self.worker.control.assert_called_with(action)
+            self.worker.control.assert_called_with(action, expected_run=0)
         self.worker.control.side_effect = ValueError("Run finished.")
         status, result = self.request(action="resume", token=token)
         self.assertEqual(status, 409)
         self.assertEqual(json.loads(result)["error"], "Run finished.")
+
+    def test_test_requires_current_run_eligible_paused_checkpoint_and_starts_only_once(self):
+        from learning_dashboard import _background
+        token = re.search(r'data-token="([^"]+)"', self.request()[1])[1]
+        params = dict(action="test", token=token, run_id=3, cycle=5)
+        run = dict(state="paused", id=3, cycles=5, best=dict(method="DR1", eligible=True))
+        self.worker.status.return_value = run
+        self.assertEqual(self.request(**params)[0], 409)
+        run["best"]["method"] = "Hierarchical"
+        for key in ("run_id", "cycle"):
+            self.assertEqual(self.request(**dict(params, **{key: 4}))[0], 409)
+        with patch("learning_dashboard.threading.Thread") as thread:
+            self.assertEqual(self.request(**params)[0], 200)
+            try:
+                thread.return_value.start.assert_called_once()
+                self.assertEqual(self.request(**params)[0], 409)
+                self.assertIn('data-state="testing"', self.request("/learning/status")[1])
+            finally:
+                _background(*thread.call_args.kwargs["args"])
+        self.worker.final_test.assert_called_once_with(expected_run=3, expected_cycle=5)
+        run.update(state="completed", test={"method": "Hierarchical"})
+        self.assertEqual(self.request(**params)[0], 409)
 
 
 if __name__ == "__main__":

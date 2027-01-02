@@ -403,7 +403,8 @@ class Handler(BaseHTTPRequestHandler):
         status = 200
         if self.path == "/learning":
             from learning_dashboard import request_control
-            result = request_control(self.headers.get("X-Learning-Token"), self.headers.get("X-Learning-Action"))
+            result = request_control(self.headers.get("X-Learning-Token"), self.headers.get("X-Learning-Action"),
+                                     self.headers.get("X-Learning-Run"), self.headers.get("X-Learning-Cycle"))
             if result and "error" in result:
                 status = 409
         elif self.path == "/selector-summary":

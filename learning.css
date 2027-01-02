@@ -1,22 +1,6 @@
 .learning {font-size:14px; overflow-wrap:anywhere}
 .learning h2 {margin:0; font-size:17px; letter-spacing:-.02em}
 .learning p {margin:6px 0 0}
-.learning-commands {margin:14px 0; padding:14px 16px; border:1px solid var(--panel-border);
-  border-radius:var(--panel-radius); background:white}
-.learning-commands summary {font-size:16px; color:#1d3040}
-.learning-commands summary span {margin-left:8px; font-size:13px; font-weight:400; color:#526574}
-.learning-command-intro {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
-  gap:4px 12px}
-.learning-command-intro label {cursor:pointer; font-weight:600; font-size:13px; color:#175d85}
-.learning-command-intro input {accent-color:#087d72; vertical-align:middle}
-.learning-commands p {margin-top:12px}
-.learning-command-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:12px}
-.learning-command {margin-top:8px; display:grid; grid-template-columns:10rem minmax(0,1fr) auto;
-  gap:8px; align-items:center; padding:6px 8px 6px 12px; font-size:13px; background:#f2f6f9; border-radius:7px}
-.learning-command-grid .learning-command {grid-template-columns:7rem minmax(0,1fr) auto}
-.learning-command code {font:13px/1.5 Consolas,monospace; color:#254758; user-select:all}
-.learning .learning-command button {padding:6px 10px; min-width:68px; color:#175d85; background:white; border-color:#bdcfdc}
-.learning .learning-command button:hover {background:#e1ebf1}
 .learning-toolbar, .learning-toolbar>div, .learning-run, .learning-legend {
   display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px
 }
@@ -24,10 +8,12 @@
 .learning-toolbar>div {margin-left:auto; gap:8px}
 .learning button {padding:10px 20px; border:1px solid #175d85; border-radius:7px; background:#175d85;
   color:white; font:inherit; font-weight:600; cursor:pointer}
-.learning button:hover {background:#104a6c}
-.learning button[value=stop] {color:#922c36; border-color:#cc9199; background:white}
-.learning button[value=stop]:hover {background:#faeced}
-.learning button:disabled {opacity:.65; cursor:wait}
+.learning button:enabled:hover {background:#104a6c}
+.learning button[value=test]:enabled {color:#006258; border-color:#087d72; background:white}
+.learning button[value=test]:enabled:hover {background:#ddf6ef}
+.learning button:disabled {background:#edf1f5; border-color:#d8e0e7; color:#637583; cursor:not-allowed}
+.learning button:focus-visible {outline:3px solid #3896c7; outline-offset:3px}
+.learning-failure {background:#fae7e8; color:#8c2530; padding:10px 14px; border-radius:6px}
 #learning-state {padding:6px 12px; background:#dce6ed; color:#304e63; border-radius:18px}
 #learning-state[data-state=running], #learning-state[data-state=completed] {background:#d1ede5; color:#075c47}
 #learning-state[data-state=paused], #learning-state[data-state=archived] {background:#fce9b5; color:#7a500c}
@@ -60,11 +46,13 @@
 .learning-plot:has([data-line="0"]:not(:checked)) svg .line-0,
 .learning-plot:has([data-line="1"]:not(:checked)) svg .line-1,
 .learning-plot:has([data-line="2"]:not(:checked)) svg .line-2,
-.learning-plot:has([data-line="3"]:not(:checked)) svg .line-3 {display:none}
+.learning-plot:has([data-line="3"]:not(:checked)) svg .line-3,
+.learning-plot:has([data-line="4"]:not(:checked)) svg .line-4 {display:none}
 .learning .line-0 {--line:#3566a3}
 .learning .line-1 {--line:#007364}
 .learning .line-2 {--line:#a35708}
 .learning .line-3 {--line:#7c4092}
+.learning .line-4 {--line:#aa3046}
 .learning-chart {display:block; width:100%; max-height:290px}
 .learning-chart line {stroke:#d9e4eb}
 .learning-chart text {font:12px "Segoe UI",sans-serif; fill:#475f70}
@@ -73,6 +61,7 @@
 .learning-chart circle:hover {stroke:#1d3040; stroke-width:2px}
 .learning-chart .line-0 path {stroke-dasharray:6 4}
 .learning-chart .line-3 path {stroke-dasharray:3 3}
+.learning-chart .line-4 path {stroke-dasharray:9 3 2 3}
 .learning .account-table {padding:0; margin:14px 0}
 .learning .learning-charts .account-table {margin:0}
 .learning .account-table h2 {padding:16px}
@@ -86,24 +75,26 @@
 .learning-decisions[open] summary {margin-bottom:14px}
 .learning-decisions .learning-charts:empty {display:none}
 .learning-decisions .learning-charts:last-child, .learning-decisions>.account-table:last-child {margin-bottom:0}
+.learning-filter:not([hidden]) {display:flex; align-items:center; gap:8px; padding:0 16px; color:#304e63}
+.learning-filter select {font:inherit; color:#175d85; background:#f2f6f9; border:1px solid #bdcfdc;
+  border-radius:6px; padding:6px 10px}
+.learning-coverage {margin-top:10px}
+.learning-coverage summary {color:#175d85}
+.learning-coverage ul {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(15rem,100%),1fr));
+  gap:12px 20px; list-style:none; margin:12px 0; padding:0; color:#455e70}
+.learning-coverage strong {float:right; color:#304e63}
 .learning-actions {padding:0; margin:14px 0 0; list-style:none; display:grid; gap:8px}
 .learning-actions li {display:grid; grid-template-columns:minmax(8rem,1fr) 2fr 4rem; align-items:center;
   gap:10px; font-size:13px}
 .learning-actions .learning-bar {height:9px; margin:0}
 .learning-actions strong {text-align:right}
-@media(max-width:1160px) {
-  .learning-command-grid {grid-template-columns:1fr}
-  .learning-command-grid .learning-command {grid-template-columns:10rem minmax(0,1fr) auto}
-}
 @media(max-width:920px) {
   .learning-charts {grid-template-columns:1fr}
   .learning-summary dl {grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:610px) {
-  .learning-command, .learning-command-grid .learning-command {grid-template-columns:minmax(0,1fr) auto}
-  .learning-command code {grid-column:1/-1; grid-row:2}
-  .learning-commands summary span {display:none}
-  .learning-toolbar>div {margin-left:0}
+  .learning-toolbar>div {margin-left:0; width:100%; display:grid; grid-template-columns:repeat(3,1fr)}
+  .learning-toolbar button {padding:10px 6px}
   .learning-summary dl {grid-template-columns:repeat(2,minmax(0,1fr))}
   .learning-summary dl div {padding:10px}
   .learning-run div+div {text-align:left}

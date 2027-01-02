@@ -8,13 +8,13 @@ For a step-by-step account of a signal, see the [architecture guide](docs/archit
 
 ## Reinforcement learning
 
-Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting. Expand **Terminal commands** for preparation, training, progress checks and the final test. New experiments compare four entry rules, five profit targets and three risk sizes. They rotate REINFORCE, PPO, Bayesian optimisation and an ensemble across three seeds and four walk-forward windows. Training stops after 240 cycles by default. The 0.52 validation Sharpe milestone does not stop training.
+Open [Reinforcement learning](http://127.0.0.1:8765/learning) under Backtesting. **Start** trains the prepared experiment or prepares a new one automatically. **Pause** finishes the current validation cycle and saves a checkpoint. **Resume** continues from that checkpoint. **Test** becomes available after pausing or completing training when an eligible candidate beats DR1 on validation.
 
-An **Archived** label means the saved model belongs to a different trainer version. The dashboard offers a command to prepare a fresh experiment using cached market prices. Existing records stay in the archive. See the [training guide](docs/learning.md) for the new controls and the optional classic mode.
+An **Archived** label means the saved model belongs to a different trainer version. Start preserves existing records and reuses a matching full-market price cache for untested runs when available. Otherwise it requests about ten years of history. The [training guide](docs/learning.md) describes the five methods, setup filters, optional historical context and default budget of 100 updates per optimizer, entry rule and seed.
 
 By default, preparation checks **all supported US listings**. Training, validation and the final test share the same set of stocks with usable history. The last 20% of trading sessions are reserved for testing.
 
-After stopping training, run `python learning.py test` once to freeze the experiment. The selected policy becomes the **Backtesting** default if it beats DR1 and any previous winner on net test Sharpe, earns a positive return and meets the configured trade count and drawdown limits. See [Training and interpreting the results](docs/learning.md#final-evaluation). This changes only historical simulations. The scanner and broker execution continue using their original strategies.
+Confirming **Test** opens the reserved period once and freezes the experiment. The selected policy becomes the **Backtesting** default if it beats DR1 and any compatible previous winner on net test Sharpe, earns a positive return and meets the configured trade count and drawdown limits. See [Training and interpreting the results](docs/learning.md#final-evaluation). This changes only historical simulations. The scanner and broker execution continue using their original strategies.
 
 ## Backtesting
 

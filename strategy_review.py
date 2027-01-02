@@ -2,12 +2,14 @@
 from collections import deque
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from statistics import mean, stdev
 
 import dr1
 import paper
 import weekly
 from langfuse_trace import call_tool, observe
+from learning_context import load_context
 from learning_features import Market, annotate
 from learning_replay import Replay, sparse_sessions
 from portfolio import replay_days
@@ -92,6 +94,18 @@ def instructions(rows, events, mode):
     return annotated, decisions, scheduled
 
 
+def _historical_context(policy):
+    """Verify the frozen snapshot once per policy shared by the stock replays."""
+    key = (getattr(policy, "execution", None) or {}).get("context_id")
+    if key is None:
+        return None
+    root = getattr(policy, "context_root", Path(__file__).resolve().parent / ".learning")
+    cache = getattr(policy, "_context_cache", ())
+    if cache[:2] != (key, root):
+        policy._context_cache = (key, root, load_context(key, root))
+    return policy._context_cache[2]
+
+
 def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False,
             symbol=None, policy=None, cost_bps=0, context_bars=None):
     """Overlay brackets on daily bars. replay() tests a bracket from the NEXT session."""
@@ -102,10 +116,16 @@ def _ledger(rows, events, mode, *, backtesting=False, include_sessions=False,
     else:
         # An independent replay knows the stock's own history. Cross-sectional
         # inputs remain neutral until the portfolio has collected all symbols.
-        if context_bars is not None:
-            profile = annotate(annotated, context_bars)
+        context = _historical_context(policy)
+        profile = annotate(annotated, context_bars) if context_bars is not None else []
         days = {row["time"]: [(symbol, row)] for row in annotated}
-        ledger = Replay(days).run(policy, cost_bps, ledger=True)
+        benchmark = None
+        if context:
+            market = Market(context)
+            market.add(profile, symbol)
+            market.apply(days)
+            benchmark = market.benchmark_returns()
+        ledger = Replay(days, benchmark=benchmark).run(policy, cost_bps, ledger=True)
         ledger["position"] = ledger.pop("positions").get(symbol)
         ledger["pending"] = ledger["pending"].get(symbol)
         if include_sessions and context_bars is not None:
@@ -238,13 +258,13 @@ class PortfolioBacktest:
         self.days = {}
         self.policy = policy
         self.cost_bps = cost_bps
-        self.market = Market() if getattr(policy, "execution", None) else None
+        self.market = Market(_historical_context(policy)) if getattr(policy, "execution", None) else None
 
     def add(self, symbol, ledger):
         if self.policy is not None:
             # Reconsider every setup using shared cash and drawdown, including stock-level skips.
             if self.market is not None:
-                self.market.add(ledger.get("market_profile", ()))
+                self.market.add(ledger.get("market_profile", ()), symbol)
             for row in ledger["sessions"]:
                 self.days.setdefault(row["time"], [])
             for row in sparse_sessions(ledger["sessions"]):
@@ -266,11 +286,13 @@ class PortfolioBacktest:
         if not self.days:
             raise ValueError("No stocks have usable price history for this period.")
         if self.policy is not None:
-            regimes = None
+            regimes = benchmark = None
             if self.market is not None:
                 self.market.apply(self.days)
                 regimes = self.market.regimes()
-            return _performance(Replay(self.days, regimes=regimes).run(self.policy, self.cost_bps, ledger=True))
+                benchmark = self.market.benchmark_returns()
+            replay = Replay(self.days, regimes=regimes, benchmark=benchmark)
+            return _performance(replay.run(self.policy, self.cost_bps, ledger=True))
         days = ((date.fromisoformat(day), sorted(rows)) for day, rows in sorted(self.days.items()))
         return _performance(replay_days(days, record_equity=True, fixed_risk=BACKTEST_RISK))
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from learning_data import compile_days, local_history
-from learning_features import MARKET_FEATURES, Market, annotate, correlation, market_vector
+from learning_features import MARKET_FEATURES, Market, annotate, correlation, coverage, market_vector
 from learning_replay import FEATURES, Replay
 from review_cases import _daily_bars, demo_bars
 from strategy_review import PortfolioBacktest, RULES, backtest
@@ -23,6 +23,50 @@ def _trend(step):
 
 
 class FeatureTests(unittest.TestCase):
+    def test_long_trend_warmup_prices_and_wide_stop(self):
+        bars = _daily_bars([(x, x + 1, x - 1, x) for x in range(100, 330)])
+        row = dict(time=_day(bars[-1]), confirmed_entry=330, confirmed_stop=165, close="329")
+        annotate([row], bars)
+        self.assertAlmostEqual(row["adx"], 100)
+        self.assertAlmostEqual(row["macd"], 7 / 329)
+        self.assertAlmostEqual(row["macd_histogram"], 0)
+        self.assertAlmostEqual(row["sma_50"], 329 / 304.5 - 1)
+        self.assertAlmostEqual(row["sma_200"], 329 / 229.5 - 1)
+        self.assertEqual(row["gap_frequency"], 0)
+        self.assertEqual(row["volatility_percentile"], 0)
+        self.assertAlmostEqual(row["support_distance"], 329 / 308 - 1)
+        self.assertEqual(row["resistance_distance"], 0)
+        self.assertEqual(row["support_strength"], .1)
+        self.assertEqual(row["avg_dollar_volume"], 318500)
+        self.assertNotIn("spread_bps", row)
+        vector = dict(zip(MARKET_FEATURES, market_vector(row), strict=True))
+        self.assertEqual(vector["stop_fraction"], .5)
+        self.assertEqual(vector["sma_200_known"], 1.)
+        self.assertEqual(vector["liquidity_known"], 1.)
+        self.assertEqual(vector["spread_known"], 0.)
+        self.assertTrue(all(-1 <= f <= 1 for f in vector.values()))
+
+    def test_volatility_breakout_and_estimated_spread_are_causal(self):
+        closes = [100] * 150 + [103, 97] * 10 + [108]
+        bars = _daily_bars([(x, x + 1, x - 1, x) for x in closes + [5, 500]])
+        day = _day(bars[-3])
+        setup = dict(time=day, confirmed_entry=110)
+        original = setup.copy()
+        annotate([setup], bars)
+        annotate([original], bars[:-2])
+        self.assertEqual(setup, original)
+        self.assertEqual(setup["gap_frequency"], 1)
+        self.assertEqual(setup["volatility_percentile"], 1)
+        self.assertAlmostEqual(setup["breakout_quality"], 4 / (108 * setup["atr"]))
+        self.assertGreater(setup["spread_bps"], 0)
+        self.assertNotIn("quoted_spread", setup)
+        self.assertNotIn("sma_200", setup)
+        self.assertNotIn("turnover", setup)
+        entries = [("ONE", setup), ("TWO", dict(time=day, confirmed_entry=1))]
+        diagnostics = coverage({day: dict(daily=entries, combined=entries, _regime="bull")})
+        self.assertEqual(diagnostics["spread_bps"], dict(known=1, total=2))
+        self.assertEqual(diagnostics["quoted_spread"], dict(known=0, total=2))
+
     def test_warmup_and_no_future_data_in_technical_features(self):
         bars = _trend(1)
         bars[24] = (*bars[24][:5], 2000, "tech")
@@ -127,12 +171,14 @@ class FeatureTests(unittest.TestCase):
                 single, _, _ = compile_days(for_both[:1], start, end, "search", Path(root), workers=1)
         self.assertTrue(all(group["_regime"] != "unknown" for group in both.values()))
         self.assertTrue(all(group["_regime"] == "unknown" for group in single.values()))
+        self.assertTrue(all(group["_benchmark_return"] is None for group in single.values()))
         setups = [row for group in both.values() for _, row in group.get("daily", []) if row.get("confirmed_entry")]
         self.assertTrue(setups)
         for row in setups:
             self.assertEqual(row["sector"], "tech")
             self.assertEqual(len(row["recent_returns"]), 20)
             self.assertAlmostEqual(row["benchmark_trend"], row["momentum"] / 2, places=7)
+            self.assertAlmostEqual(both[row["time"]]["_benchmark_return"], row["return_1d"] / 2)
             self.assertEqual(row["regime"], both[row["time"]]["_regime"])
 
     def test_portfolio_backtest_reconstructs_the_training_features(self):

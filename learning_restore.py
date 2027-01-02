@@ -75,7 +75,8 @@ def trials(request, scope, start, end):
 def compatible(local, remote):
     fields = ("version", "id", "start", "end", "cuts", "seed", "mode", "symbols",
               "cost_bps", "min_trades", "max_drawdown", "target", "enhanced", "seeds", "folds_count",
-              "max_positions", "max_open_risk", "slippage_bps")
+              "max_positions", "max_open_risk", "slippage_bps", "research", "updates", "validate_every",
+              "min_price", "min_dollar_volume", "max_spread_bps", "event_buffer", "context_id")
     return all(local.get(k) == remote.get(k) for k in fields)
 
 

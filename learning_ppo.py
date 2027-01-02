@@ -56,10 +56,15 @@ def _dot(left, right):
     return sum(map(mul, left, right))
 
 
-def _distribution(weights, features):
+def _distribution(weights, features, skip=None):
+    """Softmax with an optional balanced prior over skip versus all brackets."""
     logits = [_dot(row, features) for row in weights]
     peak = max(logits)
     mass = [exp(x - peak) for x in logits]
+    if skip is not None:
+        # Equivalent to adding log(number of brackets) to the skip logit.
+        # Zero weights therefore give exactly 50% skip for any bracket count.
+        mass[skip] *= len(weights) - 1
     total = sum(mass)
     return [x / total for x in mass]
 
@@ -69,9 +74,12 @@ def _entropy(probabilities):
 
 
 class _Rollout:
+    skip = None
+
     def __init__(self, weights, actions, rng):
         self.weights, self.actions, self.rng = weights, actions, rng
         self.samples = []
+        self.credit = {}
         self.day = -1
 
     def on_day(self, index):
@@ -80,23 +88,60 @@ class _Rollout:
         self.day = index
 
     def __call__(self, features):
-        probabilities = _distribution(self.weights, features)
+        probabilities = _distribution(self.weights, features, self.skip)
         action = self.rng.choices(range(len(self.actions)), weights=probabilities)[0]
         self.samples.append((self.day, tuple(features), action, probabilities))
         return self.actions[action]
+
+
+class _ResearchRollout(_Rollout):
+    """Attach a closed trade's net R only to the decision that opened its order."""
+
+    def __init__(self, weights, actions, rng):
+        super().__init__(weights, actions, rng)
+        self.skip, = (i for i, (risk, _) in enumerate(actions) if not risk)
+        self.pending = {}
+
+    def rank(self, features):
+        # Ranking cannot draw an action, consume randomness or earn credit.
+        return 1. - _distribution(self.weights, features, self.skip)[self.skip]
+
+    def enter(self, symbol, features):
+        action = self(features)
+        if action[0]:
+            self.pending[symbol] = len(self.samples) - 1
+        return action
+
+    def resolve(self, symbol, net_r):
+        index = self.pending.pop(symbol, None)
+        if index is None or net_r is None:
+            return  # Cancelled or rejected orders receive portfolio feedback only.
+        net_r = float(net_r)
+        if not isfinite(net_r):
+            raise ValueError("Expected a finite realised trade outcome.")
+        # An order placed on day t can first earn a return on day t+1.
+        delay = self.day - self.samples[index][0] - 1
+        if delay < 0:
+            raise ValueError("A trade cannot close before the next session.")
+        self.credit[index] = GAMMA ** delay * max(-4., min(4., net_r))
 
 
 def _zeros(rows, width):
     return [[0.] * width for _ in range(rows)]
 
 
-def _actor_gradient(gradient, features, probabilities, action, advantage, bonus):
-    """Accumulate advantage * grad(log pi) + bonus * grad(entropy)."""
+def _actor_gradient(gradient, features, probabilities, action, advantage, bonus, skip=None):
+    """Accumulate policy gradients and exploration relative to the sampling prior."""
     entropy = _entropy(probabilities)
+    # Maximising -KL(policy || prior) keeps the research gate neutral at
+    # initialisation. Plain entropy would push it back toward 15/16 entries.
+    offset = log(len(probabilities) - 1) if skip is not None else 0.
+    if skip is not None:
+        entropy += probabilities[skip] * offset
     for i, (row, p) in enumerate(zip(gradient, probabilities)):
         delta = advantage * ((action == i) - p)
         if p:
-            delta -= bonus * p * (log(p) + entropy)
+            delta -= bonus * p * (log(p) + entropy - (offset if i == skip else 0.))
         for j, x in enumerate(features):
             row[j] += delta * x
 
@@ -125,10 +170,11 @@ def _reinforce(state, episodes, rate, bonus):
     count = 0
     for rollout, score, _ in episodes:
         advantage = (score - average) * len(episodes) / (len(episodes) - 1)
-        for day, features, action, probabilities in rollout.samples:
+        for i, (day, features, action, probabilities) in enumerate(rollout.samples):
             if day >= 0 and day == rollout.day:
                 continue  # An order placed on the last close cannot fill.
-            _actor_gradient(gradient, features, probabilities, action, advantage, bonus)
+            _actor_gradient(gradient, features, probabilities, action,
+                            advantage + rollout.credit.get(i, 0.), bonus, rollout.skip)
             count += 1
     if count:
         _adam(state, gradient, count, rate)
@@ -141,10 +187,10 @@ def _advantages(critic, episodes):
         if rollout.day >= 0 and (daily is None or len(daily) != rollout.day + 1):
             raise ValueError("PPO needs one daily reward per replay session.")
         targets = _returns(score, daily) if daily else [score]
-        for day, features, action, probabilities in rollout.samples:
+        for i, (day, features, action, probabilities) in enumerate(rollout.samples):
             if day + 1 >= len(targets):
                 continue
-            target = targets[day + 1]
+            target = targets[day + 1] + rollout.credit.get(i, 0.)
             advantage = target - _dot(critic, features)
             samples.append((features, action, probabilities[action], advantage, target))
     if not samples:
@@ -164,6 +210,7 @@ def _clipped(ratio, advantage):
 
 def _ppo(state, episodes, rng, rate, bonus):
     weights, critic = state["weights"], state["critic"][0]
+    skip = episodes[0][0].skip
     samples = _advantages(critic, episodes)
     loss, clipped = 0., 0
     for _ in range(EPOCHS):
@@ -173,12 +220,12 @@ def _ppo(state, episodes, rng, rate, bonus):
             gradient = _zeros(len(weights), len(critic))
             value_gradient = [0.] * len(critic)
             for features, action, old, advantage, target in batch:
-                probabilities = _distribution(weights, features)
+                probabilities = _distribution(weights, features, skip)
                 ratio = probabilities[action] / old
                 suppress = _clipped(ratio, advantage)
                 clipped += suppress
                 _actor_gradient(gradient, features, probabilities, action,
-                                0. if suppress else ratio * advantage, bonus)
+                                0. if suppress else ratio * advantage, bonus, skip)
                 error = target - _dot(critic, features)
                 loss += error * error
                 for j, x in enumerate(features):
@@ -200,11 +247,12 @@ def update(state, rng, evaluate, method, actions, width, episode_count):
             state.update(critic=_zeros(1, width), critic_m=_zeros(1, width),
                          critic_v=_zeros(1, width), critic_updates=0)
     if restart:
-        # Soften a stalled actor and break deterministic ties without changing
-        # any previously retained model or resetting the random stream.
+        # Soften a positive actor gently. Reserve random perturbations for
+        # policies that have never earned a positive training score.
+        perturb = state.get("best_reward", 0.) <= 0
         for row in state["weights"]:
             for j, value in enumerate(row):
-                row[j] = .5 * value + rng.gauss(0., .02)
+                row[j] = .5 * value + rng.gauss(0., .02) if perturb else .9 * value
     if restart or not state["steps"]:
         state.update(m=_zeros(len(actions), width), v=_zeros(len(actions), width), updates=0)
 
@@ -214,8 +262,9 @@ def update(state, rng, evaluate, method, actions, width, episode_count):
         rate *= 1.5
     bonus = .05 if stale >= PATIENCE else .01
     episodes = []
+    rollout_type = _ResearchRollout if state.get("research") else _Rollout
     for _ in range(episode_count):
-        rollout = _Rollout(state["weights"], actions, rng)
+        rollout = rollout_type(state["weights"], actions, rng)
         score, daily = outcome(evaluate(rollout))
         episodes.append((rollout, score, daily))
     count = sum(len(r.samples) for r, _, _ in episodes)
@@ -223,6 +272,11 @@ def update(state, rng, evaluate, method, actions, width, episode_count):
     normalized = min(1., entropy / (count * log(len(actions)))) if count else None
     state["diagnostics"] = dict(learning_rate=rate, entropy=normalized, decisions=count,
                                 entropy_bonus=bonus, restarted=restart)
+    if state.get("research"):
+        skips = sum(a == r.skip for r, _, _ in episodes for _, _, a, _ in r.samples)
+        take = sum(1. - p[r.skip] for r, _, _ in episodes for _, _, _, p in r.samples)
+        state["diagnostics"].update(resolved_trades=sum(len(r.credit) for r, _, _ in episodes),
+                                    sampled_skips=skips, mean_entry_probability=take / count if count else None)
     if method == "PPO":
         _ppo(state, episodes, rng, rate, bonus)
     else:

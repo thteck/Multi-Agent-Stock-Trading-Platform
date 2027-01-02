@@ -1,9 +1,11 @@
 """Reusable, cash-funded DR1 simulations. The policy only sees completed sessions."""
 from datetime import date
+from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
 
 from dr1 import Candle
 from learning_features import MARKET_FEATURES, market_vector, correlation
+from learning_selection import screening, profile, evidence, priority, manage_exit
 from paper import (STARTING_CASH, closed_trade, entry_on_bar, exit_on_bar, filled_position,
                    order_from_row, position_value)
 from risk_agent import FIXED_RISK
@@ -14,7 +16,7 @@ BASE_FEATURES = ("bias", "weekly", "pullback", "pin", "force_strike", "mark_up",
 PORTFOLIO_FEATURES = ("open_positions", "open_risk", "pending_risk", "risk_available",
                       "sector_concentration", "sector_known", "loss_streak",
                       "portfolio_correlation", "correlation_known")
-FEATURES = BASE_FEATURES + MARKET_FEATURES + PORTFOLIO_FEATURES
+FEATURES = BASE_FEATURES + MARKET_FEATURES + PORTFOLIO_FEATURES + ("setup_edge", "setup_evidence")
 MIN_TARGET = Decimal("1")
 MAX_TARGET = Decimal("3")
 CENT = Decimal(".01")
@@ -24,7 +26,12 @@ def execution_settings(settings):
     """Pin the same execution assumptions for training, selection and later replays."""
     if not settings.get("enhanced"):
         return {}
-    return {key: settings[key] for key in ("max_positions", "max_open_risk", "slippage_bps")}
+    keys = ["max_positions", "max_open_risk", "slippage_bps"]
+    if settings.get("research"):
+        keys.extend(["research", "min_price", "min_dollar_volume", "max_spread_bps", "event_buffer"])
+        if settings.get("context_id"):
+            keys.append("context_id")
+    return {key: settings[key] for key in keys}
 
 
 def _exposure(positions, pending, histories, sector, recent, losses, limit, budget):
@@ -86,14 +93,18 @@ def _decision(choice, order):
 class Replay:
     """Compile PortfolioBacktest.days once. Every run starts flat with fresh cash."""
 
-    def __init__(self, days, regimes=None):
+    def __init__(self, days, regimes=None, benchmark=None):
         if not days:
             raise ValueError("A replay needs at least one session.")
         self.dates = sorted(days)
         self.regimes = [(regimes or {}).get(d, "unknown") for d in self.dates]
+        self.benchmark = [(benchmark or {}).get(d) for d in self.dates]
+        self.metadata = []
+        self._estimates = self._reference = None
         self._sessions = []
         for day in self.dates:
             bars, setups, changes = {}, [], {}
+            self.metadata.append({})
             for symbol, row in days[day]:
                 bar = Candle.from_row(row)
                 bars[symbol] = bar
@@ -101,6 +112,7 @@ class Replay:
                     changes[symbol] = row["return_1d"]
                 if row.get("confirmed_entry"):
                     order = order_from_row(row, bar)
+                    self.metadata[-1][symbol] = row
                     setups.append((symbol, order, _setup(order, bar), market_vector(row),
                                    row.get("sector"), row.get("recent_returns", {})))
             self._sessions.append((date.fromisoformat(day).toordinal(), bars, sorted(setups), changes))
@@ -112,8 +124,17 @@ class Replay:
         view = object.__new__(type(self))
         view.dates = self.dates[start:end]
         view.regimes = self.regimes[start:end]
+        view.benchmark = self.benchmark[start:end]
+        view.metadata = self.metadata[start:end]
+        view._estimates = view._reference = None
         view._sessions = self._sessions[start:end]
         return view
+
+    def fit_reference(self, config, cost_bps):
+        """Called only for a training window. Scoring windows get a frozen table."""
+        rate = (Decimal(str(cost_bps)) + Decimal(str(config["slippage_bps"]))) / 10000
+        self._estimates, self._reference = profile(self, rate, config)
+        return self._reference
 
     def run(self, policy=None, cost_bps=5.0, *, ledger=False, execution=None, observe=None):
         """Charge each executed side in cents. Backtests can also retain the trade ledger.
@@ -133,6 +154,13 @@ class Replay:
         if type(limit) is not int or limit < 1 or not risk_cap.is_finite() or not 0 < risk_cap <= 1:
             raise ValueError("Invalid position or portfolio risk limit.")
         rate = commission + slip
+        research = execution.get("research", False)
+        reference = getattr(policy, "reference", {})
+        rank = getattr(policy, "rank", None)
+        enter = getattr(policy, "enter", None)
+        resolve = getattr(policy, "resolve", None)
+        manage = research and callable(getattr(policy, "exit", None))
+        exits = Counter()
 
         def cost(value):
             return (value * rate).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -142,6 +170,9 @@ class Replay:
         histories = {}
         losses = risk_skips = max_held = 0
         daily_risk, turnover = [], []
+        screen_skips = max_streak = 0
+        daily_net_r, utilization = [], []
+        entry_inputs = {}
         on_day = getattr(policy, "on_day", None)
         curve = []
         fills = closed = 0
@@ -154,6 +185,7 @@ class Replay:
                 on_day(index)
             stamp = self.dates[index]
             traded = Decimal(0)
+            credited = 0.
             # Match portfolio.replay_days priority. Today's sales cannot fund today's buys.
             due = pending.keys() & bars.keys()
             for symbol in sorted(due, key=lambda s: (pending[s]["signal"], s)):
@@ -167,12 +199,18 @@ class Replay:
                 if fill is None:
                     if cancel:
                         histories.pop(symbol, None)
+                        entry_inputs.pop(symbol, None)
+                        if resolve:
+                            resolve(symbol, None)
                     if ledger and cancel:
                         blocked.append(dict(symbol=symbol, signal=order["signal"], time=bar.time, reason=cancel))
                     continue
                 if execution and (len(positions) >= limit or
                         sum(p["fixed_risk"] for p in positions.values()) + order["fixed_risk"] > equity * risk_cap):
                     histories.pop(symbol, None)
+                    entry_inputs.pop(symbol, None)
+                    if resolve:
+                        resolve(symbol, None)
                     risk_skips += 1
                     if ledger:
                         blocked.append(dict(symbol=symbol, signal=order["signal"], time=stamp,
@@ -185,6 +223,9 @@ class Replay:
                     debit = value + fee
                 if position is None or debit > cash:
                     histories.pop(symbol, None)
+                    entry_inputs.pop(symbol, None)
+                    if resolve:
+                        resolve(symbol, None)
                     if ledger:
                         cash_skips += 1
                         blocked.append(dict(symbol=symbol, signal=order["signal"], time=bar.time,
@@ -196,25 +237,34 @@ class Replay:
                     position.update(sector=order.get("sector"), entry_debit=debit)
                 fills += 1
                 position["target"] = fill + order["reward_r"] * (fill - position["stop"])
+                if ledger or manage:
+                    position.update(symbol=symbol, sessions_held=0, fees=fee)
                 if ledger:
                     fees += fee
-                    position.update(symbol=symbol, sessions_held=0, fees=fee)
                 positions[symbol] = position
 
             max_held = max(max_held, len(positions))
             active = positions.keys() & bars.keys()
+            surviving = []
             for symbol in sorted(active) if ledger or execution else active:
                 if day - last[symbol] > 7:
                     continue
                 last[symbol] = day
                 position, bar = positions[symbol], bars[symbol]
-                if ledger and position["entry_time"] != bar.time:
+                if (ledger or manage) and position["entry_time"] != bar.time:
                     position["sessions_held"] += 1
-                price, reason = exit_on_bar(position, bar)
+                if position.get("close_next"):
+                    price, reason = bar.open, "policy exit"
+                elif "active_stop" in position:
+                    price, reason = exit_on_bar(dict(position, stop=position["active_stop"]), bar)
+                else:
+                    price, reason = exit_on_bar(position, bar)
                 if execution and reason == "gap stop":
                     price = bar.open
                 if price is None:
                     marks[symbol] = position_value(position, bar.close)
+                    if manage:
+                        surviving.append(symbol)
                 else:
                     value = position_value(position, price)
                     fee = cost(value)
@@ -222,6 +272,12 @@ class Replay:
                     if execution:
                         traded += value
                         losses = losses + 1 if value - fee < position["entry_debit"] else 0
+                        max_streak = max(max_streak, losses)
+                        net_r = float((value - fee - position["entry_debit"]) / position["fixed_risk"])
+                        credited += net_r
+                        if resolve:
+                            resolve(symbol, net_r)
+                        entry_inputs.pop(symbol, None)
                         histories.pop(symbol, None)
                     closed += 1
                     if ledger:
@@ -245,8 +301,52 @@ class Replay:
                 budget = max(CENT, equity * risk_cap)
                 daily_risk.append(float(sum(p["fixed_risk"] for p in positions.values()) / budget))
                 turnover.append(float(traded / STARTING_CASH))
-                # Within a close, stronger closes get first access to remaining capacity.
-                setups = sorted(setups, key=lambda s: (-s[2][7], s[0]))
+                if not research:
+                    setups = sorted(setups, key=lambda s: (-s[2][7], s[0]))
+            account = (float(cash / equity) if equity else 0.0, min(1., 5 * float(1 - equity / peak)))
+            estimates = {}
+            if research:
+                daily_net_r.append(credited)
+                utilization.append(float((equity - cash) / equity) if equity else 0.)
+                for symbol in surviving:
+                    position = positions[symbol]
+                    features = list(entry_inputs[symbol])
+                    features[8:10] = account
+                    for regime in ("bull", "bear", "sideways"):
+                        features[FEATURES.index(regime + "_market")] = float(self.regimes[index] == regime)
+                    # Exclude the position from its own correlation estimate.
+                    others = {s: p for s, p in positions.items() if s != symbol}
+                    exposure = _exposure(positions, pending, histories, position.get("sector"),
+                                         {}, losses, limit, budget)
+                    corr = _exposure(others, pending, histories, position.get("sector"),
+                                     histories[symbol], losses, limit, budget)[-2:]
+                    features[-len(PORTFOLIO_FEATURES)-2:-2] = exposure[:-2] + corr
+                    exits[manage_exit(position, bars[symbol], policy, tuple(features))] += 1
+
+                ranked = []
+                for item in setups:
+                    symbol, order, setup, market, sector, recent = item
+                    if symbol in positions or symbol in pending:
+                        if ledger:
+                            reason = "Position already open" if symbol in positions else "Earlier entry still pending"
+                            blocked.append(dict(symbol=symbol, signal=stamp, reason=reason))
+                        continue
+                    reason = screening(self.metadata[index][symbol], execution)
+                    if reason:
+                        screen_skips += 1
+                        if ledger:
+                            blocked.append(dict(symbol=symbol, signal=stamp, reason=reason))
+                        continue
+                    estimate = (self._estimates[index][symbol] if self._estimates is not None
+                                else evidence(reference, order))
+                    estimates[symbol] = estimate
+                    score = 0.
+                    if rank:
+                        state = _exposure(positions, pending, histories, sector, recent, losses, limit, budget)
+                        score = rank(setup + account + market + state + estimate)
+                    quality = priority(order, setup[7], estimate[0], score, float(rate))
+                    ranked.append((-quality, symbol, item))
+                setups = [item for _, _, item in sorted(ranked)]
             # Decide after the close. A new order can first fill on a later bar.
             for symbol, order, setup, market, sector, recent in setups:
                 if symbol in pending or symbol in positions:
@@ -254,8 +354,7 @@ class Replay:
                         reason = "Position already open" if symbol in positions else "Earlier entry still pending"
                         blocked.append(dict(symbol=symbol, signal=order["signal"], reason=reason))
                     continue
-                features = setup + (float(cash / equity) if equity else 0.0,
-                                    min(1.0, 5 * float(1 - equity / peak)))
+                features = setup + account
                 if execution:
                     # No learnable decision when even the smallest bracket cannot fit.
                     committed = sum(p["fixed_risk"] for p in positions.values())
@@ -267,10 +366,16 @@ class Replay:
                                                 reason="No available portfolio slot or risk budget"))
                         continue
                     exposure = _exposure(positions, pending, histories, sector, recent, losses, limit, budget)
-                    features += market + exposure
+                    if not research:
+                        # The earlier enhanced search uses only the original 11 market inputs.
+                        market = market[:11] + (0.,) * (len(market) - 11)
+                    features += market + exposure + estimates.get(symbol, (0., 0.))
                 else:
                     features += (0.,) * (len(FEATURES) - len(BASE_FEATURES))
-                choice = policy(features) if policy is not None else (1., 2.)
+                if enter:
+                    choice = enter(symbol, features)
+                else:
+                    choice = policy(features) if policy is not None else (1., 2.)
                 decision = _decision(choice, order)
                 blocked_reason = None
                 if decision and execution:
@@ -278,9 +383,13 @@ class Replay:
                         risk_skips += 1
                         blocked_reason = "Portfolio risk or position limit"
                         decision = None
+                        if resolve:
+                            resolve(symbol, None)
                     else:
                         decision["sector"] = sector
                         histories[symbol] = dict(recent)
+                        if manage:
+                            entry_inputs[symbol] = features
                 if observe:
                     observe(stamp, symbol, features, choice, blocked_reason, self.regimes[index])
                 if decision:
@@ -294,12 +403,16 @@ class Replay:
             if execution:
                 result.update(open_risk=daily_risk, turnover=turnover, risk_skips=risk_skips,
                               max_held=max_held, regimes=self.regimes)
+            if research:
+                result.update(net_r=daily_net_r, utilization=utilization, max_loss_streak=max_streak,
+                              screen_skips=screen_skips, benchmark=self.benchmark, exit_actions=dict(exits))
             return result
         for symbol, position in positions.items():
             basis = position_value(position, position["entry"]) + position["fees"]
             position["unrealised"] = marks[symbol] - basis
         return dict(cash=cash, equity=equity, equity_curve=list(zip(self.dates, curve)), fees=fees,
                     pending=pending, positions=positions, history=history, blocked=blocked, cash_skips=cash_skips,
-                    open_count=len(positions), risk_skips=risk_skips,
+                    open_count=len(positions), risk_skips=risk_skips, screen_skips=screen_skips,
+                    exit_actions=dict(exits),
                     unrealised=sum(p["unrealised"] for p in positions.values()),
                     win_rate_pct=100 * sum(t["pnl"] > 0 for t in history) / closed if closed else None)

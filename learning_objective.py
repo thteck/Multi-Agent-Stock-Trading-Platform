@@ -1,7 +1,55 @@
 """Training objective and independent eligibility checks for walk-forward search."""
 from collections import defaultdict
-from math import prod, sqrt
+from math import prod, sqrt, tanh
 from statistics import fmean, stdev
+
+from paper import STARTING_CASH
+
+
+def research_metrics(runs, daily):
+    """Use only paired dates for benchmark excess return. Reset recovery clocks by fold."""
+    n = len(daily)
+    downside = sqrt(sum(min(0., x)**2 for x in daily) / n)
+    paired = [(x, b) for x, b in zip(daily, (v for run in runs for v in run["benchmark"]), strict=True)
+              if b is not None]
+    closed = sum(run["closed"] for run in runs)
+    risk_units = sum(sum(run["net_r"]) for run in runs)
+    underwater = 0
+    exposure = fmean(v for run in runs for v in run["utilization"])
+    for run in runs:
+        peak, span = float(STARTING_CASH), 0
+        for value in run["curve"]:
+            peak = max(value, peak)
+            span = span + 1 if value < peak else 0
+            underwater = max(underwater, span)
+    return dict(sortino=fmean(daily) * sqrt(252) / downside if downside else None,
+                excess_return=(prod(1+x for x, _ in paired) - prod(1+b for _, b in paired)) if paired else None,
+                benchmark_days=len(paired), net_r_per_trade=risk_units / closed if closed else None,
+                utilization=exposure, max_loss_streak=max(run["max_loss_streak"] for run in runs),
+                recovery_days=underwater)
+
+
+def _research_adjustment(result, run, daily, increments):
+    """Bound each auxiliary objective so a single extreme ratio cannot dominate."""
+    n = len(daily)
+    if "sortino" not in result:
+        result.update(research_metrics([run], daily))
+    per_regime = defaultdict(list)
+    for i, change in enumerate(daily):
+        if i and run["regimes"][i-1] != "unknown":
+            per_regime[run["regimes"][i-1]].append(change)
+        # Credit realised outcomes at the exit session, not the original signal date.
+        increments[i] += .25 * run["net_r"][i] / max(1, result["closed"])
+    scores = [tanh(sqrt(252) * fmean(values) / sigma) for values in per_regime.values()
+              if len(values) >= 20 and (sigma := stdev(values)) > 0]
+    consistency = .15 * stdev(scores) if len(scores) >= 2 else 0.
+    excess = result["excess_return"] or 0.
+    efficiency = result["roi"] / max(.1, result["utilization"])
+    return (.15 * tanh((result["sortino"] or 0.) / 2)
+            + .15 * tanh(5 * excess) * result["benchmark_days"] / n
+            + .10 * tanh(efficiency)
+            - .15 * min(1., result["max_loss_streak"] / 8)
+            - .20 * result["recovery_days"] / n - consistency)
 
 
 def shaped_reward(result, run, settings, daily):
@@ -11,7 +59,10 @@ def shaped_reward(result, run, settings, daily):
     A separate daily charge stops on recovery. The eligibility gate stays fixed.
     """
     n = len(daily)
-    if result["sharpe"] is None or result["closed"] < settings["min_trades"]:
+    research = settings.get("research")
+    if result["sharpe"] is None or (not research and result["closed"] < settings["min_trades"]):
+        if research and "sortino" not in result:
+            result.update(research_metrics([run], daily))
         return -5., [0.] * n
     scale = sqrt(252) / (n * stdev(daily))
     limit = settings["max_drawdown"]
@@ -32,8 +83,16 @@ def shaped_reward(result, run, settings, daily):
     blocks = min(n, 4)
     parts = [sum(daily[n*i//blocks:n*(i+1)//blocks]) * scale for i in range(blocks)]
     consistency = .15 * stdev(parts) if blocks > 1 else 0.
+    adjustment = 0.
+    if research:
+        adjustment = _research_adjustment(result, run, daily, increments)
+        # Keep learning even for sparse portfolios, but never relax the eligibility gate.
+        shortfall = max(0., 1 - result["closed"] / settings["min_trades"])
+        adjustment -= 2 * shortfall
+        if shortfall:
+            adjustment -= max(0., result["sharpe"]) * shortfall
     # PPO applies the residual (consistency, floor or disqualification) at the end.
-    return max(-5., sum(increments) - consistency), increments
+    return max(-5., sum(increments) - consistency + adjustment), increments
 
 
 def eligibility(trained, validated, pooled, settings):

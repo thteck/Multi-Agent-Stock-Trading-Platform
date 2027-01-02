@@ -193,7 +193,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
     <section class="lane learn">
       <h3><svg viewBox="0 0 40 29" aria-hidden="true"><path d="M3 2v24h34M7 20l9-9 8 4 10-11M28 4h6v6"/><path d="M8 8h4M18 21h4M29 17h4" stroke-dasharray="1 2"/></svg>Learning<small>learning.py</small></h3>
       <a class="step" href="#training"><strong>Price history</strong><small>Yahoo, CSV or SQLite with dated DR1 signals</small></a>
-      <a class="step linked" href="#training"><strong>Offline trainer</strong><small>Compares fixed rules, REINFORCE, PPO, Bayesian search and ensemble voting.</small></a>
+      <a class="step linked" href="#training"><strong>Offline trainer</strong><small>Compares fixed rules, REINFORCE, PPO, Bayesian search, hierarchical PPO and ensemble voting.</small></a>
       <a class="step linked" href="#test"><strong>Local archive &amp; test</strong><small>SQLite stores trials. One final test compares policies on the last 20% of sessions.</small></a>
       <a class="step" href="#test"><strong>Backtesting</strong><small>A qualifying winner becomes the simulation default. The monitor keeps its DR1 rules.</small></a>
     </section>
@@ -304,7 +304,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       <p>The dashboard combines the local snapshot with Alpaca membership on <code>/</code>. A plan marked submitted records the selector’s decision. To check what filled, the dashboard requests broker data independently for <code>/orders</code>, <code>/trades</code> and <code>/history</code>. The journal reconstructs complete trades from available fills. The optional <code>/ibkr</code> view reads a separate paper account through TWS or IB Gateway.</p>
       <p>The three POST routes request a setup summary, request a strategy review or control a prepared learning run. The dashboard has no endpoint for placing or canceling orders.</p>
       <div class="refs">
-        <a href="#fn-dashboard.py-424" title="dashboard.Handler.do_GET">Handler.do_GET()</a>
+        <a href="#fn-dashboard.py-425" title="dashboard.Handler.do_GET">Handler.do_GET()</a>
         <a href="#fn-dashboard.py-395" title="dashboard.Handler.do_POST">Handler.do_POST()</a>
         <a href="#fn-selector_panel.py-195" title="selector_panel.watchlist_views">watchlist_views()</a>
         <a href="#fn-alpaca_dashboard.py-190" title="alpaca_dashboard.alpaca_overview">alpaca_overview()</a>
@@ -349,7 +349,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       <p>The legacy watchlist and demo compare four strategies. The latest decision for the rule accepting either signal supplies the review. The application stores the evidence behind a 15-minute handle. The two OpenAI analysts share names with the local scanners but only explain saved evidence.</p>
       <p>The <strong>Daily Analyst</strong> receives <code>read_daily_bar</code> and the <strong>Weekly Analyst</strong> receives <code>read_weekly_bar</code>. The <strong>Strategy Reviewer</strong> uses <code>inspect_strategy_decision</code> to compare both bars, the decision and the checked findings. Each tool takes no arguments. A new team review can make six model requests. Local code checks the answers and caches the explanation in <code>review.sqlite3</code>.</p>
       <div class="refs">
-        <a href="#fn-strategy_review.py-178" title="strategy_review.compare">compare()</a>
+        <a href="#fn-strategy_review.py-198" title="strategy_review.compare">compare()</a>
         <a href="#fn-review_panel.py-24" title="review_panel.request_review">request_review()</a>
         <a href="#fn-review_tools.py-17" title="review_tools.tool_schema">tool_schema()</a>
         <a href="#fn-review_tools.py-23" title="review_tools.call_tool">call_tool()</a>
@@ -391,18 +391,18 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
     <h3>Offline trainer<small>Historical sessions → stored trials</small></h3>
     <div>
       <p>Preparation converts Yahoo, CSV or SQLite histories into dated DR1 instructions. The default trainer uses four expanding windows, beginning with the first 40% of sessions. Each validates on the following 10%. The final 20% stays reserved.</p>
-      <p>The full grid compares four entry rules, three risk budgets and five targets. The trainer rotates REINFORCE, PPO, Bayesian search and ensemble voting across three seeds. The <a href="learning.md">training guide</a> explains portfolio limits, regime inputs and validation. Each successful cycle commits its trials and checkpoint together. The local <code>.learning/experiments.sqlite3</code> archive holds <code>runs</code>, <code>inputs</code> and <code>trials</code>. The dashboard can start, pause, resume or stop a prepared run.</p>
+      <p>The full grid compares four entry rules, three risk budgets and five targets. The trainer rotates REINFORCE, PPO, Bayesian search, hierarchical PPO and ensemble voting across three seeds. The <a href="learning.md">training guide</a> explains portfolio limits, regime inputs and validation. Each successful cycle commits its trials and checkpoint together. The local <code>.learning/experiments.sqlite3</code> archive holds <code>runs</code>, <code>inputs</code> and <code>trials</code>. Start prepares a new run if needed. Pause and Resume manage training. Test opens the reserved period once and freezes the run.</p>
       <div class="refs">
-        <a href="#fn-learning.py-332" title="learning.prepare">prepare()</a>
-        <a href="#fn-learning_data.py-144" title="learning_data.compile_days">compile_days()</a>
-        <a href="#fn-learning_experiment.py-80" title="learning_experiment.split">split()</a>
-        <a href="#fn-learning_experiment.py-162" title="learning_experiment.Experiment.grid">Experiment.grid()</a>
+        <a href="#fn-learning.py-375" title="learning.prepare">prepare()</a>
+        <a href="#fn-learning_data.py-149" title="learning_data.compile_days">compile_days()</a>
+        <a href="#fn-learning_experiment.py-87" title="learning_experiment.split">split()</a>
+        <a href="#fn-learning_experiment.py-189" title="learning_experiment.Experiment.grid">Experiment.grid()</a>
         <a href="#fn-learning_ppo.py-193" title="learning_ppo.update">update()</a>
-        <a href="#fn-learning_features.py-84" title="learning_features.annotate">annotate()</a>
-        <a href="#fn-learning_objective.py-7" title="learning_objective.shaped_reward">shaped_reward()</a>
-        <a href="#fn-learning_algorithms.py-220" title="learning_algorithms.step">step()</a>
-        <a href="#fn-learning_replay.py-118" title="learning_replay.Replay.run">Replay.run()</a>
-        <a href="#fn-learning.py-196" title="learning.save_cycle">save_cycle()</a>
+        <a href="#fn-learning_features.py-229" title="learning_features.annotate">annotate()</a>
+        <a href="#fn-learning_objective.py-55" title="learning_objective.shaped_reward">shaped_reward()</a>
+        <a href="#fn-learning_algorithms.py-233" title="learning_algorithms.step">step()</a>
+        <a href="#fn-learning_replay.py-139" title="learning_replay.Replay.run">Replay.run()</a>
+        <a href="#fn-learning.py-218" title="learning.save_cycle">save_cycle()</a>
       </div>
     </div>
   </article>
@@ -412,12 +412,12 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       <p>One final comparison freezes the run. A candidate must beat DR1 and any compatible incumbent on net test Sharpe, earn a positive return and satisfy trade count and drawdown limits. Only a compatible winner can change the default at <code>/backtest</code>.</p>
       <p>The backtester replays individual stocks and then recalculates orders across a shared portfolio. Original DR1 backtests allow fractional shares with $1,000 of risk at the actual simulated fill. A tested model supplies its saved decisions, risk, targets and fees. The paper monitor continues to use its own rules.</p>
       <div class="refs">
-        <a href="#fn-learning.py-309" title="learning.final_test">final_test()</a>
-        <a href="#fn-learning.py-284" title="learning._promotion_decision">_promotion_decision()</a>
-        <a href="#fn-learning.py-138" title="learning.backtest_model">backtest_model()</a>
-        <a href="#fn-backtest_dashboard.py-292" title="backtest_dashboard.backtest_page">backtest_page()</a>
-        <a href="#fn-strategy_review.py-221" title="strategy_review.backtest">backtest()</a>
-        <a href="#fn-strategy_review.py-265" title="strategy_review.PortfolioBacktest.replay">PortfolioBacktest.replay()</a>
+        <a href="#fn-learning.py-347" title="learning.final_test">final_test()</a>
+        <a href="#fn-learning.py-315" title="learning._promotion_decision">_promotion_decision()</a>
+        <a href="#fn-learning.py-155" title="learning.backtest_model">backtest_model()</a>
+        <a href="#fn-backtest_dashboard.py-300" title="backtest_dashboard.backtest_page">backtest_page()</a>
+        <a href="#fn-strategy_review.py-241" title="strategy_review.backtest">backtest()</a>
+        <a href="#fn-strategy_review.py-285" title="strategy_review.PortfolioBacktest.replay">PortfolioBacktest.replay()</a>
       </div>
     </div>
   </article>
@@ -432,7 +432,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
         <a href="#fn-learning_sync.py-62" title="learning_sync._verified_cycles">_verified_cycles()</a>
         <a href="#fn-docs-supabase.sql-331" title="supabase.dr1_private.capture_training">dr1_private.capture_training()</a>
         <a href="#fn-docs-supabase.sql-195" title="supabase.dr1_private.record_training">dr1_private.record_training()</a>
-        <a href="#fn-learning_dashboard.py-424" title="learning_dashboard._sync_summary">_sync_summary()</a>
+        <a href="#fn-learning_dashboard.py-662" title="learning_dashboard._sync_summary">_sync_summary()</a>
       </div>
     </div>
   </article>
@@ -443,7 +443,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       <p>The optional Windows sign-in launcher can recover a compatible, previously running experiment, open the dashboard and start synchronization. It never starts the trading monitor.</p>
       <div class="refs">
         <a href="#fn-learning_restore.py-24" title="learning_restore.backup_inputs">backup_inputs()</a>
-        <a href="#fn-learning_restore.py-82" title="learning_restore.reconcile">reconcile()</a>
+        <a href="#fn-learning_restore.py-83" title="learning_restore.reconcile">reconcile()</a>
         <a href="#fn-learning_audit.py-55" title="learning_audit.audit">audit()</a>
         <a href="#fn-learning_startup.py-126" title="learning_startup.startup">startup()</a>
       </div>
@@ -465,7 +465,7 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
 </section>
 <section id="functions" aria-labelledby="function-heading">
   <h2 id="function-heading">Function index</h2>
-  <p>Find any named application function by file, name or purpose. This snapshot covers 557 Python definitions, 18 JavaScript functions and 2 PostgreSQL functions. It includes methods, properties, nested helpers and scripts embedded in dashboard pages. Tests, documentation scripts and anonymous callbacks are outside the index.</p>
+  <p>Find any named application function by file, name or purpose. This snapshot covers 681 Python definitions, 18 JavaScript functions and 2 PostgreSQL functions. It includes methods, properties, nested helpers and scripts embedded in dashboard pages. Tests, documentation scripts and anonymous callbacks are outside the index.</p>
   <div class="filter">
     <label>Search functions
       <input id="query" type="search" placeholder="Try size_position, Langfuse or trial" autocomplete="off">
@@ -784,9 +784,9 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [369,"Handler.serve_backtest.progress","done, total","py","Write the initial progress panel or a subsequent progress update."],
       [376,"reportScan","count, label","js","Update the browser’s backtest progress bar and status text."],
       [395,"Handler.do_POST","self","py","Validate the origin and route review, summary or training requests."],
-      [424,"Handler.do_GET","self","py","Serve dashboard pages, learning status, quotes and browser resources."],
-      [502,"dashboard_running","port","py","Recognize an existing dashboard via its learning status response."],
-      [514,"main","argv=None","py","Start the local dashboard or detect an existing instance on the port."]
+      [425,"Handler.do_GET","self","py","Serve dashboard pages, learning status, quotes and browser resources."],
+      [503,"dashboard_running","port","py","Recognize an existing dashboard via its learning status response."],
+      [515,"main","argv=None","py","Start the local dashboard or detect an existing instance on the port."]
     ],
     "watchlist_dashboard.py": [
       [25,"_watchlist","keys, minute","py","Cache a read of the original Alpaca DR1 list."],
@@ -880,22 +880,23 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [28,"benchmark_chart","","py","Fetch, cache and plot the intraday S&P 500 benchmark."]
     ],
     "strategy_review.py": [
-      [23,"_date","stamp","py","Convert Unix seconds to a UTC calendar date."],
-      [27,"_saturday","stamp","py","Find the most recent Saturday at midnight UTC."],
-      [32,"_rows","bars","py","Convert market bars into price records dated by UTC session."],
-      [36,"_snapshot","version, rows, available=None, signal=None","py","Summarize the last bar, signal status and date the result became available."],
-      [46,"instructions","rows, events, mode","py","Translate dated signals into queue or skip decisions and annotate eligible bars for replay."],
-      [95,"_ledger","rows, events, mode, *, backtesting=False, include_sessions=False, symbol=None, policy=None, cost_bps=0, context_bars=None","py","Replay one entry rule and link orders, trades and blocked signals to their decisions."],
-      [127,"_weekly_history","daily, now, events, first_release=None","py","Reconstruct weekly signals from up to 52 weeks available at each Saturday release."],
-      [145,"_signal_history","daily, now, selection, *, mode=None, first_release=None","py","Validate completed sessions and build daily and optional weekly events by availability date."],
-      [178,"compare","symbol, daily, now, selection=None","py","Replay four independent strategies and extract the latest decision from the combined rule."],
-      [201,"backtest_window","daily, start: date, end: date, mode, *, selection","py","Prepare signals and sessions for an inclusive date range using earlier history for context."],
-      [221,"backtest","daily, start: date, end: date, mode='combined', *, selection=None, include_sessions=False, symbol=None, policy=None, cost_bps=0","py","Replay one stock under DR1 or a frozen policy and calculate performance."],
-      [237,"PortfolioBacktest.__init__","self, *, policy=None, cost_bps=0","py","Initialize shared portfolio sessions, an optional frozen policy and simulated costs."],
-      [243,"PortfolioBacktest.add","self, symbol, ledger","py","Collect one stock's dated instructions for replay against shared portfolio cash."],
-      [265,"PortfolioBacktest.replay","self","py","Run the combined portfolio through the selected simulator and calculate performance."],
-      [278,"portfolio_backtest","stocks","py","Combine stock ledgers into one account with a shared cash balance."],
-      [286,"_performance","ledger","py","Calculate annualized Sharpe, return on investment and realized risk multiples from the ledger."]
+      [25,"_date","stamp","py","Convert Unix seconds to a UTC calendar date."],
+      [29,"_saturday","stamp","py","Find the most recent Saturday at midnight UTC."],
+      [34,"_rows","bars","py","Read dated market context from CSV or a SQLite table."],
+      [38,"_snapshot","version, rows, available=None, signal=None","py","Combine the latest local checkpoint with background job status."],
+      [48,"instructions","rows, events, mode","py","Translate dated signals into queue or skip decisions and annotate eligible bars for replay."],
+      [97,"_historical_context","policy","py","Verify the frozen snapshot once per policy shared by the stock replays."],
+      [109,"_ledger","rows, events, mode, *, backtesting=False, include_sessions=False, symbol=None, policy=None, cost_bps=0, context_bars=None","py","Replay one entry rule and link orders, trades and blocked signals to their decisions."],
+      [147,"_weekly_history","daily, now, events, first_release=None","py","Reconstruct weekly signals from up to 52 weeks available at each Saturday release."],
+      [165,"_signal_history","daily, now, selection, *, mode=None, first_release=None","py","Validate completed sessions and build daily and optional weekly events by availability date."],
+      [198,"compare","symbol, daily, now, selection=None","py","Replay four independent strategies and extract the latest decision from the combined rule."],
+      [221,"backtest_window","daily, start: date, end: date, mode, *, selection","py","Prepare signals and sessions for an inclusive date range using earlier history for context."],
+      [241,"backtest","daily, start: date, end: date, mode='combined', *, selection=None, include_sessions=False, symbol=None, policy=None, cost_bps=0","py","Replay one stock under DR1 or a frozen policy and calculate performance."],
+      [257,"PortfolioBacktest.__init__","self, *, policy=None, cost_bps=0","py","Initialize shared portfolio sessions, an optional frozen policy and simulated costs."],
+      [263,"PortfolioBacktest.add","self, symbol, ledger","py","Collect one stock's dated instructions for replay against shared portfolio cash."],
+      [285,"PortfolioBacktest.replay","self","py","Run the combined portfolio through the selected simulator and calculate performance."],
+      [300,"portfolio_backtest","stocks","py","Combine stock ledgers into one account with a shared cash balance."],
+      [308,"_performance","ledger","py","Calculate annualized Sharpe, return on investment and realized risk multiples from the ledger."]
     ],
     "backtest_dashboard.py": [
       [36,"_default_start","end","py","Count back ten calendar years from the day after the inclusive end."],
@@ -907,14 +908,14 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [123,"_exit_counts","ledger","py","Count target and stop exits, including gaps."],
       [130,"_open_positions","ledger","py","List the holdings remaining at the end of a portfolio replay."],
       [146,"_details","ledger, model","py","Explain the selected sizing, fill and cost assumptions."],
-      [179,"_terms","model, ledger","py","Describe the active risk budget and target policy."],
-      [198,"_results","title, mode, ledger, stock_table='', *, model=None","py","Display returns, the equity curve and trade details for a completed replay."],
-      [233,"_run_stock","symbol, *, start, end, mode, include_sessions=False, policy=None, cost_bps=0","py","Download warm-up history and replay one stock over the requested dates."],
-      [249,"_scan_stocks","symbols, run","py","Limit concurrent stock histories and yield completed backtests."],
-      [264,"_stock_row","symbol, result, fills, mode, start, end","py","Create a linked stock result with its fill count and outcome."],
-      [277,"_stock_table","rows, fills","py","Present individual stock results for tickers with fills."],
-      [292,"backtest_page","query, *, progress=None","py","Validate settings, select the model and run a historical replay or fictional example."],
-      [336,"backtest_page.message","status, detail","py","Return a backtest status and explanation with the original form."]
+      [183,"_terms","model, ledger","py","Describe the active risk budget and target policy."],
+      [202,"_results","title, mode, ledger, stock_table='', *, model=None","py","Display returns, the equity curve and trade details for a completed replay."],
+      [241,"_run_stock","symbol, *, start, end, mode, include_sessions=False, policy=None, cost_bps=0","py","Download warm-up history and replay one stock over the requested dates."],
+      [257,"_scan_stocks","symbols, run","py","Limit concurrent stock histories and yield completed backtests."],
+      [272,"_stock_row","symbol, result, fills, mode, start, end","py","Create a linked stock result with its fill count and outcome."],
+      [285,"_stock_table","rows, fills","py","Present individual stock results for tickers with fills."],
+      [300,"backtest_page","query, *, progress=None","py","Validate settings, select the model and run a historical replay or fictional example."],
+      [346,"backtest_page.message","status, detail","py","Return a backtest status and explanation with the original form."]
     ]
   },
   "OpenAI explanations and evaluation": {
@@ -1009,25 +1010,28 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
   },
   "Offline learning": {
     "learning.py": [
-      [21,"encode","data","py","Serialize a training record as compact JSON and reject nonfinite numbers."],
-      [25,"version","","py","Fingerprint the training, replay and signal code to detect incompatible runs."],
-      [32,"database","","py","Open the local SQLite archive for experiments."],
-      [36,"worker_lock","","py","Reserve a separate SQLite lock so only one trainer can run."],
-      [51,"edit","db","py","Update the latest run snapshot inside a single transaction."],
-      [59,"latest","db","py","Read the most recently registered experiment."],
-      [66,"register","days, accepted, excluded, source, options","py","Split sessions, evaluate fixed strategies and save the prepared experiment with initial optimizer state."],
-      [115,"_promoted_model","db","py","Retrieve the latest compatible final-test winner and check its saved policy."],
-      [138,"backtest_model","","py","Open the archive read-only and pin a tested policy for one backtest."],
-      [147,"status","","py","Report the latest run, recent trials, active backtest model and interrupted workers."],
-      [174,"load","db, data, *, test=False","py","Check code compatibility and unpack the requested dataset with its optimizer checkpoint."],
-      [183,"consider","data, checkpoint, current, models","py","Retain eligible validation leaders and update the deflated Sharpe estimate."],
-      [196,"save_cycle","db, checkpoint, current, models, elapsed","py","Commit trial results, policies and optimizer state together and enforce the cycle limit."],
-      [222,"train","lock","py","Run and save successive optimization cycles until the worker stops or reaches its limit."],
-      [245,"control","action, *, background=True, limit=None","py","Validate a training command and start, resume, pause or stop the worker."],
-      [284,"_promotion_decision","data, days, incumbent","py","Compare test Sharpe against benchmarks and enforce return, trade count and drawdown requirements."],
-      [309,"final_test","","py","Evaluate the selected policy once on reserved dates, record promotion and freeze the run."],
-      [332,"prepare","args","py","Validate experiment settings, compile market or local history and enforce data coverage."],
-      [382,"main","","py","Dispatch command-line preparation, training, status and test requests and print a compact report."]
+      [24,"encode","data","py","Serialize a training record as compact JSON and reject nonfinite numbers."],
+      [28,"version","","py","Fingerprint the training, replay and signal code to detect incompatible runs."],
+      [36,"database","","py","Open the local SQLite archive for experiments."],
+      [40,"worker_lock","","py","Reserve a separate SQLite lock so only one trainer can run."],
+      [55,"edit","db","py","Update the latest run snapshot inside a single transaction."],
+      [63,"latest","db","py","Read the most recently registered experiment."],
+      [70,"register","days, accepted, excluded, source, options, *, lock=None, progress=None","py","Split sessions, evaluate fixed strategies and save the prepared experiment with initial optimizer state."],
+      [132,"_promoted_model","db","py","Retrieve the latest compatible final-test winner and check its saved policy."],
+      [155,"backtest_model","","py","Open the archive read-only and pin a tested policy for one backtest."],
+      [167,"status","","py","Report the latest run, recent trials, active backtest model and interrupted workers."],
+      [196,"load","db, data, *, test=False","py","Check code compatibility and unpack the requested dataset with its optimizer checkpoint."],
+      [205,"consider","data, checkpoint, current, models","py","Retain eligible validation leaders and update the deflated Sharpe estimate."],
+      [218,"save_cycle","db, checkpoint, current, models, elapsed","py","Commit trial results, policies and optimizer state together and enforce the cycle limit."],
+      [246,"train","lock","py","Run and save successive optimization cycles until the worker stops or reaches its limit."],
+      [269,"_verify_run","data, expected_run","py","Ensure a browser action applies to the displayed experiment."],
+      [274,"control","action, *, background=True, limit=None, expected_run=None","py","Validate a training command and start, resume, pause or stop the worker."],
+      [315,"_promotion_decision","data, days, incumbent","py","Compare test Sharpe against benchmarks and enforce return, trade count and drawdown requirements."],
+      [347,"final_test","*, expected_run=None, expected_cycle=None","py","Evaluate the selected policy once on reserved dates, record promotion and freeze the run."],
+      [375,"prepare","args, *, lock=None, progress=None","py","Validate experiment settings, compile market or local history and enforce data coverage."],
+      [450,"argument_parser","","py","Define preparation, training, status and evaluation options."],
+      [493,"prepare_and_start","expected_run, *, cached_dates=None, progress=None","py","Reserve preparation across processes. Keep old experiments intact on failure."],
+      [510,"main","","py","Dispatch command-line preparation, training, status and test requests and print a compact report."]
     ],
     "learning_algorithms.py": [
       [27,"_matrix","","py","Allocate one zero-filled feature vector per available action."],
@@ -1036,20 +1040,22 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [43,"ensemble","models","py","Freeze a group of policies trained on the same rule and window."],
       [50,"_vote","actions","py","Require a majority to enter and take the lower median size and target."],
       [59,"policy","model","py","Compile a deterministic fixed, learned or ensemble policy."],
-      [76,"policy.greedy","features","py","Select the action with the highest weighted feature score."],
-      [82,"_describe","action","py","Summarise a trade decision in risk units."],
-      [87,"explain","model, features","py","Describe a decision from the same frozen inputs used to choose its bracket."],
-      [118,"_episode","weights, rng, evaluate","py","Replay one sampled policy and accumulate its reward and gradient."],
-      [122,"_episode.sample","features","py","Draw a softmax action and add its contribution to the policy gradient."],
-      [137,"_reinforce","state, rng, evaluate","py","Update policy weights using four simulated episodes, REINFORCE and Adam."],
-      [162,"_kernel","x, y","py","Measure similarity between normalized parameter sets for the Gaussian process."],
-      [167,"_solve","lower, values","py","Solve a lower triangular system by forward substitution."],
-      [175,"_acquisition","observations","py","Fit a Gaussian process to observed rewards and return a candidate scoring function."],
-      [187,"_acquisition.ucb","x","py","Score a candidate using its predicted reward and uncertainty."],
-      [195,"_propose","observations, rng, expanded=False","py","Choose the next untested parameter set from broad and local samples."],
-      [212,"_bayesian","point, expanded=False","py","Convert search coordinates into entry filters, risk size and profit target."],
-      [220,"step","state, evaluate, method=None","py","Update an independent training method and score the resulting deterministic policy."],
-      [232,"step.score","action","py","Evaluate a training policy and reject nonfinite rewards."]
+      [68,"policy.voted","features","py","Combine member votes into a single entry, risk and target."],
+      [77,"policy.bracket","features","py","Apply the fitted stop and close filters before taking a trade."],
+      [86,"policy.greedy","features","py","Select the action with the highest weighted feature score."],
+      [92,"_describe","action","py","Summarise a trade decision in risk units."],
+      [97,"explain","model, features","py","Describe a decision from the same frozen inputs used to choose its bracket."],
+      [131,"_episode","weights, rng, evaluate","py","Replay one sampled policy and accumulate its reward and gradient."],
+      [135,"_episode.sample","features","py","Draw a softmax action and add its contribution to the policy gradient."],
+      [150,"_reinforce","state, rng, evaluate","py","Update policy weights using four simulated episodes, REINFORCE and Adam."],
+      [175,"_kernel","x, y","py","Measure similarity between normalized parameter sets for the Gaussian process."],
+      [180,"_solve","lower, values","py","Solve a lower triangular system by forward substitution."],
+      [188,"_acquisition","observations","py","Fit a Gaussian process to observed rewards and return a candidate scoring function."],
+      [200,"_acquisition.ucb","x","py","Score a candidate using its predicted reward and uncertainty."],
+      [208,"_propose","observations, rng, expanded=False","py","Choose the next untested parameter set from broad and local samples."],
+      [225,"_bayesian","point, expanded=False","py","Convert search coordinates into entry filters, risk size and profit target."],
+      [233,"step","state, evaluate, method=None","py","Update an independent training method and score the resulting deterministic policy."],
+      [245,"step.score","action","py","Evaluate a training policy and reject nonfinite rewards."]
     ],
     "learning_ppo.py": [
       [18,"outcome","result","py","Accept a scalar terminal objective or an objective with daily increments."],
@@ -1058,8 +1064,8 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [55,"_dot","left, right","py","Calculate the dot product of two vectors."],
       [59,"_distribution","weights, features","py","Compute stable softmax probabilities over the bracket choices."],
       [67,"_entropy","probabilities","py","Measure the uncertainty of a policy distribution."],
-      [72,"_Rollout.__init__","self, weights, actions, rng","py","Initialise a training trajectory with a reproducible random stream."],
-      [77,"_Rollout.on_day","self, index","py","Advance the session clock before evaluating a new set of orders."],
+      [72,"_Rollout.__init__","self, weights, actions, rng","py","Create a training trajectory with independent per-symbol decisions."],
+      [77,"_Rollout.on_day","self, index","py","Advance the reward clock by one replay session."],
       [82,"_Rollout.__call__","self, features","py","Sample an action and record its probability, features and session."],
       [89,"_zeros","rows, width","py","Allocate a zero-filled matrix."],
       [93,"_actor_gradient","gradient, features, probabilities, action, advantage, bonus","py","Accumulate advantage * grad(log pi) + bonus * grad(entropy)."],
@@ -1071,85 +1077,170 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [193,"update","state, rng, evaluate, method, actions, width, episode_count","py","Improve the working copy of an actor with training-only exploration."]
     ],
     "learning_features.py": [
-      [19,"_bounded","value","py","Clamp a scaled feature or return to the interval from minus one to one."],
-      [23,"market_vector","row","py","Map fractional returns and price ratios to bounded policy inputs."],
-      [37,"correlation","left, right","py","Pearson correlation over the last 20 overlapping daily returns."],
-      [55,"_setup","bars, dates, i","py","Compute indicators at i only. ATR and RSI use simple 14-session averages."],
-      [84,"annotate","rows, daily, *, start=None, end=None","py","Enrich dense or sparse instructions in place and return the market profile."],
-      [127,"Market.__init__","self","py","Create daily accumulators for breadth and returns."],
-      [130,"Market.add","self, profile","py","Include one symbol's trailing returns in the market proxy."],
-      [138,"Market._context","self, day","py","Classify the market regime using trend and breadth at the close."],
-      [151,"Market.regimes","self","py","Collect the known market state for each session."],
-      [154,"Market.apply","self, days","py","Attach shared context to each setup, independent of its entry rule."]
+      [32,"_bounded","value","py","Clamp a scaled feature or return to the interval from minus one to one."],
+      [36,"market_scale","name, raw_value","py","Map nonnegative screen values and thresholds monotonically into [0, 1)."],
+      [45,"_stop_fraction","row","py","Keep the full planned stop distance as a fraction of price."],
+      [53,"market_vector","row","py","Map fractional returns and price ratios to bounded policy inputs."],
+      [82,"coverage","days","py","Count available fields once per setup symbol/date over only the supplied dates."],
+      [96,"correlation","left, right","py","Pearson correlation over the last 20 overlapping daily returns."],
+      [114,"_ema","values, period","py","Seed with a simple mean, then apply the conventional EMA update."],
+      [124,"_adx","bars","py","Wilder ADX(14), with the first 14 DX values averaged for initialization."],
+      [145,"_technical","fields, bars","py","Use a fixed trailing history so backtests and training have identical seeds."],
+      [194,"_setup","bars, dates, i","py","Compute indicators at i only. ATR and RSI use simple 14-session averages."],
+      [229,"annotate","rows, daily, *, start=None, end=None","py","Enrich dense or sparse instructions in place and return the market profile."],
+      [277,"Market.__init__","self, context=None","py","Create daily accumulators for breadth and returns."],
+      [283,"Market.add","self, profile, symbol=None","py","Include one symbol's trailing returns in the market proxy."],
+      [302,"Market.benchmark_returns","self","py","Match SPY to the session calendar, falling back to the equal-weight universe."],
+      [315,"Market._context","self, day","py","Classify the market regime using trend and breadth at the close."],
+      [328,"Market.regimes","self","py","Collect the known market state for each session."],
+      [331,"Market.apply","self, days","py","Attach shared context to each setup, independent of its entry rule."]
     ],
     "learning_objective.py": [
-      [7,"shaped_reward","result, run, settings, daily","py","Apply drawdown, recovery, risk, turnover and consistency penalties to training Sharpe."],
-      [39,"eligibility","trained, validated, pooled, settings","py","Report all failing gates, even when one already disqualifies a run."],
-      [76,"regime_performance","runs, returns","py","Attribute each realised daily return to the regime at the prior close."]
+      [9,"research_metrics","runs, daily","py","Use only paired dates for benchmark excess return. Reset recovery clocks by fold."],
+      [32,"_research_adjustment","result, run, daily, increments","py","Bound each auxiliary objective so a single extreme ratio cannot dominate."],
+      [55,"shaped_reward","result, run, settings, daily","py","Apply drawdown, recovery, risk, turnover and consistency penalties to training Sharpe."],
+      [98,"eligibility","trained, validated, pooled, settings","py","Report all failing gates, even when one already disqualifies a run."],
+      [135,"regime_performance","runs, returns","py","Attribute each realised daily return to the regime at the prior close."]
     ],
     "learning_data.py": [
-      [26,"sample","symbols, count=None","py","Select a reproducible subset by sorting symbols on their hashes."],
-      [31,"public_history","start, end, symbols=None, count=None, root=ROOT, offline=False","py","Cache public listings and daily prices by date range and yield each symbol's history."],
-      [78,"_local_rows","path","py","Read point-in-time volume and optional sector along with the daily prices."],
-      [102,"local_history","path, start, end","py","Convert local CSV or SQLite prices into dated bars with warm-up history."],
-      [122,"_scan","job","py","Compile one stock's DR1 instructions into sparse sessions for the requested rules."],
-      [135,"revision","","py","Fingerprint signal and replay code to detect outdated cached instructions."],
-      [144,"compile_days","history, start, end, mode, root=ROOT, workers=4","py","Cache instructions across stocks and assemble the session calendar, accepted symbols and exclusions."]
+      [27,"sample","symbols, count=None","py","Select a reproducible subset by sorting symbols on their hashes."],
+      [32,"public_history","start, end, symbols=None, count=None, root=ROOT, offline=False, *, progress=None","py","Cache public listings and daily prices by date range and yield each symbol's history."],
+      [55,"public_history.fetch","symbol","py","Download and compress one history for the local price cache."],
+      [83,"_local_rows","path","py","Read point-in-time volume and optional sector along with the daily prices."],
+      [107,"local_history","path, start, end","py","Convert local CSV or SQLite prices into dated bars with warm-up history."],
+      [127,"_scan","job","py","Compile one stock's DR1 instructions into sparse sessions for the requested rules."],
+      [140,"revision","","py","Fingerprint signal and replay code to detect outdated cached instructions."],
+      [149,"compile_days","history, start, end, mode, root=ROOT, workers=4, *, context=None, progress=None","py","Cache instructions across stocks and assemble the session calendar, accepted symbols and exclusions."]
     ],
     "learning_experiment.py": [
-      [15,"returns","curve","py","Convert successive equity values into daily returns from starting cash."],
-      [22,"metrics","runs, method, cycle=0, train_sharpe=None","py","Chain independent replay windows and calculate annualized Sharpe, return, drawdown and trade counts."],
-      [43,"reward","result, settings","py","Penalize excess drawdown and assign the minimum score for insufficient trades or undefined Sharpe."],
-      [50,"deflated_sharpe","summary, best, trial","py","Estimate how repeated strategy comparisons affect confidence in the selected Sharpe ratio."],
-      [80,"split","days, folds=2","py","Reserve the last 20% and define expanding windows for development."],
-      [95,"window","days, mode","py","Build a replay for one entry rule over selected dates."],
-      [100,"action_for","model","py","Convert fixed or learned model settings into a replay decision function."],
-      [106,"action_label","action","py","Format a validation action for the dashboard."],
-      [111,"arrangement","rule, model, counts","py","Describe a candidate's entry rule, risk, target or observed action counts."],
-      [127,"Experiment.__init__","self, development, settings","py","Build paired training and validation windows and identify rules with enough setups."],
-      [152,"Experiment.optimizers","self","py","Create independent random streams and checkpoints by rule, seed, fold and method."],
-      [162,"Experiment.grid","self","py","Evaluate the fixed size and target combinations for each entry rule."],
-      [173,"Experiment.cycle","self, optimizers, cycle","py","Rotate entry rules, methods and independent training seeds."],
-      [186,"Experiment.evaluate","self, rule, cycle=0, optimizers=None, fixed=None, method=None, seed=None","py","Score frozen policies and report validation behaviour, training risk and failed checks."]
+      [19,"returns","curve","py","Convert successive equity values into daily returns from starting cash."],
+      [26,"metrics","runs, method, cycle=0, train_sharpe=None","py","Chain independent replay windows and calculate annualized Sharpe, return, drawdown and trade counts."],
+      [50,"reward","result, settings","py","Penalize excess drawdown and assign the minimum score for insufficient trades or undefined Sharpe."],
+      [57,"deflated_sharpe","summary, best, trial","py","Estimate how repeated strategy comparisons affect confidence in the selected Sharpe ratio."],
+      [87,"split","days, folds=2","py","Reserve the last 20% and define expanding windows for development."],
+      [102,"window","days, mode","py","Build a replay for one entry rule over selected dates."],
+      [108,"action_for","model","py","Convert fixed or learned model settings into a replay decision function."],
+      [115,"action_label","action","py","Format a validation action for the dashboard."],
+      [120,"arrangement","rule, model, counts","py","Describe a candidate's entry rule, risk, target or observed action counts."],
+      [136,"Experiment.__init__","self, development, settings","py","Build paired training and validation windows and identify rules with enough setups."],
+      [167,"Experiment.optimizers","self","py","Create independent random streams and checkpoints by rule, seed, fold and method."],
+      [172,"Experiment.optimizers.initialize","stream, method","py","Choose the correct initial state for a training stream."],
+      [182,"Experiment.cycle_limit","self","py","Calculate validation cycles for the requested updates, rules, seeds and methods."],
+      [189,"Experiment.grid","self","py","Evaluate the fixed size and target combinations for each entry rule."],
+      [200,"Experiment.cycle","self, optimizers, cycle","py","Rotate entry rules, methods and independent training seeds."],
+      [221,"Experiment.evaluate","self, rule, cycle=0, optimizers=None, fixed=None, method=None, seed=None, steps=1","py","Score frozen policies and report validation behaviour, training risk and failed checks."],
+      [225,"Experiment.evaluate.evaluate_train","action","py","Evaluate the current policy on its own training window."],
+      [261,"Experiment.evaluate.counted","stamp, symbol, features, action, blocked, regime","py","Record validation choices and illustrative decision explanations."]
     ],
     "learning_replay.py": [
-      [23,"execution_settings","settings","py","Pin the same execution assumptions for training, selection and later replays."],
-      [30,"_exposure","positions, pending, histories, sector, recent, losses, limit, budget","py","Measure available portfolio risk, sector overlap and correlation with current holdings."],
-      [41,"sparse_sessions","rows","py","Keep setup bars and subsequent candles that could affect a potential order."],
-      [64,"_setup","order, bar","py","Extract timeframe, entry type, candle pattern, stop distance and closing location."],
-      [73,"_decision","choice, order","py","Validate policy output and translate it into a skipped setup or risk-adjusted bracket."],
-      [89,"Replay.__init__","self, days, regimes=None","py","Compile each session's candles, candidate orders and setup features for repeated simulation."],
-      [108,"Replay.period","self, start, end","py","Share compiled sessions across expanding windows, never account state."],
-      [118,"Replay.run","self, policy=None, cost_bps=5.0, *, ledger=False, execution=None, observe=None","py","Replay cash-funded brackets with the selected portfolio limits, execution costs and gap rules."],
-      [137,"Replay.run.cost","value","py","Round the simulated fee for one transaction side to cents."]
+      [25,"execution_settings","settings","py","Pin the same execution assumptions for training, selection and later replays."],
+      [37,"_exposure","positions, pending, histories, sector, recent, losses, limit, budget","py","Measure available portfolio risk, sector overlap and correlation with current holdings."],
+      [48,"sparse_sessions","rows","py","Keep setup bars and subsequent candles that could affect a potential order."],
+      [71,"_setup","order, bar","py","Extract timeframe, entry type, candle pattern, stop distance and closing location."],
+      [80,"_decision","choice, order","py","Validate policy output and translate it into a skipped setup or risk-adjusted bracket."],
+      [96,"Replay.__init__","self, days, regimes=None, benchmark=None","py","Compile each session's candles, candidate orders and setup features for repeated simulation."],
+      [120,"Replay.period","self, start, end","py","Share compiled sessions across expanding windows, never account state."],
+      [133,"Replay.fit_reference","self, config, cost_bps","py","Called only for a training window. Scoring windows get a frozen table."],
+      [139,"Replay.run","self, policy=None, cost_bps=5.0, *, ledger=False, execution=None, observe=None","py","Replay cash-funded brackets with the selected portfolio limits, execution costs and gap rules."],
+      [165,"Replay.run.cost","value","py","Round the simulated fee for one transaction side to cents."]
     ],
     "learning_dashboard.py": [
-      [25,"request_control","token, action","py","Check the dashboard token and requested action before calling the local trainer."],
-      [39,"_text","value","py","Escape text for HTML and show a dash for missing values."],
-      [43,"_percent","value","py","Format a fraction as a percentage with two decimal places."],
-      [47,"_plot","title, series, first, last, *, dollars=False, history=(), by_method=False","py","Draw an SVG chart with gaps where measurements are unavailable."],
-      [104,"_eligibility","result, minimum","py","Label a candidate's eligibility and highlight insufficient closed trades."],
-      [118,"_table","title, columns, cells, note=''","py","Render a labeled, scrollable table of training results."],
-      [127,"_comparisons","results, minimum, enhanced=False","py","Rank fixed rules by validation Sharpe and show risk, targets and eligibility."],
-      [152,"_results","title, rows, *, final=False, minimum=None","py","Tabulate candidate or final-test performance with relevant metrics for each stage."],
-      [174,"_selection","best, target, minimum, *, frozen=False","py","Show the retained strategy and progress toward the validation Sharpe milestone."],
-      [199,"_bar","value, maximum=1","py","A compact proportion next to its readable value, including over-limit cases."],
-      [209,"_method_summary","history, stats","py","Show whole-run counts alongside recent scores without extrapolating from the sample."],
-      [237,"_training_health","history","py","Compare recent outcomes, entropy, learning rates and stalled training by seed."],
-      [276,"_walk_forward","current, best, maximum","py","Show per-window risk, returns, trade counts and rejection reasons."],
-      [308,"_decisions","result, label","py","Display action counts, regime outcomes and decision examples."],
-      [341,"_report","run","py","Assemble validation charts, model comparisons, recent cycles and final test results."],
-      [424,"_sync_summary","run","py","Read the local Supabase receipt and display verified scores, pending cycles and checkpoint status."],
-      [449,"learning_status","run=None","py","Render the current run, available actions, progress and synchronization status."],
-      [492,"_commands","run","py","Offer preparation, cached-data and training commands appropriate to the saved run."],
-      [518,"_commands.command","label, args","py","Render one labeled command with a copy button."],
-      [554,"learning_page","","py","Assemble the training controls, terminal guide, status panel and browser script."]
+      [25,"_state","run","py","Report preparation, pending checkpoints, testing and archived runs."],
+      [33,"_actions","run","py","Enable only the actions allowed by this run and its selected candidate."],
+      [46,"_cached_dates","run","py","Identify reusable full-market prices for an untested run."],
+      [56,"_snapshot","","py","Combine the latest local checkpoint with background job status."],
+      [67,"_report_progress","message","py","Publish the most recent preparation step to the dashboard."],
+      [73,"_background","run_id, job, kwargs","py","Perform preparation or testing outside the browser request and report failures."],
+      [89,"request_control","token, action, run_id=None, cycle=None","py","Check the dashboard token and requested action before calling the local trainer."],
+      [131,"_text","value","py","Escape text for HTML and show a dash for missing values."],
+      [135,"_percent","value","py","Format a fraction as a percentage with two decimal places."],
+      [139,"_plot","title, series, first, last, *, dollars=False, history=(), by_method=False","py","Draw an SVG chart with gaps where measurements are unavailable."],
+      [196,"_eligibility","result, minimum","py","Label a candidate's eligibility and highlight insufficient closed trades."],
+      [210,"_table","title, columns, cells, note=''","py","Render a labeled, scrollable table of training results."],
+      [219,"_comparisons","results, minimum, enhanced=False","py","Rank fixed rules by validation Sharpe and show risk, targets and eligibility."],
+      [244,"_results","title, rows, *, final=False, minimum=None","py","Tabulate candidate or final-test performance with relevant metrics for each stage."],
+      [266,"_selection","best, target, minimum, *, frozen=False","py","Show the retained strategy and progress toward the validation Sharpe milestone."],
+      [291,"_bar","value, maximum=1","py","A compact proportion next to its readable value, including over-limit cases."],
+      [301,"_method_summary","history, stats","py","Show whole-run counts alongside recent scores without extrapolating from the sample."],
+      [329,"_training_health","history","py","Compare recent outcomes, entropy, learning rates and stalled training by seed."],
+      [385,"_walk_forward","current, best, maximum","py","Show per-window risk, returns, trade counts and rejection reasons."],
+      [417,"_decisions","result, label","py","Display action counts, regime outcomes and decision examples."],
+      [452,"_breakdown","report, label","py","Show grouped results for setups, sectors, regimes and exits."],
+      [478,"_analysis","report, label, *, expanded=False","py","Summarize independent ledger replays. Only entry decisions get sensitivity probes."],
+      [532,"_research","run, baseline, current, best","py","Present validation metrics alongside the first-window training review."],
+      [554,"_research_settings","run","py","Show screening settings, update budget and input coverage."],
+      [576,"_report","run","py","Assemble validation charts, model comparisons, recent cycles and final test results."],
+      [662,"_sync_summary","run","py","Read the local Supabase receipt and display verified scores, pending cycles and checkpoint status."],
+      [687,"learning_status","run=None","py","Render the current run, available actions, progress and synchronization status."],
+      [752,"learning_page","","py","Assemble the three training buttons, progress report and browser script."]
+    ],
+    "learning_context.py": [
+      [29,"_rows","path","py","Read dated market context from CSV or a SQLite table."],
+      [47,"_number","value, field","py","Check that a context observation is finite and within its allowed range."],
+      [54,"_parse","path, end","py","Validate benchmark closes, schedules and company observations."],
+      [100,"_cached_indices","root, start, end","py","Find benchmark history in a matching local price cache."],
+      [118,"MarketContext.__init__","self, observations","py","Index dated quotes, schedules and stock attributes by symbol."],
+      [137,"MarketContext._index","self, symbol, rows","py","Calculate benchmark trends and returns from historical closes."],
+      [155,"MarketContext._as_of","self, symbol, key, stamp","py","Find the last observation known by the given close."],
+      [164,"MarketContext.sector","self, symbol, day","py","Look up the dated sector classification for a stock."],
+      [167,"MarketContext.benchmark_return","self, day, previous=None","py","A multi-session gap in SPY cannot stand in for a daily return."],
+      [172,"MarketContext.apply","self, symbol, day, row","py","Attach facts available by this close, including schedule revisions."],
+      [193,"_download_index","symbol, start, end","py","Fetch a known research benchmark separately from the tradable equity universe."],
+      [214,"_indices","root, start, end, observations, download","py","Reuse cached benchmark closes or collect missing ones for online market runs."],
+      [236,"prepare_context","path, start, end, root, *, use_cache=True, download=False","py","Freeze supplied observations and any available benchmark closes."],
+      [253,"load_context","key, root","py","Validate the identifier before reading any path referenced by a frozen model."]
+    ],
+    "learning_diagnostics.py": [
+      [19,"_summary","trades","py","Aggregate dollars over independent windows and risk units over trades."],
+      [29,"_characteristics","trades","py","Measure trade duration, stop distance, costs and risk within a cohort."],
+      [30,"_characteristics.average","values","py","Round the mean value of a trade characteristic."],
+      [40,"_reference","order, symbol, sessions, index, rate, gap_at_open","py","Standalone $250/2R bracket starting at the next bar, never across folds."],
+      [46,"_reference.fee","value","py","Apply the same rounded costs to a hypothetical order."],
+      [83,"_omission","reason","py","Classify why an opportunity went untraded."],
+      [99,"_sensitivity","policy, observations, changes","py","Vary one coordinate at a time, borrowing a value from the same fold."],
+      [118,"diagnose","windows, policies, cost_bps, execution","py","Describe reference training performance or frozen walk-forward decisions."],
+      [136,"diagnose.observe","day, symbol, features, action, reason, regime","py","Collect sampled input vectors and fingerprint observed decisions."]
+    ],
+    "learning_selection.py": [
+      [8,"screening","row, config","py","Exclude a setup only on evidence available by this close."],
+      [25,"group","order","py","Group a reference setup by timeframe, pattern and entry rule."],
+      [30,"evidence","table, order","py","Shrink the average net R towards zero with twenty neutral observations."],
+      [36,"profile","replay, rate, config","py","Track independent 2R reference outcomes, outside shared account constraints."],
+      [47,"profile.fee","amount","py","Calculate transaction costs for reference trades."],
+      [87,"priority","order, close_location, estimate, rank, costs","py","Prefer stronger candidates after approximate round-trip costs in risk units."],
+      [93,"manage_exit","position, bar, policy, features","py","Record a decision after the close. Never change today's fill or the original R."]
+    ],
+    "learning_hierarchy.py": [
+      [30,"_names","exit_head","py","List the pooled and regime-specific inputs for one policy head."],
+      [41,"_regime","features","py","Read the active market regime from the observed inputs."],
+      [48,"_inputs","features, regimes, exiting=False","py","Add regime-specific slopes to pooled actor and critic functions."],
+      [70,"_head","name","py","Initialize one actor, critic and their optimizer state."],
+      [78,"initialize","seed","py","Create one independent stream for an entry rule, seed and training fold."],
+      [83,"_size_choices","take","py","Limit permitted risk according to the propensity to enter."],
+      [91,"_Policy.__init__","self, weights, regimes","py","Bind a frozen set of decision parameters and trained regimes."],
+      [95,"_Policy.confidence","self, features","py","Return the learned probability of taking a setup in the stochastic policy."],
+      [102,"_Policy._choose","self, head, vector, probabilities, symbol","py","Choose the most probable action deterministically."],
+      [105,"_Policy.enter","self, symbol, features","py","Screen for entry and select size and target subject to the risk cap."],
+      [118,"_Policy.__call__","self, features","py","Apply a frozen entry policy to one set of observations."],
+      [121,"_Policy.exit","self, symbol, features","py","Decide whether to hold, exit or raise the protective stop."],
+      [127,"policy","model","py","Compile a frozen model suitable for concurrent independent backtests."],
+      [132,"explain","model, features","py","Show actual contributions to the take-versus-skip logit and sizing cap."],
+      [154,"_Rollout.__init__","self, weights, regimes, rng","py","Create a training trajectory with independent per-symbol decisions."],
+      [164,"_Rollout.on_day","self, index","py","Advance the reward clock by one replay session."],
+      [169,"_Rollout._choose","self, head, vector, probabilities, symbol","py","Sample a permitted action and remember its probability for PPO."],
+      [186,"_Rollout.enter","self, symbol, features","py","Record training coverage for the active regime and sample an entry."],
+      [192,"_Rollout.resolve","self, symbol, net_r","py","Credit net R to the original choice and subsequent changes to exit decisions."],
+      [213,"_future","score, daily, gamma","py","Discount by session and reconcile terminal adjustments with the episode score."],
+      [226,"_targets","head, episodes, gamma, critic","py","Pair sampled choices with portfolio returns and symbol-specific trade credit."],
+      [249,"_update_head","state, rows, rng, rate, bonus","py","Optimize the conditional actor and its own value baseline using clipped PPO."],
+      [275,"_arm","arms","py","Explore each preset once, then favour gains with a UCB exploration allowance."],
+      [285,"step","state, evaluate","py","Make one atomic update. Evaluate the frozen training policy last."]
     ],
     "learning.js": [
-      [24,"updateCommand","","js","Build a PowerShell command using the chosen interpreter and price cache."],
-      [49,"controls","","js","Update the training state label and show actions available for that state."],
-      [62,"updatePanel","next","js","Replace the polled results and restore filters, focus and scroll offsets."],
-      [84,"refresh","","js","Poll for progress, preserve table position and disable controls when updates fail."]
+      [9,"controls","","js","Update the training state label and show actions available for that state."],
+      [21,"showBreakdown","select","js","Display the selected trade breakdown after a change or refresh."],
+      [27,"updatePanel","next","js","Replace the polled results and restore filters, focus and scroll offsets."],
+      [54,"refresh","","js","Poll for progress, preserve table position and disable controls when updates fail."]
     ]
   },
   "Supabase, recovery and audit": {
@@ -1178,8 +1269,8 @@ footer { margin-top:18px; padding:18px 0 45px; border-top:1px solid var(--rule) 
       [42,"read_inputs","request, source, run, version, expected=None","py","Decode the cloud backup and verify checksums, code version and dataset structure."],
       [59,"trials","request, scope, start, end","py","Fetch contiguous cloud trials through the selected recovery checkpoint."],
       [75,"compatible","local, remote","py","Compare local and cloud experiment settings for a shared run ID."],
-      [82,"reconcile","request, db, source","py","Check histories for conflicts and restore verified inputs, trials and checkpoints in one transaction."],
-      [164,"_same_trial","db, request, run, scope, cycle","py","Compare one local trial's results and policies with the cloud record."]
+      [83,"reconcile","request, db, source","py","Check histories for conflicts and restore verified inputs, trials and checkpoints in one transaction."],
+      [165,"_same_trial","db, request, run, scope, cycle","py","Compare one local trial's results and policies with the cloud record."]
     ],
     "learning_startup.py": [
       [30,"protect","data, decrypt=False","py","Encrypt or decrypt the synchronization profile using Windows account protection."],

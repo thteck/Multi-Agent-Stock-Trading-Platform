@@ -52,8 +52,8 @@ class TrainingTests(unittest.TestCase):
 
     def prepare(self, *options):
         args = ["learning.py", "prepare", "--start", "2025-03-03", "--end", "2025-12-31",
-                "--min-trades", "4", "--limit", "1", *options]
-        with patch("sys.argv", args), patch("builtins.print"):
+                "--min-trades", "4", "--limit", "1", "--min-dollar-volume", "0", "--max-spread-bps", "0", *options]
+        with patch("sys.argv", args), patch("builtins.print"), patch("learning_context._download_index", return_value={}):
             app.main()
         return app.status()
 

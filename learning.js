@@ -6,57 +6,22 @@
   let panel = document.getElementById('learning-status');
   let timer, pending, lastFragment;
 
-  const windows = document.getElementById('learning-venv');
-  const pyenv = document.getElementById('learning-pyenv');
-  const offline = document.getElementById('learning-offline');
-  if (pyenv) {
-    pyenv.parentElement.hidden = false;
-    pyenv.addEventListener('change', () => { if (pyenv.checked) windows.checked = false; });
-    windows.addEventListener('change', () => { if (windows.checked) pyenv.checked = false; });
-  }
-  if (offline) offline.parentElement.hidden = false;
-  windows.parentElement.hidden = false;
-  for (const row of document.querySelectorAll('.learning-command')) {
-    const code = row.querySelector('code');
-    const copy = row.querySelector('button');
-    const args = code.textContent.slice('python'.length);
-    let reset;
-    function updateCommand() {
-      const useCache = offline?.checked && args.startsWith(' learning.py prepare ');
-      const command = useCache ? ' learning.py ' + offline.value : args;
-      const python = windows.checked ? windows.value : pyenv?.checked ? pyenv.value : 'python';
-      code.textContent = python + command;
-      copy.textContent = 'Copy';
-    }
-    windows.addEventListener('change', updateCommand);
-    pyenv?.addEventListener('change', updateCommand);
-    offline?.addEventListener('change', updateCommand);
-    updateCommand();
-    copy.hidden = false;
-    copy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(code.textContent);
-        copy.textContent = 'Copied';
-      } catch {
-        window.getSelection().selectAllChildren(code);
-        copy.textContent = 'Ctrl+C';
-      }
-      clearTimeout(reset);
-      reset = setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
-    });
-  }
-
   function controls() {
     const name = panel.dataset.state;
     const label = name === 'empty' ? 'No data' : name[0].toUpperCase() + name.slice(1);
-    document.getElementById('learning-workflow').hidden = name === 'archived';
     if (state.textContent !== label) state.textContent = label;
     state.dataset.state = name;
     const actions = panel.dataset.actions.split(' ');
-    for (const button of buttons) {
-      button.hidden = !actions.includes(button.value);
-      button.disabled = false;
-    }
+    const toggle = buttons[1];
+    toggle.value = actions.includes('resume') ? 'resume' : 'pause';
+    toggle.textContent = toggle.value === 'resume' ? 'Resume' : 'Pause';
+    for (const button of buttons) button.disabled = !actions.includes(button.value);
+  }
+
+  function showBreakdown(select) {
+    const rows = select.closest('section').querySelectorAll('[data-group]');
+    for (const row of rows) row.hidden = row.dataset.group !== select.value;
+    select.parentElement.hidden = false;
   }
 
   function updatePanel(next) {
@@ -66,17 +31,22 @@
     const key = node => node.dataset.preserve || node.getAttribute('aria-label');
     const focusTarget = node => node.tagName === 'DETAILS' ? node.querySelector('summary') : node;
     for (const node of panel.querySelectorAll(elements)) {
-      previous.set(key(node), {checked: node.checked, open: node.open,
+      previous.set(key(node), {checked: node.checked, open: node.open, value: node.value,
         left: node.scrollLeft, top: node.scrollTop, focused: document.activeElement === focusTarget(node)});
     }
     panel.replaceWith(next);
     panel = next;
     for (const node of panel.querySelectorAll(elements)) {
       const old = previous.get(key(node));
+      if (node.matches('[data-breakdown]')) {
+        if (old) node.value = old.value;
+        if (!node.value) node.selectedIndex = 0;
+        showBreakdown(node);
+      }
       if (!old) continue;
       if (node.tagName === 'INPUT') node.checked = old.checked;
       else if (node.tagName === 'DETAILS') node.open = old.open;
-      else node.scrollTo(old.left, old.top);
+      else if (node.classList.contains('account-scroll')) node.scrollTo(old.left, old.top);
       if (old.focused) focusTarget(node).focus({preventScroll: true});
     }
   }
@@ -116,6 +86,12 @@
   toolbar.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button || button.disabled || button.hidden) return;
+    if (button.value === 'test' && !window.confirm(
+      'Test run ' + panel.dataset.run + ' at cycle ' + panel.dataset.cycle +
+      '? This opens the reserved period once and permanently freezes training for this run. ' +
+      'A qualifying model becomes the Backtesting default.')) return;
+    if (button.value === 'start' && panel.dataset.state === 'completed' &&
+        !window.confirm('Start a new experiment? This run will remain in the archive.')) return;
     clearTimeout(timer);
     if (pending) pending.abort();
     pending = null;
@@ -125,18 +101,23 @@
     try {
       const response = await fetch('/learning', {
         method: 'POST', signal: AbortSignal.timeout(15000),
-        headers: {'X-Learning-Token': toolbar.dataset.token, 'X-Learning-Action': button.value}
+        headers: {'X-Learning-Token': toolbar.dataset.token, 'X-Learning-Action': button.value,
+                  'X-Learning-Run': panel.dataset.run, 'X-Learning-Cycle': panel.dataset.cycle}
       });
       if (response.status === 403) {
         warning.textContent = 'The control session expired. Reload this page to reconnect.';
       } else {
         const result = await response.json();
-        if (!result.ok) warning.textContent = result.error || 'Training command failed.';
+        if (!result.ok) warning.textContent = result.error || 'Training action failed.';
       }
     } catch {
-      warning.textContent = 'Unable to confirm the command. Check the run status before trying again.';
+      warning.textContent = 'Unable to confirm the action. Check the run status before trying again.';
     }
     await refresh();
+  });
+  for (const select of panel.querySelectorAll('[data-breakdown]')) showBreakdown(select);
+  document.addEventListener('change', event => {
+    if (event.target.matches('[data-breakdown]')) showBreakdown(event.target);
   });
   controls();
   timer = setTimeout(refresh, 5000);

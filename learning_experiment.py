@@ -4,12 +4,16 @@ from math import e, sqrt
 from statistics import NormalDist, fmean
 
 import learning_algorithms as algorithms
-from learning_objective import eligibility, regime_performance, shaped_reward
+import learning_hierarchy
+from learning_diagnostics import diagnose
+from learning_objective import eligibility, regime_performance, shaped_reward, research_metrics
 from learning_replay import Replay, STARTING_CASH, execution_settings
+from learning_selection import screening
 from strategy_review import BACKTEST_RISK, ENTRY_RULES
 
 CASH = float(STARTING_CASH)
 METHODS = ("RL", "PPO", "Bayesian", "Ensemble")
+RESEARCH_METHODS = (*METHODS[:-1], "Hierarchical", "Ensemble")
 
 
 def returns(curve):
@@ -35,9 +39,12 @@ def metrics(runs, method, cycle=0, train_sharpe=None):
     mean = fmean(daily)
     ss = sum((x - mean) ** 2 for x in daily)
     sharpe = mean * sqrt(252 * (len(daily) - 1) / ss) if ss and len(daily) > 1 else None
-    return dict(method=method, cycle=cycle, train_sharpe=train_sharpe,
+    scores = dict(method=method, cycle=cycle, train_sharpe=train_sharpe,
                 sharpe=sharpe, roi=curve[-1] / CASH - 1, drawdown=drawdown,
                 fills=sum(r["fills"] for r in runs), closed=sum(r["closed"] for r in runs), curve=curve)
+    if "net_r" in runs[0]:
+        scores.update(research_metrics(runs, daily))
+    return scores
 
 
 def reward(result, settings):
@@ -94,12 +101,14 @@ def split(days, folds=2):
 
 def window(days, mode):
     return Replay({date: rules.get(mode, []) for date, rules in days.items()},
-                  {date: rules.get("_regime", "unknown") for date, rules in days.items()})
+                  {date: rules.get("_regime", "unknown") for date, rules in days.items()},
+                  {date: rules.get("_benchmark_return") for date, rules in days.items()})
 
 
 def action_for(model):
     action = algorithms.policy(model)
     action.execution = model.get("execution", {})
+    action.reference = model.get("reference", {})
     return action
 
 
@@ -111,7 +120,7 @@ def action_label(action):
 def arrangement(rule, model, counts):
     label = ENTRY_RULES[rule]
     budget = float(BACKTEST_RISK)
-    if model["method"] in ("RL", "PPO", "Ensemble"):
+    if model["method"] in ("RL", "PPO", "Hierarchical", "Ensemble"):
         choices = [f"{n} × ${budget * risk:,.0f} risk at {target:g}R" if risk else f"{n} skipped"
                    for (risk, target), n in counts.most_common()]
         return f"{label} · validation decisions · " + (", ".join(choices) or "no signals")
@@ -127,6 +136,8 @@ class Experiment:
     def __init__(self, development, settings):
         self.settings = settings
         self.enhanced = settings.get("enhanced", False)
+        self.research = settings.get("research", False)
+        self.methods = RESEARCH_METHODS if self.research else METHODS
         self.execution = execution_settings(settings)
         self.cost = settings["cost_bps"]
         dates = sorted(development)
@@ -142,10 +153,14 @@ class Experiment:
             replay = window(development, rule)
             self.folds[rule] = [(replay.period(0, i), replay.period(i, j))
                                 for i, j in zip(cuts, cuts[1:])]
+            if self.research:
+                for train, _ in self.folds[rule]:
+                    train.fit_reference(self.execution, self.cost)
         # The first training window must have enough setups even if every order fills.
         # Never use validation or test outcomes to schedule optimizer updates.
         self.trainable = [rule for rule in self.rules if sum(
-            bool(row.get("confirmed_entry")) for d in dates[:a]
+            bool(row.get("confirmed_entry")) and (not self.research or not screening(row, self.execution))
+            for d in dates[:a]
             for _, row in development[d].get(rule, [])
         ) >= settings["min_trades"]]
 
@@ -154,10 +169,22 @@ class Experiment:
             return {rule: [algorithms.initialize(self.settings["seed"] + i)
                            for i in range(len(self.folds[rule]))] for rule in self.trainable}
         # Named streams keep each rule, fold, method and seed independent.
+        def initialize(stream, method):
+            if method == "Hierarchical":
+                return learning_hierarchy.initialize(stream)
+            return algorithms.initialize(stream, enhanced=True)
+
         return {rule: {str(seed): [
-                    {method: algorithms.initialize(f"{seed}/{rule}/{i}/{method}", enhanced=True)
-                     for method in METHODS[:-1]} for i in range(len(self.folds[rule]))]
+                    {method: initialize(f"{seed}/{rule}/{i}/{method}", method)
+                     for method in self.methods[:-1]} for i in range(len(self.folds[rule]))]
                     for seed in self.settings["seeds"]} for rule in self.trainable}
+
+    def cycle_limit(self):
+        if not self.research:
+            return 240
+        interval = self.settings["validate_every"]
+        blocks = (self.settings["updates"] + interval - 1) // interval
+        return blocks * len(self.methods) * len(self.trainable) * len(self.settings["seeds"])
 
     def grid(self):
         for rule in self.rules:
@@ -172,18 +199,26 @@ class Experiment:
 
     def cycle(self, optimizers, cycle):
         if self.enhanced:
-            group, index = divmod(cycle - 1, len(METHODS))
+            group, index = divmod(cycle - 1, len(self.methods))
             rotation, slot = divmod(group, len(self.trainable))
             rule = self.trainable[slot]
             seeds = self.settings["seeds"]
             seed = seeds[rotation % len(seeds)]
-            return self.evaluate(rule, cycle, optimizers[rule][str(seed)], method=METHODS[index], seed=seed)
+            states = optimizers[rule][str(seed)]
+            method = self.methods[index]
+            steps = 1
+            if self.research and method != "Ensemble":
+                # A partial last batch never overshoots the requested update count.
+                budget = self.settings["updates"]
+                remaining = budget - states[0][method]["steps"] % budget
+                steps = min(self.settings["validate_every"], remaining)
+            return self.evaluate(rule, cycle, states, method=method, seed=seed, steps=steps)
         # A pair of cycles updates both methods for one rule. Each rule and
         # expanding window has independent optimizer state and random streams.
         rule = self.trainable[((cycle - 1) // 2) % len(self.trainable)]
         return self.evaluate(rule, cycle, optimizers[rule])
 
-    def evaluate(self, rule, cycle=0, optimizers=None, fixed=None, method=None, seed=None):
+    def evaluate(self, rule, cycle=0, optimizers=None, fixed=None, method=None, seed=None, steps=1):
         train_results, runs, models, examples, diagnostics = [], [], [], [], []
         counts = Counter()
         for i, (train, valid) in enumerate(self.folds[rule]):
@@ -200,19 +235,25 @@ class Experiment:
             result = None
             if fixed or method == "Ensemble":
                 model = (dict(fixed) if fixed else
-                         algorithms.ensemble([optimizers[i][m]["latest"] for m in METHODS[:-1]]))
+                         algorithms.ensemble([optimizers[i][m]["latest"] for m in self.methods[:-1]]))
                 score = evaluate_train(action_for(model))
                 if self.enhanced:
                     score = score[0]
             elif self.enhanced:
                 state = optimizers[i][method]
-                model, score = algorithms.step(state, evaluate_train, method=method)
+                for _ in range(steps):
+                    if method == "Hierarchical":
+                        model, score = learning_hierarchy.step(state, evaluate_train)
+                    else:
+                        model, score = algorithms.step(state, evaluate_train, method=method)
                 state["latest"] = model
                 diagnostics.append(state["diagnostics"])
             else:
                 model, score = algorithms.step(optimizers[i], evaluate_train)
             if self.enhanced:
                 model = dict(model, execution=self.execution)
+            if self.research:
+                model["reference"] = train._reference
             train_results.append(dict(result, reward=score))
             models.append(model)
             policy = action_for(model)
@@ -244,4 +285,12 @@ class Experiment:
                            actions={action_label(k): n for k, n in counts.most_common()},
                            risk_skips=sum(r["risk_skips"] for r in runs),
                            diagnostics=diagnostics[-1] if diagnostics else {})
+        if self.research:
+            current["screen_skips"] = sum(r["screen_skips"] for r in runs)
+            if not fixed:
+                source = "RL" if method == "Ensemble" else method
+                current.update(updates=optimizers[-1][source]["steps"],
+                               training_steps=0 if method == "Ensemble" else steps,
+                               analysis=diagnose([v for _, v in self.folds[rule]],
+                                                 [action_for(m) for m in models], self.cost, self.execution))
         return current, models
